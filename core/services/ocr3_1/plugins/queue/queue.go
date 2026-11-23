@@ -164,7 +164,9 @@ type consensusQueuePlugin struct {
 	triggerQueue                        triggers.Queue
 	blobBroadcastFetcher                ocr3_1types.BlobBroadcastFetcher
 	// blobTimeout bounds each blob fetch or broadcast. Zero means defaultBlobOpTimeout.
-	blobTimeout   time.Duration
+	blobTimeout time.Duration
+	// inlineBudget is the most event bytes an observation carries inline, in place of a blob.
+	inlineBudget  int
 	expirationDur func(context.Context) (time.Duration, error)
 	// kvDrain reports whether the KV drain recovery mode is on at a time. Nil means it never is.
 	kvDrain func(ctx context.Context, at time.Time) (bool, error)
@@ -217,6 +219,9 @@ func newConsensusQueuePlugin(
 		expirationDur:                       expirationGraceDur,
 		metrics:                             metrics,
 	}
+	// Inline events replace a blob: carry as many bytes as the handle of the blob they would have taken, but never more
+	// than the queue can hold two full rounds of.
+	c.inlineBudget = min(c.blobHandleMarshalledBytesUpperBound, queuelimits.MaxInlineBytes)
 	c.Service, c.eng = services.Config{
 		Name: "ConsensusQueueReportingPlugin",
 	}.NewServiceEngine(lggr)
@@ -282,6 +287,13 @@ func (c *consensusQueuePlugin) Observation(
 	}
 	obs.BlobHandles = nil // remove placeholders
 
+	// Prefer carrying small events inline: no blob is broadcast, or fetched, for them.
+	if inlined, inlineBytes := c.inlineObservation(obs, events); inlined {
+		c.metrics.recordInlined(ctx, len(obs.Events), inlineBytes)
+		c.metrics.recordObservation(ctx, len(obs.Events))
+		return proto.MarshalOptions{Deterministic: true}.Marshal(obs)
+	}
+
 	fit, err := c.broadcastObservationBlobs(ctx, obs, blobBroadcaster, events, seqNr)
 	if err != nil {
 		return nil, err
@@ -297,6 +309,44 @@ func (c *consensusQueuePlugin) Observation(
 
 	c.metrics.recordObservation(ctx, len(obs.Events))
 	return proto.MarshalOptions{Deterministic: true}.Marshal(obs)
+}
+
+// inlineObservation carries the events in the observation instead of a blob when, together, they fit in the inline
+// budget and the observation. If one does not fit, none do: the blob is needed anyway, for that one. It returns the
+// bytes carried inline.
+func (c *consensusQueuePlugin) inlineObservation(obs *pb.ConsensusQueueObservation, events []*pb.CoordinatedEvent) (inlined bool, inlineBytes int) {
+	if c.inlineBudget <= 0 || len(events) == 0 || len(events) != len(obs.Events) {
+		return false, 0
+	}
+
+	encoded := make([][]byte, len(events))
+	for i, event := range events {
+		b, err := proto.MarshalOptions{Deterministic: true}.Marshal(event)
+		if err != nil {
+			return false, 0 // cannot happen for a valid event; a blob is the safe fallback
+		}
+		encoded[i] = b
+		inlineBytes += len(b)
+		if inlineBytes > c.inlineBudget {
+			return false, 0
+		}
+	}
+
+	// Apply the inline bytes, then check the whole observation. If they do not fit, put the blob refs back.
+	blobs := make([][]*pb.CoordinatedEventBlobHandle, len(obs.Events))
+	for i := range obs.Events {
+		blobs[i] = obs.Events[i].Blobs
+		obs.Events[i].TimelessEvent = encoded[i]
+		obs.Events[i].Blobs = nil
+	}
+	if proto.Size(obs) > c.limits.MaxObservationBytes {
+		for i := range obs.Events {
+			obs.Events[i].TimelessEvent = nil
+			obs.Events[i].Blobs = blobs[i]
+		}
+		return false, 0
+	}
+	return true, inlineBytes
 }
 
 // discardQueue removes the events at the front of the local queue, without observing them.
@@ -611,6 +661,15 @@ func (c *consensusQueuePlugin) ValidateObservation(
 		return fmt.Errorf("events are limited to %d but got %d", maxObservedEvents, len(obs.Events))
 	}
 
+	// Inline bytes are limited, so that a peer cannot make everyone carry its junk.
+	var inlineBytes int
+	for _, event := range obs.Events {
+		inlineBytes += len(event.TimelessEvent)
+	}
+	if inlineBytes > c.inlineBudget {
+		return fmt.Errorf("inline events are limited to %d bytes but got %d", c.inlineBudget, inlineBytes)
+	}
+
 	// ensure no duplicate execution ID, timelessHash, or blob handle
 	execIDs, timelessHashes := make(map[string]struct{}), make(map[string]struct{})
 	type blobHandle struct{ blob, element uint32 }
@@ -717,49 +776,67 @@ func validateObservedEvent(ctx context.Context, fetcher *blobCache, event *pb.Co
 		return fmt.Errorf("event blob hash must be %d bytes but got %d", sha256.Size, len(event.TimelessHash))
 	}
 
-	if len(event.Blobs) == 0 {
-		return errors.New("event blob is missing")
-	}
-	if len(event.Blobs) > 1 {
-		return errors.New("event has more than one blob")
-	}
+	var (
+		coordEvent *pb.CoordinatedEvent
+		pbBytes    []byte
+		kind       = "blob"
+	)
+	if event.TimelessEvent != nil {
+		// Inline: the event is in the observation, so there is nothing to fetch.
+		kind = "inline"
+		if len(event.Blobs) > 0 {
+			return errors.New("event is inline, but has blobs")
+		}
+		coordEvent = &pb.CoordinatedEvent{}
+		pbBytes = event.TimelessEvent
+		if err := proto.Unmarshal(pbBytes, coordEvent); err != nil {
+			return fmt.Errorf("failed to unmarshal inline event: %w", err)
+		}
+	} else {
+		if len(event.Blobs) == 0 {
+			return errors.New("event blob is missing")
+		}
+		if len(event.Blobs) > 1 {
+			return errors.New("event has more than one blob")
+		}
 
-	blobIdx := int(event.Blobs[0].Blob)
-	if blobIdx >= len(blobHandles) {
-		return fmt.Errorf("event blob index %d is out of range", blobIdx)
-	}
-	blobHandle := blobHandles[blobIdx]
+		blobIdx := int(event.Blobs[0].Blob)
+		if blobIdx >= len(blobHandles) {
+			return fmt.Errorf("event blob index %d is out of range", blobIdx)
+		}
 
-	coordEvent, pbBytes, err := fetchCoordinatedEventFromBlob(ctx, fetcher, blobHandle, int(event.Blobs[0].Element))
-	if err != nil {
-		return fmt.Errorf("failed to fetch event from blob: %w", err)
-	} else if coordEvent == nil {
-		return errors.New("failed to fetch event from blob: event is nil")
+		var err error
+		coordEvent, pbBytes, err = fetchCoordinatedEventFromBlob(ctx, fetcher, blobHandles[blobIdx], int(event.Blobs[0].Element))
+		if err != nil {
+			return fmt.Errorf("failed to fetch event from blob: %w", err)
+		} else if coordEvent == nil {
+			return errors.New("failed to fetch event from blob: event is nil")
+		}
 	}
 	if coordEvent.GetEvent().GetEvent() == nil {
 		return errors.New("blob trigger event is missing")
 	}
 
 	if coordEvent.WorkflowID != event.WorkflowID {
-		return fmt.Errorf("blob workflow ID %s does not match event workflow ID %s", coordEvent.WorkflowID, event.WorkflowID)
+		return fmt.Errorf("%s workflow ID %s does not match event workflow ID %s", kind, coordEvent.WorkflowID, event.WorkflowID)
 	}
 	executionID, err := workflows.GenerateExecutionIDWithTriggerIndex(event.WorkflowID, coordEvent.GetEvent().GetEvent().GetId(), int(coordEvent.TriggerIndex))
 	if err != nil {
 		return fmt.Errorf("failed to generate execution ID: %w", err)
 	}
 	if executionID != event.ExecutionID {
-		return fmt.Errorf("blob derived execution ID %s does not match event execution ID %s", executionID, event.ExecutionID)
+		return fmt.Errorf("%s derived execution ID %s does not match event execution ID %s", kind, executionID, event.ExecutionID)
 	}
 
 	if coordEvent.ObservedAt != nil {
-		return fmt.Errorf("blob observation timestamp is not nil: %v", coordEvent.ObservedAt)
+		return fmt.Errorf("%s observation timestamp is not nil: %v", kind, coordEvent.ObservedAt)
 	}
 	if coordEvent.Deadline != nil {
-		return fmt.Errorf("blob deadline timestamp is not nil: %v", coordEvent.Deadline)
+		return fmt.Errorf("%s deadline timestamp is not nil: %v", kind, coordEvent.Deadline)
 	}
 
 	if shaSum := sha256.Sum256(pbBytes); !bytes.Equal(shaSum[:], event.TimelessHash) {
-		return fmt.Errorf("blob hash %x does not match observation hash %x", shaSum, event.TimelessHash)
+		return fmt.Errorf("%s hash %x does not match observation hash %x", kind, shaSum, event.TimelessHash)
 	}
 
 	return nil
@@ -908,6 +985,12 @@ func (res *observations) aggregate(ctx context.Context, f int, aos []ocrtypes.At
 			res.addEvent(ao.Observer, event, obs.BlobHandles)
 		}
 	}
+	// An event carried inline needs no blob: drop the refs collected from voters that had one.
+	for hash, event := range res.newObservedEvents {
+		if event.TimelessEvent != nil {
+			delete(res.observedBlobs, hash)
+		}
+	}
 	res.medianExpiration = medianTimestamp(expirations).AsTime()
 	res.kvDrain = drainVotes > f
 
@@ -924,22 +1007,31 @@ func (res *observations) aggregate(ctx context.Context, f int, aos []ocrtypes.At
 
 // addEvent adds the observed event to the observation set, either merging it into an existing event or creating a new one.
 func (res *observations) addEvent(obs commontypes.OracleID, event *pb.ConsensusQueueEvent, blobHandles [][]byte) {
-	res.observedBlobs.add(string(event.TimelessHash), uint8(obs), string(blobHandles[event.Blobs[0].Blob]), event.Blobs[0].Element)
+	if len(event.Blobs) > 0 {
+		// Validation ensures the index is in range; do not panic if a future caller skips it.
+		if blobIdx := int(event.Blobs[0].Blob); blobIdx < len(blobHandles) {
+			res.observedBlobs.add(string(event.TimelessHash), uint8(obs), string(blobHandles[blobIdx]), event.Blobs[0].Element)
+		}
+	}
 	aggregated, ok := res.newObservedEvents[string(event.TimelessHash)]
 	if !ok {
 		res.newObservedEvents[string(event.TimelessHash)] = &pb.ConsensusQueueObservedEvent{
-			WorkflowID:  event.WorkflowID,
-			ExecutionID: event.ExecutionID,
-			NodeIds:     []uint8{uint8(obs)},
-			ObservedAts: []*timestamppb.Timestamp{event.ObservedAt},
-			Deadlines:   []*timestamppb.Timestamp{event.Deadline},
-			Blobs:       nil, // res.observedBlobs tracks these while in memory
+			WorkflowID:    event.WorkflowID,
+			ExecutionID:   event.ExecutionID,
+			NodeIds:       []uint8{uint8(obs)},
+			ObservedAts:   []*timestamppb.Timestamp{event.ObservedAt},
+			Deadlines:     []*timestamppb.Timestamp{event.Deadline},
+			TimelessEvent: event.TimelessEvent,
+			Blobs:         nil, // res.observedBlobs tracks these while in memory
 		}
 	} else {
 		// note: trigger event and workflow ID alignment is ensured by ValidateObservation
 		aggregated.NodeIds = append(aggregated.NodeIds, uint8(obs))
 		aggregated.ObservedAts = append(aggregated.ObservedAts, event.ObservedAt)
 		aggregated.Deadlines = append(aggregated.Deadlines, event.Deadline)
+		if aggregated.TimelessEvent == nil {
+			aggregated.TimelessEvent = event.TimelessEvent
+		}
 		// note: res.observedBlobs tracks blobs while in memory
 	}
 }
@@ -1035,6 +1127,15 @@ func (c *consensusQueuePlugin) tryStartExecution(ctx context.Context, fetcher *b
 // would still make the others sharing the fetch start it again. So ctx must outlive this event: it is the commit's,
 // which they end with.
 func (c *consensusQueuePlugin) fetchEvent(ctx context.Context, fetcher *blobCache, consensusEvent *pb.ConsensusQueueEvent, blobHandles [][]byte) (*pb.CoordinatedEvent, error) {
+	if len(consensusEvent.TimelessEvent) > 0 {
+		// Inline: the event came with the observation, so there is no blob to fetch.
+		var event pb.CoordinatedEvent
+		if err := proto.Unmarshal(consensusEvent.TimelessEvent, &event); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal inline event: %w", err)
+		}
+		return &event, nil
+	}
+
 	type result struct {
 		event *pb.CoordinatedEvent
 		err   error
