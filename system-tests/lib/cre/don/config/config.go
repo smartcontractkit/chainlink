@@ -556,7 +556,7 @@ func addWorkerNodeConfig(
 			}
 
 			existingConfig.Capabilities.GatewayConnector = coretoml.GatewayConnector{
-				DonID:             new(donMetadata.Name),
+				DonID:             new(topology.GatewayConnectorDonID(donMetadata)),
 				ChainIDForNodeKey: new(strconv.FormatUint(commonInputs.registryChainID, 10)),
 				NodeAddress:       new(evmKey.PublicAddress.Hex()),
 				Gateways:          gateways,
