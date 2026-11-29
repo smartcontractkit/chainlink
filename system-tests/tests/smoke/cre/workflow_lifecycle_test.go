@@ -3,6 +3,7 @@ package cre
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,11 +16,13 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	chippb "github.com/smartcontractkit/chainlink-common/pkg/chipingress/pb"
+	ringpb "github.com/smartcontractkit/chainlink-protos/ring/go"
 	workfloweventsv2 "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
 	"github.com/smartcontractkit/chainlink-testing-framework/framework"
 	crontypes "github.com/smartcontractkit/chainlink/core/scripts/cre/environment/examples/workflows/cron/types"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/environment/blockchains/evm"
+	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/sharding"
 	t_helpers "github.com/smartcontractkit/chainlink/system-tests/tests/test-helpers"
 	ttypes "github.com/smartcontractkit/chainlink/system-tests/tests/test-helpers/configuration"
 )
@@ -250,6 +253,73 @@ func ExecuteWorkflowLifecycleFailoverTest(t *testing.T, testEnv *ttypes.TestEnvi
 		events.waitFor(t, workflowID, workflowDeleted, don, don.WorkersCount())
 	}
 	events.requireCounts(t, workflowID, want)
+}
+
+func ExecuteWorkflowLifecycleRingOCRTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
+	shard0, shard1 := lifecycleShardDONs(t, testEnv)
+	events := startLifecycleCollector(t)
+
+	topology, err := cre.NewTopology(testEnv.Config.NodeSets, *testEnv.Config.Infra, testEnv.Config.CapabilityConfigs)
+	require.NoError(t, err, "failed to recreate topology")
+	err = sharding.SetupSharding(t.Context(), sharding.SetupShardingInput{
+		Logger:   framework.L,
+		CreEnv:   testEnv.CreEnvironment,
+		Topology: topology,
+		Dons:     testEnv.Dons,
+	})
+	if err != nil && !strings.Contains(err.Error(), "cannot approve an approved spec") {
+		require.NoError(t, err, "SetupSharding failed")
+	}
+	waitForRingOracleHealthy(t, shard0)
+	initializeAllArbiterStates(t, testEnv, shard0, 2)
+
+	workflowFile := "../../../../core/scripts/cre/environment/examples/workflows/cron/main.go"
+	workflowConfig := crontypes.WorkflowConfig{Schedule: "*/30 * * * * *"}
+	prefix := fmt.Sprintf("lifecycle-ring-%d", time.Now().Unix()%100000)
+	names := pickShardSpanningWorkflowNames(t, testEnv, workflowFile, &workflowConfig, prefix, 2)
+	workflowIDs := make([]string, 0, len(names))
+	for _, name := range names {
+		workflowIDs = append(workflowIDs, t_helpers.CompileAndDeployWorkflow(t, testEnv, framework.L, name, &workflowConfig, workflowFile))
+	}
+
+	nodeSet := nodeSetForDON(t, testEnv, shard0)
+	require.NotNil(t, nodeSet.Out)
+	require.NotEmpty(t, nodeSet.Out.CLNodes)
+	nodeURL, err := url.Parse(nodeSet.Out.CLNodes[0].Node.ExternalURL)
+	require.NoError(t, err)
+	orchestrator := newShardOrchestratorClient(t, nodeURL.Hostname()+":60051")
+	waitForWorkflowsDistributed(t, orchestrator, workflowIDs, 2)
+	resp, err := orchestrator.GetWorkflowShardMapping(t.Context(), &ringpb.GetWorkflowShardMappingRequest{WorkflowIds: workflowIDs})
+	require.NoError(t, err)
+
+	var moved string
+	for _, workflowID := range workflowIDs {
+		if resp.GetMappings()[workflowID] == uint32(shard1.ID) { //nolint:gosec // G115: overflow is unrealistic
+			moved = workflowID
+		}
+	}
+	require.NotEmpty(t, moved, "expected a workflow on DON %s (mappings: %v)", shard1.Name, resp.GetMappings())
+	requireLogOnEveryWorker(t, testEnv, shard1, "handled event (WorkflowActivated)", moved)
+	time.Sleep(lifecycleSettle)
+	// Registration can reach a worker before the ring assigns the workflow.
+	want, unexpected := events.table(moved)
+	require.Empty(t, unexpected)
+	for key := range want {
+		require.Equal(t, workflowActivated, key.event)
+	}
+
+	updateShardCount(t, testEnv, testEnv.CreEnvironment.RegistryChainSelector, getShardConfigRef(t, testEnv), 1)
+	initializeAllArbiterStates(t, testEnv, shard0, 1)
+	waitForAllWorkflowsOnShard(t, orchestrator, workflowIDs, uint32(shard0.ID)) //nolint:gosec // G115: overflow is unrealistic
+	requireLogOnEveryWorker(t, testEnv, shard0, "handled event (WorkflowActivated)", moved)
+	requireLogOnEveryWorker(t, testEnv, shard1, "handled event (WorkflowDeleted)", moved)
+	time.Sleep(lifecycleSettle)
+	events.requireCounts(t, moved, want)
+
+	deleteWorkflow(t, testEnv, moved)
+	want[lifecycleKey{event: workflowDeleted, shard: shard0.ShardIndex}] = shard0.WorkersCount()
+	events.waitFor(t, moved, workflowDeleted, shard0, shard0.WorkersCount())
+	events.requireCounts(t, moved, want)
 }
 
 // lifecycleShardDONs returns shard zero and the other shard DON.
