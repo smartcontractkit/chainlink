@@ -625,3 +625,12 @@ func Test_CRE_V2_WorkflowLifecycleRingOCROverrides(t *testing.T) {
 	)
 	ExecuteWorkflowLifecycleTest(t, testEnv)
 }
+
+//nolint:paralleltest // the test owns the shard count of the topology it runs on
+func Test_CRE_V2_WorkflowLifecycleRingOCR(t *testing.T) {
+	testEnv := t_helpers.SetupTestEnvironmentWithConfig(
+		t,
+		t_helpers.GetTestConfig(t, "/configs/workflow-gateway-sharded-don.toml"),
+	)
+	ExecuteWorkflowLifecycleRingOCRTest(t, testEnv)
+}
