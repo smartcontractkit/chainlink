@@ -626,6 +626,26 @@ func newHTTPClient(lggr logger.Logger, insecureSkipVerify bool) *http.Client {
 	return &http.Client{Transport: tr}
 }
 
+// authRequestTimeout bounds each login request (OIDC probe, device start and
+// poll, password login). A var so tests can shorten it.
+var authRequestTimeout = 30 * time.Second
+
+// newAuthHTTPClient is newHTTPClient for login requests. It never follows a
+// redirect: a 307 or 308 resends the request body (the password, or the device
+// poll handle) to the redirect target, which may be another host or plain
+// http. A redirect comes back to the caller as the response instead. Each
+// request also gives up after authRequestTimeout, so an unresponsive node
+// cannot hang a login.
+// isRedirect reports whether status is a 3xx redirect.
+func isRedirect(status int) bool { return status >= 300 && status < 400 }
+
+func newAuthHTTPClient(lggr logger.Logger, insecureSkipVerify bool) *http.Client {
+	client := newHTTPClient(lggr, insecureSkipVerify)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.Timeout = authRequestTimeout
+	return client
+}
+
 // Get performs an HTTP Get using the authenticated HTTP client's cookie.
 func (h *authenticatedHTTPClient) Get(ctx context.Context, path string, headers ...map[string]string) (*http.Response, error) {
 	return h.doRequest(ctx, "GET", path, nil, headers...)
@@ -741,12 +761,15 @@ func (t *SessionCookieAuthenticator) Authenticate(ctx context.Context, sessionRe
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := newHTTPClient(t.lggr, t.config.InsecureSkipVerify)
+	client := newAuthHTTPClient(t.lggr, t.config.InsecureSkipVerify)
 	resp, err := client.Do(req) //nolint:bodyclose // closed via defer t.lggr.ErrorIfFn below
 	if err != nil {
 		return nil, err
 	}
 	defer t.lggr.ErrorIfFn(resp.Body.Close, "Error closing Authenticate response body")
+	if isRedirect(resp.StatusCode) {
+		return nil, errors.Errorf("node answered the login with a redirect (status %d); not resending credentials, use the final node URL in --remote-node-url", resp.StatusCode)
+	}
 
 	_, err = parseResponse(resp)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/smartcontractkit/chainlink/v2/core/cmd"
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
+	"github.com/smartcontractkit/chainlink/v2/core/sessions"
 )
 
 // mockNode stands in for an OIDC-enabled chainlink node, serving the three
@@ -28,6 +30,8 @@ type mockNode struct {
 	verificationURI string
 	// startStatus, when set, is returned by the start endpoint instead of 200.
 	startStatus int
+	// userCode overrides the user code the start endpoint returns.
+	userCode string
 }
 
 func (m *mockNode) handler(t *testing.T) http.Handler {
@@ -53,11 +57,15 @@ func (m *mockNode) handler(t *testing.T) http.Handler {
 		if m.verificationURI != "" {
 			uri = m.verificationURI
 		}
+		code := "WDJB-MJHT"
+		if m.userCode != "" {
+			code = m.userCode
+		}
 		// An older node may still send verification_uri_complete. The CLI
 		// must ignore it.
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"device_handle":             "test-handle",
-			"user_code":                 "WDJB-MJHT",
+			"user_code":                 code,
 			"verification_uri":          uri,
 			"verification_uri_complete": uri + "?user_code=WDJB-MJHT",
 			"expires_in":                300,
@@ -96,27 +104,152 @@ func newClientOpts(t *testing.T, srv *httptest.Server) cmd.ClientOpts {
 	return cmd.ClientOpts{RemoteNodeURL: *u}
 }
 
-func TestNodeHasOIDCEnabled(t *testing.T) {
+func TestProbeNodeOIDC(t *testing.T) {
 	t.Parallel()
 	lggr := logger.TestLogger(t)
+	probe := func(h http.Handler) (bool, error) {
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		return cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), lggr)
+	}
 
-	enabled := &mockNode{oidcEnabled: true}
-	srv := httptest.NewServer(enabled.handler(t))
-	defer srv.Close()
-	assert.True(t, cmd.NodeHasOIDCEnabled(context.Background(), newClientOpts(t, srv), lggr))
+	enabled, err := probe((&mockNode{oidcEnabled: true}).handler(t))
+	require.NoError(t, err)
+	assert.True(t, enabled)
 
-	disabled := &mockNode{oidcEnabled: false}
-	srv2 := httptest.NewServer(disabled.handler(t))
-	defer srv2.Close()
-	assert.False(t, cmd.NodeHasOIDCEnabled(context.Background(), newClientOpts(t, srv2), lggr))
+	// A node without OIDC: no route, 404.
+	enabled, err = probe((&mockNode{oidcEnabled: false}).handler(t))
+	require.NoError(t, err)
+	assert.False(t, enabled)
 
-	// HTTP 200 without {"enabled":true} must not trigger the device flow.
-	bare200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+	// A node without OIDC behind its web UI fallback: 200 with index.html.
+	enabled, err = probe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html><html></html>"))
 	}))
-	defer bare200.Close()
-	assert.False(t, cmd.NodeHasOIDCEnabled(context.Background(), newClientOpts(t, bare200), lggr))
+	require.NoError(t, err)
+	assert.False(t, enabled)
+
+	enabled, err = probe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"enabled":false}`))
+	}))
+	require.NoError(t, err)
+	assert.False(t, enabled)
+
+	// No usable answer: the caller must stop, not fall back to a password prompt.
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusForbidden, http.StatusTooManyRequests} {
+		_, err = probe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+		assert.Error(t, err, "status %d", status)
+	}
+	down := httptest.NewServer(http.NotFoundHandler())
+	opts := newClientOpts(t, down)
+	down.Close()
+	_, err = cmd.ProbeNodeOIDC(context.Background(), opts, lggr)
+	assert.Error(t, err, "unreachable node")
+}
+
+func TestProbeNodeOIDC_DoesNotFollowRedirect(t *testing.T) {
+	t.Parallel()
+	var hit atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit.Add(1)
+		_, _ = w.Write([]byte(`{"enabled":true}`))
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/oidc-enabled", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	_, err := cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), logger.TestLogger(t))
+	assert.Error(t, err)
+	assert.Zero(t, hit.Load(), "the redirect target must not be contacted")
+}
+
+// redirectingNode answers every device and login request with a 307 to
+// target, which would make a redirect-following client resend the body there.
+func redirectingNode(target string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oidc-enabled" {
+			_, _ = w.Write([]byte(`{"enabled":true}`))
+			return
+		}
+		http.Redirect(w, r, target+r.URL.Path, http.StatusTemporaryRedirect)
+	})
+}
+
+func TestOIDCDeviceLogin_DoesNotReplayToRedirect(t *testing.T) {
+	t.Parallel()
+	var bodies atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies.Add(1)
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(redirectingNode(target.URL))
+	defer srv.Close()
+
+	auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
+	err := auth.Login(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 307")
+	assert.Zero(t, bodies.Load(), "the device request must not be resent to the redirect target")
+}
+
+func TestPasswordLogin_DoesNotReplayToRedirect(t *testing.T) {
+	t.Parallel()
+	var bodies atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies.Add(1)
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(redirectingNode(target.URL))
+	defer srv.Close()
+
+	auth := cmd.NewSessionCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, logger.TestLogger(t))
+	_, err := auth.Authenticate(context.Background(), sessions.SessionRequest{Email: "admin@example.com", Password: "not-a-real-password"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect")
+	assert.Zero(t, bodies.Load(), "the password must not be resent to the redirect target")
+}
+
+func TestOIDCDeviceLogin_RefusesUnsafeNodeStrings(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		userCode, uri, want string
+	}{
+		"escape in user code":        {userCode: "\x1b[2J\x1b[31mFAKE\r", want: "user code"},
+		"long user code":             {userCode: strings.Repeat("A", 64), want: "user code"},
+		"userinfo in URI":            {userCode: "WDJB-MJHT", uri: "https://sso.example.com@evil.example/activate", want: "user name"},
+		"plain http to non-loopback": {userCode: "WDJB-MJHT", uri: "http://sso.example.com/activate", want: "not https"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := &mockNode{oidcEnabled: true, userCode: tc.userCode, verificationURI: tc.uri}
+			srv := httptest.NewServer(node.handler(t))
+			defer srv.Close()
+			var out bytes.Buffer
+			auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &out, logger.TestLogger(t))
+			err := auth.Login(context.Background())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.NotContains(t, out.String(), "\x1b", "nothing from the node may reach the terminal unescaped")
+		})
+	}
+}
+
+func TestOIDCDeviceLogin_QuotesNodeErrorBody(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oidc-device/start" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("\x1b[2Jboom"))
+		}
+	}))
+	defer srv.Close()
+	auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
+	err := auth.Login(context.Background())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.Contains(t, err.Error(), `\x1b[2Jboom`)
 }
 
 func TestOIDCDeviceLogin_Success(t *testing.T) {

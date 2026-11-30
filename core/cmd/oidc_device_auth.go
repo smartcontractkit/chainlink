@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,32 +86,44 @@ func NewOIDCDeviceCookieAuthenticator(config ClientOpts, store CookieStore, out 
 	}
 }
 
-// NodeHasOIDCEnabled probes the node's unauthenticated /oidc-enabled endpoint to
-// decide whether the device flow applies. A non-OIDC node 404s the route. The
-// body must be JSON with enabled=true so a reverse-proxy 200 HTML page cannot
-// accidentally trigger the device-flow path.
-func NodeHasOIDCEnabled(ctx context.Context, config ClientOpts, lggr logger.Logger) bool {
-	client := newHTTPClient(lggr, config.InsecureSkipVerify)
+// ProbeNodeOIDC asks the node's unauthenticated /oidc-enabled endpoint whether
+// it uses OIDC login, and reports one of three outcomes:
+//
+//   - (true, nil): the node answered 200 with JSON enabled=true.
+//   - (false, nil): the node does not offer OIDC. It answered 404, JSON
+//     enabled=false, or a 200 that is not that JSON: a node without OIDC has
+//     no such route and its web UI fallback serves index.html there.
+//   - (false, err): no usable answer. A network, TLS or timeout error, a
+//     redirect, or any other status.
+//
+// On an error the caller must stop. Falling back to the password prompt would
+// let anyone who can break the probe (a network fault, a proxy error page, a
+// hostile first hop) turn an OIDC login into a password prompt.
+func ProbeNodeOIDC(ctx context.Context, config ClientOpts, lggr logger.Logger) (bool, error) {
+	client := newAuthHTTPClient(lggr, config.InsecureSkipVerify)
 	u := config.RemoteNodeURL.String() + "/oidc-enabled"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return false
+		return false, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return false, nil
+	case resp.StatusCode != http.StatusOK:
+		return false, errors.Errorf("unexpected status %d from %s", resp.StatusCode, "/oidc-enabled")
 	}
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return false
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDeviceResponseBytes)).Decode(&body); err != nil {
+		return false, nil
 	}
-	return body.Enabled
+	return body.Enabled, nil
 }
 
 // Login runs the full device flow: start, prompt the operator, poll until the
@@ -125,11 +139,11 @@ func (o *OIDCDeviceCookieAuthenticator) Login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !secureOrLoopbackString(start.VerificationURI) {
-		return errors.New("node returned a verification URI that is not https; refusing to show it")
+	if err := checkVerificationURI(start.VerificationURI); err != nil {
+		return err
 	}
-	if start.UserCode == "" {
-		return errors.New("node returned no user code")
+	if !userCodePattern.MatchString(start.UserCode) {
+		return errors.New("node returned a user code that is not a plain device code; refusing to show it")
 	}
 
 	o.promptUser(start)
@@ -138,7 +152,7 @@ func (o *OIDCDeviceCookieAuthenticator) Login(ctx context.Context) error {
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
-	deadline := time.Now().Add(time.Duration(start.ExpiresIn) * time.Second)
+	deadline := time.Now().Add(deviceFlowLifetime(start.ExpiresIn))
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -176,7 +190,7 @@ func (o *OIDCDeviceCookieAuthenticator) start(ctx context.Context) (*oidcDeviceS
 	if err != nil {
 		return nil, err
 	}
-	client := newHTTPClient(o.lggr, o.config.InsecureSkipVerify)
+	client := newAuthHTTPClient(o.lggr, o.config.InsecureSkipVerify)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -187,7 +201,7 @@ func (o *OIDCDeviceCookieAuthenticator) start(ctx context.Context) (*oidcDeviceS
 		return nil, errors.New("this node does not allow device login from your network; connect through the operator VPN or bastion, or log in with a credentials file (-f)")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, errors.Errorf("failed to start device authorization (status %d): %s", resp.StatusCode, string(body))
+		return nil, errors.Errorf("failed to start device authorization (status %d): %s", resp.StatusCode, quoteNodeText(body))
 	}
 	var sr oidcDeviceStartResponse
 	if err := json.Unmarshal(body, &sr); err != nil {
@@ -210,7 +224,7 @@ func (o *OIDCDeviceCookieAuthenticator) poll(ctx context.Context, handle string)
 		return nil, "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := newHTTPClient(o.lggr, o.config.InsecureSkipVerify)
+	client := newAuthHTTPClient(o.lggr, o.config.InsecureSkipVerify)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", "", err
@@ -222,7 +236,7 @@ func (o *OIDCDeviceCookieAuthenticator) poll(ctx context.Context, handle string)
 		return nil, "denied", "unknown", nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", "", errors.Errorf("device poll failed (status %d): %s", resp.StatusCode, string(body))
+		return nil, "", "", errors.Errorf("device poll failed (status %d): %s", resp.StatusCode, quoteNodeText(body))
 	}
 	var pr oidcDevicePollResponse
 	if err := json.Unmarshal(body, &pr); err != nil {
@@ -245,6 +259,60 @@ func (o *OIDCDeviceCookieAuthenticator) promptUser(start *oidcDeviceStartRespons
 
 // maxDeviceResponseBytes bounds what the CLI reads from a device endpoint.
 const maxDeviceResponseBytes = 64 << 10
+
+// userCodePattern is what the CLI will print as a device user code: the
+// RFC 8628 style of letters, digits and dashes. Anything else (escape
+// sequences, carriage returns, long text) is refused, because the node is not
+// trusted to write to the operator's terminal.
+var userCodePattern = regexp.MustCompile(`^[A-Za-z0-9-]{4,32}$`)
+
+// maxDeviceFlowLifetime caps a node-supplied expires_in, and
+// defaultDeviceFlowLifetime replaces a missing one, so a node cannot keep the
+// CLI polling indefinitely.
+const (
+	maxDeviceFlowLifetime     = 30 * time.Minute
+	defaultDeviceFlowLifetime = 10 * time.Minute
+)
+
+func deviceFlowLifetime(expiresIn int64) time.Duration {
+	d := time.Duration(expiresIn) * time.Second
+	switch {
+	case expiresIn <= 0:
+		return defaultDeviceFlowLifetime
+	case d > maxDeviceFlowLifetime:
+		return maxDeviceFlowLifetime
+	default:
+		return d
+	}
+}
+
+// checkVerificationURI accepts the URI the operator is told to open only if
+// it is https (or http to loopback) and has no userinfo: in
+// https://trusted.example@attacker.example/ the browser goes to the second
+// host while the first is what the operator reads.
+func checkVerificationURI(raw string) error {
+	if !secureOrLoopbackString(raw) {
+		return errors.New("node returned a verification URI that is not https; refusing to show it")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return errors.New("node returned a verification URI with a user name in it; refusing to show it")
+	}
+	return nil
+}
+
+// maxQuotedNodeText bounds how much of a node error body the CLI repeats.
+const maxQuotedNodeText = 200
+
+// quoteNodeText renders a node-supplied body for an error message: truncated,
+// and Go-quoted so control characters and escape sequences are shown escaped
+// rather than written to the operator's terminal.
+func quoteNodeText(body []byte) string {
+	if len(body) > maxQuotedNodeText {
+		body = body[:maxQuotedNodeText]
+	}
+	return strconv.Quote(string(body))
+}
 
 // secureOrLoopback reports whether u is https, or http to a loopback host.
 func secureOrLoopback(u *url.URL) bool {

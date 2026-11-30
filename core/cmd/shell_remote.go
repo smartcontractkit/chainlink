@@ -182,7 +182,19 @@ func (s *Shell) getPage(requestURI string, page int, model any) (err error) {
 func (s *Shell) RemoteLogin(c *cli.Context) error {
 	lggr := s.Logger.Named("RemoteLogin")
 
-	if c.String("file") == "" && NodeHasOIDCEnabled(s.ctx(), s.clientOpts, lggr) {
+	// The probe needs a node to ask. Without a host in RemoteNodeURL there is
+	// nothing to probe and nothing the password path could reach either, so the
+	// configured authenticator decides on its own.
+	oidcEnabled := false
+	if c.String("file") == "" && s.clientOpts.RemoteNodeURL.Host != "" {
+		enabled, err := ProbeNodeOIDC(s.ctx(), s.clientOpts, lggr)
+		if err != nil {
+			// Do not fall back to the password prompt: see ProbeNodeOIDC.
+			return s.errorOut(errors.Wrap(err, "could not tell whether this node uses OIDC login; retry, or log in with a credentials file (-f)"))
+		}
+		oidcEnabled = enabled
+	}
+	if oidcEnabled {
 		auth := NewOIDCDeviceCookieAuthenticator(s.clientOpts, s.cookieStore, os.Stdout, lggr)
 		if err := auth.Login(s.ctx()); err != nil {
 			return s.errorOut(err)
