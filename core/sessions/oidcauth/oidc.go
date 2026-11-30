@@ -64,6 +64,8 @@ type oidcAuthenticator struct {
 	// warnUntrustedForward logs the missing-TrustedProxyCIDRs hint once, so
 	// an internet caller cannot flood the log at Warn.
 	warnUntrustedForward sync.Once
+	// warnPlainHTTPDevice logs the plain-http device login hint once.
+	warnPlainHTTPDevice sync.Once
 }
 
 // ExchangeTokenRequest represents the expected JSON payload from the frontend

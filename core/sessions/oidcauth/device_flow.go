@@ -79,6 +79,7 @@ var (
 	errUnknownDeviceFlow       = errors.New("unknown or expired device authorization flow")
 	errDeviceLoginDisabled     = errors.New("device login is disabled on this node")
 	errDeviceLoginNetwork      = errors.New("device login is not allowed from this network")
+	errDeviceLoginTLS          = errors.New("device login needs https to the node, or a trusted proxy that ends TLS in front of it")
 	errDeviceFlowAbandoned     = errors.New("device authorization flow expired or abandoned before completion")
 )
 
@@ -269,10 +270,25 @@ func (oi *oidcAuthenticator) deviceNetworkGuard() gin.HandlerFunc {
 		if oi.clients.forwardedByUntrustedHop(c) {
 			oi.lggr.Debugf("refusing device login request forwarded by an untrusted hop path=%s peer=%s", c.FullPath(), c.Request.RemoteAddr)
 			oi.warnUntrustedForward.Do(func() {
-				oi.lggr.Warnf("refusing device login requests that carry X-Forwarded-For, X-Real-IP or Forwarded from a peer outside WebServer.OIDC.TrustedProxyCIDRs (first seen from %s); list the node's proxies in TrustedProxyCIDRs", c.Request.RemoteAddr)
+				oi.lggr.Warnf("refusing device login requests that carry a client forwarding header (X-Forwarded-For, X-Real-IP, Forwarded, True-Client-IP, ...) from a peer outside WebServer.OIDC.TrustedProxyCIDRs (first seen from %s); list the node's proxies in TrustedProxyCIDRs", c.Request.RemoteAddr)
 			})
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": errDeviceLoginNetwork.Error()})
 			return
+		}
+		// On the plain-http listener, take device logins only from loopback or a
+		// trusted proxy, which ends TLS in front of the node (the load balancer
+		// deployment). Any other caller would receive the session cookie in
+		// clear text.
+		if c.Request.TLS == nil {
+			peer := parseHostAddr(c.Request.RemoteAddr)
+			if !peer.IsLoopback() && !prefixesContain(oi.clients.trustedProxies, peer) {
+				oi.lggr.Debugf("refusing plain-http device login request path=%s peer=%s", c.FullPath(), c.Request.RemoteAddr)
+				oi.warnPlainHTTPDevice.Do(func() {
+					oi.lggr.Warnf("refusing device login over plain http from %s, which is neither loopback nor in WebServer.OIDC.TrustedProxyCIDRs; serve the node over TLS or list the proxy that ends TLS", c.Request.RemoteAddr)
+				})
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": errDeviceLoginTLS.Error()})
+				return
+			}
 		}
 		addr := oi.clients.clientAddr(c)
 		if !prefixesContain(oi.deviceAllowed, addr) {

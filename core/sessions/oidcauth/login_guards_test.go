@@ -1,6 +1,7 @@
 package oidcauth
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -141,11 +142,16 @@ func TestHandleFingerprint(t *testing.T) {
 
 func TestDeviceNetworkGuard(t *testing.T) {
 	t.Parallel()
-	run := func(oi *oidcAuthenticator, remote, xff string, extra ...string) int {
+	// serve sends one request; tlsConn marks it as arriving on the node's TLS
+	// listener.
+	serve := func(oi *oidcAuthenticator, tlsConn bool, remote, xff string, extra ...string) int {
 		w := httptest.NewRecorder()
 		_, eng := gin.CreateTestContext(w)
 		eng.POST("/oidc-device/start", oi.deviceNetworkGuard(), func(c *gin.Context) { c.Status(http.StatusOK) })
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oidc-device/start", nil)
+		if tlsConn {
+			req.TLS = &tls.ConnectionState{}
+		}
 		req.RemoteAddr = remote
 		if xff != "" {
 			req.Header.Set("X-Forwarded-For", xff)
@@ -155,6 +161,14 @@ func TestDeviceNetworkGuard(t *testing.T) {
 		}
 		eng.ServeHTTP(w, req)
 		return w.Code
+	}
+	// run is a request on the TLS listener; plain is one on the plain-http
+	// listener.
+	run := func(oi *oidcAuthenticator, remote, xff string, extra ...string) int {
+		return serve(oi, true, remote, xff, extra...)
+	}
+	plain := func(oi *oidcAuthenticator, remote, xff string, extra ...string) int {
+		return serve(oi, false, remote, xff, extra...)
 	}
 	lggr := logger.TestSugared(t)
 
@@ -189,6 +203,19 @@ func TestDeviceNetworkGuard(t *testing.T) {
 	open := &oidcAuthenticator{lggr: lggr, deviceAllowed: mustCIDRs(t, "10.0.0.0/16")}
 	assert.Equal(t, http.StatusForbidden, run(open, "10.0.1.5:443", "203.0.113.9"))
 	assert.Equal(t, http.StatusOK, run(open, "10.0.1.5:443", ""), "a direct caller sends no forwarding header")
+
+	// Forwarding headers other than the classic three, and vendor variants of
+	// the same shape, from an unlisted proxy are refused too.
+	for _, h := range []string{"True-Client-IP", "CF-Connecting-IP", "X-Client-IP", "Fastly-Client-IP", "X-Acme-Client-IP", "X-Forwarded-Host"} {
+		assert.Equal(t, http.StatusForbidden, run(on, "10.8.0.9:1", "", h, "203.0.113.5"), h)
+	}
+
+	// Plain http: only loopback or a trusted proxy (which ends TLS) may use it.
+	loop := &oidcAuthenticator{lggr: lggr, deviceAllowed: mustCIDRs(t, "127.0.0.0/8", "10.8.0.0/16"), clients: clientResolver{trustedProxies: mustCIDRs(t, "10.0.0.0/24")}}
+	assert.Equal(t, http.StatusOK, plain(loop, "127.0.0.1:5555", ""), "loopback, for example a port-forward")
+	assert.Equal(t, http.StatusOK, plain(loop, "10.0.0.2:1", "10.8.3.3"), "load balancer that ends TLS")
+	assert.Equal(t, http.StatusForbidden, plain(loop, "10.8.0.4:1", ""), "a direct caller on plain http would get the cookie in clear text")
+	assert.Equal(t, http.StatusOK, run(loop, "10.8.0.4:1", ""), "the same caller over TLS")
 }
 
 func mustCIDRs(t *testing.T, list ...string) []netip.Prefix {

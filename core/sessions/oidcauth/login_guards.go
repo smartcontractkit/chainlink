@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -135,9 +136,22 @@ func (r clientResolver) clientAddr(c *gin.Context) netip.Addr {
 	return current
 }
 
-// forwardingHeaders are the headers a proxy uses to pass on the client
-// address. A client that talks to the node directly sends none of them.
-var forwardingHeaders = []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"}
+// forwardingHeaders are the headers proxies and CDNs commonly use to pass on
+// the client address. A client that talks to the node directly sends none of
+// them. isForwardingHeader also catches other names of the same shape, so a
+// proxy that uses an unlisted vendor header is still noticed.
+var forwardingHeaders = []string{
+	"X-Forwarded-For", "X-Real-IP", "Forwarded", "True-Client-IP", "CF-Connecting-IP",
+	"X-Client-IP", "X-Cluster-Client-IP", "Fastly-Client-IP", "X-Original-Forwarded-For",
+	"Client-IP", "X-Forwarded", "Forwarded-For",
+}
+
+var forwardingHeaderPattern = regexp.MustCompile(`(?i)(forwarded|client-ip|real-ip|connecting-ip)`)
+
+func isForwardingHeader(name string) bool {
+	return slices.ContainsFunc(forwardingHeaders, func(h string) bool { return strings.EqualFold(h, name) }) ||
+		forwardingHeaderPattern.MatchString(name)
+}
 
 // forwardedByUntrustedHop reports whether the request carries a forwarding
 // header and the socket peer is not a trusted proxy. The header is not
@@ -147,7 +161,14 @@ func (r clientResolver) forwardedByUntrustedHop(c *gin.Context) bool {
 	if c.Request == nil {
 		return false
 	}
-	if !slices.ContainsFunc(forwardingHeaders, func(h string) bool { return len(c.Request.Header.Values(h)) > 0 }) {
+	forwarded := false
+	for name := range c.Request.Header {
+		if isForwardingHeader(name) {
+			forwarded = true
+			break
+		}
+	}
+	if !forwarded {
 		return false
 	}
 	return !prefixesContain(r.trustedProxies, parseHostAddr(c.Request.RemoteAddr))

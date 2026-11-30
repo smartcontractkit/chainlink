@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -1249,29 +1250,60 @@ func (w *WebServer) ValidateConfig() (err error) {
 		}
 		err = errors.Join(err, validateCIDRList("OIDC.DeviceFlowAllowedCIDRs", w.OIDC.DeviceFlowAllowedCIDRs))
 		err = errors.Join(err, validateCIDRList("OIDC.TrustedProxyCIDRs", w.OIDC.TrustedProxyCIDRs))
-		if w.OIDC.TrustedProxyCIDRs != nil {
-			for i, v := range *w.OIDC.TrustedProxyCIDRs {
-				if _, n, perr := net.ParseCIDR(v); perr == nil {
-					if ones, _ := n.Mask.Size(); ones == 0 {
-						err = errors.Join(err, configutils.InvalidError{Name: fmt.Sprintf("OIDC.TrustedProxyCIDRs[%d]", i), Value: v, Msg: "trusts every address; list only the proxies in front of the node"})
-					}
-				}
-			}
-		}
+		err = errors.Join(err, validateTrustedProxyPrefixLengths(w.OIDC.TrustedProxyCIDRs))
 		return err
 	}
 
 	return err
 }
 
-// validateCIDRList reports each entry of list that is not a CIDR prefix.
+// validateCIDRList reports each entry of list that is not a plain CIDR
+// prefix: unparseable, with host bits set (10.0.0.5/24 reads like one host but
+// means the whole /24), or an IPv4-mapped IPv6 prefix (client addresses are
+// compared in IPv4 form, so such an entry silently matches nothing).
 func validateCIDRList(name string, list *[]string) (err error) {
 	if list == nil {
 		return nil
 	}
 	for i, v := range *list {
-		if _, _, perr := net.ParseCIDR(v); perr != nil {
-			err = errors.Join(err, configutils.InvalidError{Name: fmt.Sprintf("%s[%d]", name, i), Value: v, Msg: "must be a CIDR prefix such as 10.0.0.0/8"})
+		field := fmt.Sprintf("%s[%d]", name, i)
+		p, perr := netip.ParsePrefix(strings.TrimSpace(v))
+		switch {
+		case perr != nil:
+			err = errors.Join(err, configutils.InvalidError{Name: field, Value: v, Msg: "must be a CIDR prefix such as 10.0.0.0/8"})
+		case p.Addr().Is4In6():
+			err = errors.Join(err, configutils.InvalidError{Name: field, Value: v, Msg: "is an IPv4-mapped IPv6 prefix; write the IPv4 prefix instead"})
+		case p != p.Masked():
+			err = errors.Join(err, configutils.InvalidError{Name: field, Value: v, Msg: fmt.Sprintf("has host bits set; did you mean %s?", p.Masked())})
+		}
+	}
+	return err
+}
+
+// Shortest TrustedProxyCIDRs prefixes accepted. A trusted proxy may claim any
+// client address, so a broad entry lets every host in it pass the device-flow
+// allow-list. This also stops a pair such as 0.0.0.0/1 and 128.0.0.0/1 from
+// trusting every address, which a check for /0 alone would allow.
+const (
+	minTrustedProxyBitsIPv4 = 8
+	minTrustedProxyBitsIPv6 = 32
+)
+
+func validateTrustedProxyPrefixLengths(list *[]string) (err error) {
+	if list == nil {
+		return nil
+	}
+	for i, v := range *list {
+		p, perr := netip.ParsePrefix(strings.TrimSpace(v))
+		if perr != nil {
+			continue // reported by validateCIDRList
+		}
+		minBits := minTrustedProxyBitsIPv6
+		if p.Addr().Is4() {
+			minBits = minTrustedProxyBitsIPv4
+		}
+		if p.Bits() < minBits {
+			err = errors.Join(err, configutils.InvalidError{Name: fmt.Sprintf("OIDC.TrustedProxyCIDRs[%d]", i), Value: v, Msg: fmt.Sprintf("is broader than /%d; list only the proxies in front of the node", minBits)})
 		}
 	}
 	return err
