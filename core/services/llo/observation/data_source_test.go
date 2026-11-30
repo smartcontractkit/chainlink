@@ -152,7 +152,8 @@ func (m *mockOpts) LifeCycleStage() llotypes.LifeCycleStage {
 type mockTelemeter struct {
 	mu                     sync.Mutex
 	v3PremiumLegacyPackets []v3PremiumLegacyPacket
-	ch                     chan any
+	// chs holds one channel per observation loop iteration, in creation order.
+	chs []chan any
 }
 
 type v3PremiumLegacyPacket struct {
@@ -175,9 +176,9 @@ func (m *mockTelemeter) EnqueueV3PremiumLegacy(run *pipeline.Run, trrs pipeline.
 func (m *mockTelemeter) MakeObservationScopedTelemetryCh(opts telem.DSOpts, size int) (ch chan<- any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.ch = make(chan any, size)
-
-	return m.ch
+	c := make(chan any, size)
+	m.chs = append(m.chs, c)
+	return c
 }
 
 func (m *mockTelemeter) GetOutcomeTelemetryCh() chan<- *lloprotocol.LLOOutcomeTelemetry {
@@ -353,8 +354,11 @@ func Test_DataSource(t *testing.T) {
 			defer cancel()
 
 			err := ds.Observe(ctx, vals, opts)
+			// Use the first round's channel. Observe wakes the loop, so a later round
+			// can create a new, empty channel before this read.
 			tm.mu.Lock()
-			ch := tm.ch
+			require.NotEmpty(t, tm.chs)
+			ch := tm.chs[0]
 			tm.mu.Unlock()
 
 			ds.Close()
