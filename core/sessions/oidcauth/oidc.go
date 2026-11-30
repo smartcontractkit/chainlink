@@ -66,6 +66,10 @@ type oidcAuthenticator struct {
 	warnUntrustedForward sync.Once
 	// warnPlainHTTPDevice logs the plain-http device login hint once.
 	warnPlainHTTPDevice sync.Once
+	// refusalLog throttles warnings for refused pre-auth requests. Nil means
+	// defaultLogThrottleInterval; see refusals().
+	refusalLog     *logThrottle
+	refusalLogOnce sync.Once
 }
 
 // ExchangeTokenRequest represents the expected JSON payload from the frontend
@@ -209,7 +213,7 @@ func (oi *oidcAuthenticator) handleSignIn(c *gin.Context) {
 	bucket := signInBucket(oi.clients.clientAddr(c))
 	if err := putPendingAuth(c.Request.Context(), oi.ds, state, verifier, nonce, bucket, time.Now().Add(pendingAuthTTL)); err != nil {
 		if errors.Is(err, errTooManyPendingAuth) || errors.Is(err, errTooManyPendingAuthPerClient) {
-			oi.lggr.Warnf("refusing sign-in client=%s: %v", bucket, err)
+			oi.warnRefusal("pending-auth-cap", "refusing sign-in client=%s: %v", bucket, err)
 			c.Header("Retry-After", "60")
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Too many sign-ins in progress, try again shortly"})
 			return
@@ -282,7 +286,11 @@ func (oi *oidcAuthenticator) handleTokenExchange(c *gin.Context) {
 	// Begin token exchange to retrieve attested claims of authenticated user.
 	// VerifierOption proves possession of the value whose challenge was sent at
 	// sign-in; for public clients this replaces the client secret.
-	ctx := context.Background()
+	// Bound the provider calls (token, then JWKS in verification). Not tied to
+	// the client's request context, so a disconnecting caller cannot cancel a
+	// half-done exchange, but never unbounded either.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), exchangeTimeout)
+	defer cancel()
 	oauth2Token, err := oi.oauth2Config.Exchange(ctx, req.Code, oauth2.VerifierOption(storedVerifier))
 	if err != nil {
 		oi.lggr.Errorf("Failed to exchange token: %v", err)
@@ -811,7 +819,12 @@ func (oi *oidcAuthenticator) ExtendRouter(api *gin.RouterGroup) error {
 		oi.preAuthRateLimit(signInRatePeriod, signInRateLimit, signInBucket),
 		oi.handleSignIn,
 	)
-	api.POST("/oidc-exchange", oi.handleTokenExchange)
+	// A legitimate browser exchanges once per sign-in, so the sign-in limit is
+	// ample. Each exchange spends a pending-auth row and makes provider calls.
+	api.POST("/oidc-exchange",
+		oi.preAuthRateLimit(signInRatePeriod, signInRateLimit, signInBucket),
+		oi.handleTokenExchange,
+	)
 
 	// Device authorization grant for headless clients (the CLI).
 	// Dedicated pre-auth rate limits: start is expensive (outbound IdP call +

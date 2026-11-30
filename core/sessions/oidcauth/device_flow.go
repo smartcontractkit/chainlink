@@ -65,6 +65,9 @@ const (
 	signInRateLimit  = 20
 	signInRatePeriod = time.Minute
 
+	// exchangeTimeout bounds the provider calls one /oidc-exchange makes.
+	exchangeTimeout = 30 * time.Second
+
 	// minDevicePollGrace is how long a flow may go unpolled before it stops
 	// holding a slot. The grace is the larger of this and three intervals.
 	minDevicePollGrace = 30 * time.Second
@@ -247,7 +250,7 @@ func (oi *oidcAuthenticator) preAuthRateLimit(period time.Duration, limit int64,
 	return mgin.NewMiddleware(limiter.New(store, rate),
 		mgin.WithKeyGetter(key),
 		mgin.WithLimitReachedHandler(func(c *gin.Context) {
-			oi.lggr.Warnf("OIDC pre-auth rate limit reached path=%s client=%s", c.FullPath(), key(c))
+			oi.warnRefusal("rate-limit "+c.FullPath(), "OIDC pre-auth rate limit reached path=%s client=%s", c.FullPath(), key(c))
 			c.String(http.StatusTooManyRequests, "Limit exceeded")
 		}),
 	)
