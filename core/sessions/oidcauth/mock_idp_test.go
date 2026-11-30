@@ -33,12 +33,14 @@ type mockIDP struct {
 	kid    string
 
 	// Knobs the tests flip to shape the id_token the token endpoint mints.
-	audience       string        // "aud" claim; default = clientID
-	issuerOverride string        // "iss" claim; default = server URL
-	groups         []string      // groups claim
-	email          string        // email claim
-	nonce          string        // optional "nonce" claim
-	lifetime       time.Duration // exp relative to now; negative => already expired
+	audience       string         // "aud" claim; default = clientID
+	audiences      []string       // when set, "aud" is this list instead
+	extraClaims    map[string]any // merged into the token last (azp, email_verified, ...)
+	issuerOverride string         // "iss" claim; default = server URL
+	groups         []string       // groups claim
+	email          string         // email claim
+	nonce          string         // optional "nonce" claim
+	lifetime       time.Duration  // exp relative to now; negative => already expired
 	// pending makes the token endpoint answer authorization_pending, as if
 	// nobody has approved the device code yet.
 	pending atomic.Bool
@@ -138,9 +140,13 @@ func (m *mockIDP) signIDToken(t *testing.T) string {
 		iss = m.server.URL
 	}
 	now := time.Now()
+	var audClaim any = aud
+	if len(m.audiences) > 0 {
+		audClaim = m.audiences
+	}
 	claims := map[string]any{
 		"iss":    iss,
-		"aud":    aud,
+		"aud":    audClaim,
 		"sub":    "subject-123",
 		"email":  m.email,
 		"groups": m.groups,
@@ -149,6 +155,9 @@ func (m *mockIDP) signIDToken(t *testing.T) string {
 	}
 	if m.nonce != "" {
 		claims["nonce"] = m.nonce
+	}
+	for k, v := range m.extraClaims {
+		claims[k] = v
 	}
 	raw, err := jwt.Signed(m.signer).Claims(claims).Serialize()
 	require.NoError(t, err)

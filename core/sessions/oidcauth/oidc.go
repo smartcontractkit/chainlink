@@ -355,6 +355,9 @@ func (oi *oidcAuthenticator) issueSessionFromIDToken(ctx context.Context, rawIDT
 	if err = idToken.Claims(&claims); err != nil {
 		return "", "", "", fmt.Errorf("failed to parse OIDC return claims: %w", err)
 	}
+	if err = checkAuthorizedParty(idToken.Audience, claims, oi.oidcConfig.ClientID); err != nil {
+		return "", "", "", err
+	}
 
 	idClaims, err := oi.ExtractIDClaimValues(claims, oi.config.ClaimName())
 	if err != nil {
@@ -364,6 +367,17 @@ func (oi *oidcAuthenticator) issueSessionFromIDToken(ctx context.Context, rawIDT
 	email, err := normalizeEmailClaim(claims)
 	if err != nil {
 		return "", "", "", err
+	}
+	// An OIDC identity may not share an email with a local account. Sessions
+	// and lookups key on the email, so a colliding identity would act as the
+	// local (usually break-glass admin) user.
+	var localUsers int
+	if err = oi.ds.GetContext(ctx, &localUsers, "SELECT count(*) FROM users WHERE lower(email) = lower($1)", email); err != nil {
+		return "", "", "", fmt.Errorf("failed to check for a local account: %w", err)
+	}
+	if localUsers > 0 {
+		oi.auditLogger.Audit(audit.AuthLoginFailedOIDC, map[string]any{"email": email, "reason": "local_account_email"})
+		return "", "", "", errIdentityRejected
 	}
 	oi.lggr.Tracef("Received and validated ID claims: %v\n", idClaims)
 
@@ -396,9 +410,16 @@ func (oi *oidcAuthenticator) issueSessionFromIDToken(ctx context.Context, rawIDT
 	return clSession.ID, email, role, nil
 }
 
+// errIdentityRejected is returned when a verified id_token names an identity
+// this node will not sign in through OIDC, such as the email of a local
+// account.
+var errIdentityRejected = errors.New("this identity cannot sign in with OIDC on this node")
+
 // normalizeEmailClaim extracts and validates the email claim from a verified
-// id_token. Rejects missing, empty, or syntactically invalid addresses so we
-// never mint a session under a blank or garbage identity.
+// id_token. It rejects a missing, empty, or invalid address, an address the
+// identity provider marks unverified (email_verified false), and anything but
+// a bare address: net/mail would otherwise accept display names, comments and
+// angle brackets, so two different claim strings could name one identity.
 func normalizeEmailClaim(claims map[string]any) (string, error) {
 	raw, ok := claims["email"].(string)
 	if !ok {
@@ -408,11 +429,50 @@ func normalizeEmailClaim(claims map[string]any) (string, error) {
 	if raw == "" {
 		return "", errors.New("email claim is empty")
 	}
+	if !emailVerified(claims) {
+		return "", errors.New("email claim is not verified by the identity provider")
+	}
 	addr, err := mail.ParseAddress(raw)
-	if err != nil || addr.Address == "" {
-		return "", errors.New("email claim is not a valid address")
+	if err != nil || addr.Address == "" || addr.Name != "" || addr.Address != raw {
+		return "", errors.New("email claim is not a plain address")
 	}
 	return addr.Address, nil
+}
+
+// emailVerified reports whether the id_token's email may be trusted. An absent
+// email_verified claim is accepted (not every provider sends it); a present
+// one must be true. Some providers send the string "true".
+func emailVerified(claims map[string]any) bool {
+	v, ok := claims["email_verified"]
+	if !ok {
+		return true
+	}
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		return strings.EqualFold(b, "true")
+	default:
+		return false
+	}
+}
+
+// checkAuthorizedParty applies OIDC Core 3.1.3.7 steps 4 and 5 on top of the
+// verifier's audience check: a token with several audiences must carry azp,
+// and a present azp must be this client. Without it, a token minted for
+// another client that lists this one as an extra audience would be accepted.
+func checkAuthorizedParty(audience []string, claims map[string]any, clientID string) error {
+	azp, present := claims["azp"]
+	if !present {
+		if len(audience) > 1 {
+			return errors.New("id_token has several audiences and no azp")
+		}
+		return nil
+	}
+	if s, ok := azp.(string); !ok || s != clientID {
+		return errors.New("id_token azp is not this client")
+	}
+	return nil
 }
 
 // handleIssueSessionError maps an issueSessionFromIDToken error to the HTTP
@@ -422,6 +482,11 @@ func (oi *oidcAuthenticator) handleIssueSessionError(c *gin.Context, err error) 
 	if errors.Is(err, errNoMatchingRole) {
 		oi.lggr.Errorf("Failed to map configured RBAC role name against received list of group claims: %v", err)
 		c.String(http.StatusBadRequest, "No matching role within attested user group claims")
+		return
+	}
+	if errors.Is(err, errIdentityRejected) {
+		oi.lggr.Warnf("Refused OIDC sign-in: %v", err)
+		c.String(http.StatusForbidden, "This identity cannot sign in with OIDC on this node")
 		return
 	}
 	oi.lggr.Errorf("Failed to establish OIDC session: %v", err)

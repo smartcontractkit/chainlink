@@ -248,3 +248,97 @@ func TestDeviceFlow_WrongAudienceRejected(t *testing.T) {
 	assert.Empty(t, state.sessionID)
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "device-attacker@example.com"))
 }
+
+func TestNormalizeEmailClaim_VerifiedAndPlain(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		claims map[string]any
+		ok     bool
+	}{
+		"plain":                {claims: map[string]any{"email": "a@example.com"}, ok: true},
+		"verified true":        {claims: map[string]any{"email": "a@example.com", "email_verified": true}, ok: true},
+		"verified string true": {claims: map[string]any{"email": "a@example.com", "email_verified": "true"}, ok: true},
+		"unverified":           {claims: map[string]any{"email": "a@example.com", "email_verified": false}},
+		"unverified string":    {claims: map[string]any{"email": "a@example.com", "email_verified": "false"}},
+		"verified wrong type":  {claims: map[string]any{"email": "a@example.com", "email_verified": 1}},
+		"display name":         {claims: map[string]any{"email": "Admin <a@example.com>"}},
+		"angle brackets":       {claims: map[string]any{"email": "<a@example.com>"}},
+		"comment":              {claims: map[string]any{"email": "a@example.com (admin)"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := normalizeEmailClaim(tc.claims)
+			if !tc.ok {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "a@example.com", got)
+		})
+	}
+}
+
+func TestCheckAuthorizedParty(t *testing.T) {
+	t.Parallel()
+	single := []string{testClientID}
+	multi := []string{"other-client", testClientID}
+	require.NoError(t, checkAuthorizedParty(single, map[string]any{}, testClientID))
+	require.NoError(t, checkAuthorizedParty(single, map[string]any{"azp": testClientID}, testClientID))
+	require.NoError(t, checkAuthorizedParty(multi, map[string]any{"azp": testClientID}, testClientID))
+	require.Error(t, checkAuthorizedParty(multi, map[string]any{}, testClientID))
+	require.Error(t, checkAuthorizedParty(multi, map[string]any{"azp": "other-client"}, testClientID))
+	require.Error(t, checkAuthorizedParty(single, map[string]any{"azp": "other-client"}, testClientID))
+	require.Error(t, checkAuthorizedParty(single, map[string]any{"azp": 7}, testClientID))
+}
+
+// TestIssueSessionFromIDToken_MultiAudienceForeignAZP is a token minted for
+// another client that lists this one as an extra audience: the verifier's
+// audience check passes, the azp check must not.
+func TestIssueSessionFromIDToken_MultiAudienceForeignAZP(t *testing.T) {
+	t.Parallel()
+	db := pgtest.NewSqlxDB(t)
+	idp := newMockIDP(t, testClientID)
+	idp.email = "mixup@example.com"
+	idp.groups = []string{AdminClaim}
+	idp.audiences = []string{"other-client", testClientID}
+	idp.extraClaims = map[string]any{"azp": "other-client"}
+	oi := newAuthenticatorForIDP(t, idp, db)
+
+	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "azp")
+	assert.Equal(t, 0, countOIDCSessions(t, oi, "mixup@example.com"))
+}
+
+func TestIssueSessionFromIDToken_UnverifiedEmail(t *testing.T) {
+	t.Parallel()
+	db := pgtest.NewSqlxDB(t)
+	idp := newMockIDP(t, testClientID)
+	idp.email = "unverified@example.com"
+	idp.groups = []string{AdminClaim}
+	idp.extraClaims = map[string]any{"email_verified": false}
+	oi := newAuthenticatorForIDP(t, idp, db)
+
+	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	require.Error(t, err)
+	assert.Equal(t, 0, countOIDCSessions(t, oi, "unverified@example.com"))
+}
+
+// TestIssueSessionFromIDToken_LocalAccountEmail is an identity provider
+// account whose email matches a local (break-glass) user, in a different case:
+// it must not get an OIDC session under that identity.
+func TestIssueSessionFromIDToken_LocalAccountEmail(t *testing.T) {
+	t.Parallel()
+	db := pgtest.NewSqlxDB(t)
+	_, err := db.ExecContext(context.Background(),
+		`INSERT INTO users (email, hashed_password, role, created_at, updated_at) VALUES ($1, 'x', 'admin', now(), now())`,
+		"breakglass@example.com")
+	require.NoError(t, err)
+	idp := newMockIDP(t, testClientID)
+	idp.email = "BreakGlass@example.com"
+	idp.groups = []string{"NodeReadOnly", ReadClaim}
+	oi := newAuthenticatorForIDP(t, idp, db)
+
+	_, _, _, err = oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	require.ErrorIs(t, err, errIdentityRejected)
+	assert.Equal(t, 0, countOIDCSessions(t, oi, "breakglass@example.com"))
+}
