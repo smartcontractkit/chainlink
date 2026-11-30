@@ -604,13 +604,14 @@ type authenticatedHTTPClient struct {
 }
 
 // NewAuthenticatedHTTPClient uses the CookieAuthenticator to generate a sessionID
-// which is then used for all subsequent HTTP API requests. Like the login
-// client it never follows a redirect: Go copies the session cookie to a
-// same-host redirect target whatever its scheme, and a 307 or 308 resends the
-// request body (a password, for chpass and users create) to any target.
+// which is then used for all subsequent HTTP API requests. It follows a
+// redirect only within the same origin (the node's own trailing-slash
+// redirects): Go copies the session cookie to a same-host redirect target
+// whatever its scheme, and a 307 or 308 resends the request body (a password,
+// for chpass and users create) to any target.
 func NewAuthenticatedHTTPClient(lggr logger.Logger, clientOpts ClientOpts, cookieAuth CookieAuthenticator, sessionRequest sessions.SessionRequest) HTTPClient {
 	client := newHTTPClient(lggr, clientOpts.InsecureSkipVerify)
-	client.CheckRedirect = noRedirects
+	client.CheckRedirect = sameOriginRedirects
 	return &authenticatedHTTPClient{
 		client:         client,
 		cookieAuth:     cookieAuth,
@@ -641,6 +642,22 @@ func isRedirect(status int) bool { return status >= 300 && status < 400 }
 // noRedirects is a CheckRedirect that hands a redirect back to the caller as
 // the response instead of following it.
 func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// maxSameOriginRedirects matches the http.Client default.
+const maxSameOriginRedirects = 10
+
+// sameOriginRedirects follows a redirect only when scheme, host and port are
+// unchanged from the first request, and hands any other redirect back.
+func sameOriginRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxSameOriginRedirects {
+		return http.ErrUseLastResponse
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, first.Scheme) || !strings.EqualFold(req.URL.Host, first.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
 
 // newAuthHTTPClient is newHTTPClient for login requests. It never follows a
 // redirect: a 307 or 308 resends the request body (the password, or the device
@@ -708,8 +725,8 @@ func (h *authenticatedHTTPClient) doRequest(ctx context.Context, verb, path stri
 	if err != nil {
 		return response, err
 	}
-	if err := redirectError(response); err != nil {
-		return nil, err
+	if rerr := redirectError(response); rerr != nil {
+		return nil, rerr
 	}
 	if response.StatusCode == http.StatusUnauthorized && (h.sessionRequest.Email != "" || h.sessionRequest.Password != "") {
 		var cookieerr error
@@ -723,16 +740,16 @@ func (h *authenticatedHTTPClient) doRequest(ctx context.Context, verb, path stri
 		if err != nil {
 			return response, err
 		}
-		if err := redirectError(response); err != nil {
-			return nil, err
+		if rerr := redirectError(response); rerr != nil {
+			return nil, rerr
 		}
 	}
 	return response, nil
 }
 
-// redirectError closes a redirect response and explains it. The redirect is
-// not followed (see NewAuthenticatedHTTPClient); the operator should point the
-// CLI at the final URL instead.
+// redirectError closes a redirect response that was not followed (it leaves
+// the node's origin, see NewAuthenticatedHTTPClient) and explains it; the
+// operator should point the CLI at the final URL instead.
 func redirectError(resp *http.Response) error {
 	if !isRedirect(resp.StatusCode) {
 		return nil

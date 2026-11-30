@@ -307,7 +307,7 @@ func (oi *oidcAuthenticator) refusePlainHTTP(c *gin.Context) bool {
 func forwardedProtoHTTPS(h http.Header) bool {
 	var last string
 	for _, line := range h.Values("X-Forwarded-Proto") {
-		for _, v := range strings.Split(line, ",") {
+		for v := range strings.SplitSeq(line, ",") {
 			last = strings.TrimSpace(v)
 		}
 	}

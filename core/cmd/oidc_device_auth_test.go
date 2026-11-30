@@ -243,7 +243,7 @@ func TestAuthenticatedClient_DoesNotFollowRedirect(t *testing.T) {
 			defer srv.Close()
 
 			opts := newClientOpts(t, srv)
-			store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value"}}
+			store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}}
 			auth := cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t))
 			client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, auth, sessions.SessionRequest{})
 
@@ -302,6 +302,51 @@ func TestProbeNodeOIDC_TruncatedBodyIsAnError(t *testing.T) {
 	defer srv.Close()
 	_, err := cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), logger.TestLogger(t))
 	require.Error(t, err)
+}
+
+// A same-host, same-port redirect from https to http is a different origin:
+// following it would send the cookie in clear text.
+func TestAuthenticatedClient_DoesNotFollowSchemeDowngrade(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+"/v2/jobs", http.StatusFound) //nolint:gosec // G710: this test server redirects on purpose
+	}))
+	defer srv.Close()
+
+	opts := newClientOpts(t, srv)
+	opts.InsecureSkipVerify = true // the test server's own certificate
+	store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}}
+	client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t)), sessions.SessionRequest{})
+	resp, err := client.Get(context.Background(), "/v2/jobs")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect")
+}
+
+// A redirect that stays on the node's origin (gin's trailing-slash redirect)
+// is still followed, cookie and all.
+func TestAuthenticatedClient_FollowsSameOriginRedirect(t *testing.T) {
+	t.Parallel()
+	var cookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if trimmed, ok := strings.CutSuffix(r.URL.Path, "/"); ok {
+			http.Redirect(w, r, trimmed, http.StatusTemporaryRedirect) //nolint:gosec // G710: this test server redirects on purpose
+			return
+		}
+		cookie = r.Header.Get("Cookie")
+	}))
+	defer srv.Close()
+
+	opts := newClientOpts(t, srv)
+	store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}}
+	client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t)), sessions.SessionRequest{})
+	resp, err := client.Post(context.Background(), "/v2/bridge_types/", bytes.NewBufferString(`{}`))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, cookie, "clsession=session-value")
 }
 
 func TestOIDCDeviceLogin_RefusesUnsafeNodeStrings(t *testing.T) {

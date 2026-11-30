@@ -329,7 +329,7 @@ func checkVerificationURI(raw string) error {
 
 // printableASCII reports whether s is only printable ASCII without spaces.
 func printableASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] <= ' ' || s[i] > '~' {
 			return false
 		}
