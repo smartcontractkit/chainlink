@@ -2,6 +2,8 @@ package v2
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +12,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	commonlogger "github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
@@ -43,6 +46,7 @@ func TestExecutionHelper_SystemCapabilityBlocked(t *testing.T) {
 	_, err := exec.callCapability(t.Context(), req)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "system-only")
+	requireUserError(t, err, caperrors.PermissionDenied)
 }
 
 // stubExecutableCapability satisfies capabilities.ExecutableCapability. Its
@@ -66,10 +70,11 @@ func (stubExecutableCapability) UnregisterFromWorkflow(context.Context, capabili
 type stubRegistry struct {
 	core.UnimplementedCapabilitiesRegistry
 	cap capabilities.ExecutableCapability
+	err error
 }
 
 func (s stubRegistry) GetExecutable(context.Context, string) (capabilities.ExecutableCapability, error) {
-	return s.cap, nil
+	return s.cap, s.err
 }
 
 // TestExecutionHelper_SystemCapabilityResolvedBypass ensures the deny list is
@@ -177,6 +182,92 @@ func TestIsSystemCapability(t *testing.T) {
 			assert.Equal(t, tt.want, isSystemCapability(tt.capID))
 		})
 	}
+}
+
+// requireUserError asserts err is a public, user-origin capability error with
+// the given code.
+func requireUserError(t *testing.T, err error, code caperrors.ErrorCode) {
+	t.Helper()
+	var capErr caperrors.Error
+	require.ErrorAs(t, err, &capErr)
+	assert.Equal(t, caperrors.OriginUser, capErr.Origin())
+	assert.Equal(t, caperrors.VisibilityPublic, capErr.Visibility())
+	assert.Equal(t, code, capErr.Code())
+}
+
+func newTestExecutionHelper(t *testing.T, reg stubRegistry) *ExecutionHelper {
+	t.Helper()
+	engine := &baseEngine{cfg: &EngineConfig{
+		Lggr:        logger.TestLogger(t),
+		CapRegistry: reg,
+	}}
+	engine.setLogger(commonlogger.Sugared(commonlogger.Test(t)))
+	return &ExecutionHelper{base: engine}
+}
+
+func TestExecutionHelper_MissingCapabilityIsUserError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		code caperrors.ErrorCode
+	}{
+		{
+			name: "not found",
+			err:  fmt.Errorf("%w for id %s", registry.ErrCapabilityNotFound, "missing@1.0.0"),
+			code: caperrors.NotFound,
+		},
+		{
+			name: "invalid id",
+			err:  fmt.Errorf("%w format: %s", registry.ErrInvalidCapabilityID, "missing"),
+			code: caperrors.InvalidArgument,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			exec := newTestExecutionHelper(t, stubRegistry{err: tt.err})
+
+			_, err := exec.callCapability(t.Context(), &sdk.CapabilityRequest{
+				Id:         "missing@1.0.0",
+				Method:     "Execute",
+				CallbackId: 1,
+			})
+			require.Error(t, err)
+			requireUserError(t, err, tt.code)
+		})
+	}
+
+	t.Run("other registry errors stay system", func(t *testing.T) {
+		t.Parallel()
+		exec := newTestExecutionHelper(t, stubRegistry{err: errors.New("dial tcp: connection refused")})
+
+		_, err := exec.callCapability(t.Context(), &sdk.CapabilityRequest{
+			Id:         "missing@1.0.0",
+			Method:     "Execute",
+			CallbackId: 1,
+		})
+		require.Error(t, err)
+		var capErr caperrors.Error
+		assert.False(t, errors.As(err, &capErr))
+	})
+}
+
+func TestExecutionHelper_ChainNotAllowedIsUserError(t *testing.T) {
+	t.Parallel()
+
+	exec := newTestExecutionHelper(t, stubRegistry{})
+	exec.chainAllowed = limits.NewGateLimiter(false)
+
+	_, err := exec.CallCapability(t.Context(), &sdk.CapabilityRequest{
+		Id:         "evm:ChainSelector:1@1.0.0",
+		Method:     "CallContract",
+		CallbackId: 1,
+	})
+	require.Error(t, err)
+	requireUserError(t, err, caperrors.PermissionDenied)
 }
 
 func TestExecutionHelper_ConfidentialHTTPPerWorkflowLimit(t *testing.T) {
