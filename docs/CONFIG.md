@@ -606,7 +606,8 @@ ClientID is the ID of the OIDC application registered with the identity provider
 ```toml
 ProviderURL = 'https://id[.]example[.]com/oauth2/default' # Example
 ```
-ProviderURL is the base URL for your OIDC Identity provider.
+ProviderURL is the base URL for your OIDC Identity provider. It must be https; plain http is accepted only for a
+localhost provider, for testing.
 
 ### RedirectURL
 ```toml

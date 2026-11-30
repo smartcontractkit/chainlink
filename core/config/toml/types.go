@@ -1220,6 +1220,8 @@ func (w *WebServer) ValidateConfig() (err error) {
 		}
 		if w.OIDC.ProviderURL == nil || *w.OIDC.ProviderURL == "" {
 			err = errors.Join(err, configutils.InvalidError{Name: "OIDC.ProviderURL", Msg: "OIDC ProviderURL can not be empty"})
+		} else if msg := checkProviderURL(*w.OIDC.ProviderURL); msg != "" {
+			err = errors.Join(err, configutils.InvalidError{Name: "OIDC.ProviderURL", Value: *w.OIDC.ProviderURL, Msg: msg})
 		}
 		if w.OIDC.RedirectURL == nil || *w.OIDC.RedirectURL == "" {
 			err = errors.Join(err, configutils.InvalidError{Name: "OIDC.RedirectURL", Msg: "OIDC RedirectURL can not be empty"})
@@ -1255,6 +1257,32 @@ func (w *WebServer) ValidateConfig() (err error) {
 	}
 
 	return err
+}
+
+// checkProviderURL returns why an OIDC ProviderURL is unsafe, or "". The
+// node fetches discovery and the signing keys from it and sends it the code,
+// the PKCE verifier and the client secret, so it must be https. Plain http
+// is allowed only to a loopback host, for local testing.
+func checkProviderURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "must be an absolute https URL"
+	}
+	switch u.Scheme {
+	case "https":
+		return ""
+	case "http":
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return ""
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return ""
+		}
+		return "must use https; plain http is allowed only to localhost"
+	default:
+		return "must be an absolute https URL"
+	}
 }
 
 // validateCIDRList reports each entry of list that is not a plain CIDR

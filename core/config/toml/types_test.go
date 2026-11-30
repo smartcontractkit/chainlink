@@ -1132,3 +1132,13 @@ func TestValidateOIDCCIDRLists(t *testing.T) {
 	// Two halves that together trust every IPv4 address.
 	require.Error(t, validateTrustedProxyPrefixLengths(list("0.0.0.0/1", "128.0.0.0/1")))
 }
+
+func TestCheckProviderURL(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"https://sso.example.com/oauth2/default", "http://localhost:9000", "http://127.0.0.1:9443", "http://[::1]:9443"} {
+		assert.Empty(t, checkProviderURL(ok), ok)
+	}
+	for _, bad := range []string{"http://sso.example.com", "http://10.0.0.5:8080", "ftp://sso.example.com", "sso.example.com", "https://", "://x"} {
+		assert.NotEmpty(t, checkProviderURL(bad), bad)
+	}
+}
