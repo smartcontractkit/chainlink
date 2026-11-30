@@ -524,7 +524,9 @@ func (s *Shell) checkRemoteBuildCompatibility(lggr logger.Logger, onlyWarn bool,
 		lggr.Warnw("Got error json parsing bytes from remote version response. Remote node version is unknown and CLI may behave in unexpected ways.", "bytes", b, "err", err)
 		return nil
 	}
-	remoteVersion, remoteSha := remoteBuildInfo["version"], remoteBuildInfo["commitSHA"]
+	// The node is not trusted to write to the operator's terminal: these
+	// strings end up in warnings and in IncompatibleError.
+	remoteVersion, remoteSha := nodeDisplayString(remoteBuildInfo["version"]), nodeDisplayString(remoteBuildInfo["commitSHA"])
 
 	remoteSemverUnset := remoteVersion == static.Unset || remoteVersion == "" || remoteSha == static.Unset || remoteSha == ""
 	cliRemoteSemverMismatch := remoteVersion != cliVersion || remoteSha != cliSha
@@ -564,6 +566,19 @@ func (s *Shell) Health(c *cli.Context) error {
 	}
 	fmt.Println(string(b))
 	return nil
+}
+
+// nodeDisplayString returns s unchanged when it is short printable ASCII, the
+// shape of a version or commit hash, and Go-quoted and truncated otherwise.
+func nodeDisplayString(s string) string {
+	const maxLen = 100
+	if len(s) <= maxLen && printableASCII(s) {
+		return s
+	}
+	if len(s) > maxLen {
+		s = s[:maxLen]
+	}
+	return strconv.Quote(s)
 }
 
 // IncompatibleError is returned when the cli and remote versions are not compatible.

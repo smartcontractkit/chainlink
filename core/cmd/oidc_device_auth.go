@@ -117,10 +117,17 @@ func ProbeNodeOIDC(ctx context.Context, config ClientOpts, lggr logger.Logger) (
 	case resp.StatusCode != http.StatusOK:
 		return false, errors.Errorf("unexpected status %d from %s", resp.StatusCode, "/oidc-enabled")
 	}
+	// A body that cannot be read (it stalls into the timeout, or the
+	// connection drops) is a failed probe, not an answer. Only a body that
+	// arrived and is not the JSON this route returns means "no OIDC".
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDeviceResponseBytes))
+	if err != nil {
+		return false, errors.Wrap(err, "reading the /oidc-enabled response")
+	}
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDeviceResponseBytes)).Decode(&body); err != nil {
+	if err := json.Unmarshal(raw, &body); err != nil {
 		return false, nil
 	}
 	return body.Enabled, nil
@@ -148,23 +155,20 @@ func (o *OIDCDeviceCookieAuthenticator) Login(ctx context.Context) error {
 
 	o.promptUser(start)
 
-	interval := time.Duration(start.Interval) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	deadline := time.Now().Add(deviceFlowLifetime(start.ExpiresIn))
-
-	ticker := time.NewTicker(interval)
+	// The deadline has its own timer: checked only on a tick, a node-chosen
+	// interval longer than the lifetime would keep the CLI waiting.
+	expired := time.NewTimer(deviceFlowLifetime(start.ExpiresIn))
+	defer expired.Stop()
+	ticker := time.NewTicker(devicePollInterval(start.Interval))
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-expired.C:
+			return errors.New("device authorization timed out before approval")
 		case <-ticker.C:
-			if time.Now().After(deadline) {
-				return errors.New("device authorization timed out before approval")
-			}
 			cookie, status, reason, perr := o.poll(ctx, start.DeviceHandle)
 			if perr != nil {
 				return perr
@@ -268,37 +272,69 @@ var userCodePattern = regexp.MustCompile(`^[A-Za-z0-9-]{4,32}$`)
 
 // maxDeviceFlowLifetime caps a node-supplied expires_in, and
 // defaultDeviceFlowLifetime replaces a missing one, so a node cannot keep the
-// CLI polling indefinitely.
+// CLI polling indefinitely. The poll interval is bounded the same way.
 const (
 	maxDeviceFlowLifetime     = 30 * time.Minute
 	defaultDeviceFlowLifetime = 10 * time.Minute
+	maxDevicePollInterval     = 60 * time.Second
+	defaultDevicePollInterval = 5 * time.Second
 )
 
+// deviceFlowLifetime and devicePollInterval compare in seconds before
+// converting: a huge node value multiplied by time.Second overflows int64.
 func deviceFlowLifetime(expiresIn int64) time.Duration {
-	d := time.Duration(expiresIn) * time.Second
+	return boundedSeconds(expiresIn, defaultDeviceFlowLifetime, maxDeviceFlowLifetime)
+}
+
+func devicePollInterval(interval int64) time.Duration {
+	return boundedSeconds(interval, defaultDevicePollInterval, maxDevicePollInterval)
+}
+
+func boundedSeconds(n int64, def, maxDur time.Duration) time.Duration {
 	switch {
-	case expiresIn <= 0:
-		return defaultDeviceFlowLifetime
-	case d > maxDeviceFlowLifetime:
-		return maxDeviceFlowLifetime
+	case n <= 0:
+		return def
+	case n > int64(maxDur/time.Second):
+		return maxDur
 	default:
-		return d
+		return time.Duration(n) * time.Second
 	}
 }
 
+// maxVerificationURILen bounds the verification URI the CLI prints.
+const maxVerificationURILen = 2048
+
 // checkVerificationURI accepts the URI the operator is told to open only if
-// it is https (or http to loopback) and has no userinfo: in
-// https://trusted.example@attacker.example/ the browser goes to the second
-// host while the first is what the operator reads.
+// it is short printable ASCII, https (or http to loopback), and has no
+// userinfo: in https://trusted.example@attacker.example/ the browser goes to
+// the second host while the first is what the operator reads. Printable ASCII
+// keeps out escape sequences, bidirectional-text controls and look-alike
+// characters, which a real identity provider URI does not need.
 func checkVerificationURI(raw string) error {
+	if len(raw) == 0 || len(raw) > maxVerificationURILen || !printableASCII(raw) {
+		return errors.New("node returned a verification URI with characters or a length the CLI will not show; refusing to show it")
+	}
 	if !secureOrLoopbackString(raw) {
 		return errors.New("node returned a verification URI that is not https; refusing to show it")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil {
+	if err != nil {
+		return errors.New("node returned a verification URI that does not parse; refusing to show it")
+	}
+	if u.User != nil {
 		return errors.New("node returned a verification URI with a user name in it; refusing to show it")
 	}
 	return nil
+}
+
+// printableASCII reports whether s is only printable ASCII without spaces.
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // maxQuotedNodeText bounds how much of a node error body the CLI repeats.

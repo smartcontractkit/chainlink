@@ -604,10 +604,15 @@ type authenticatedHTTPClient struct {
 }
 
 // NewAuthenticatedHTTPClient uses the CookieAuthenticator to generate a sessionID
-// which is then used for all subsequent HTTP API requests.
+// which is then used for all subsequent HTTP API requests. Like the login
+// client it never follows a redirect: Go copies the session cookie to a
+// same-host redirect target whatever its scheme, and a 307 or 308 resends the
+// request body (a password, for chpass and users create) to any target.
 func NewAuthenticatedHTTPClient(lggr logger.Logger, clientOpts ClientOpts, cookieAuth CookieAuthenticator, sessionRequest sessions.SessionRequest) HTTPClient {
+	client := newHTTPClient(lggr, clientOpts.InsecureSkipVerify)
+	client.CheckRedirect = noRedirects
 	return &authenticatedHTTPClient{
-		client:         newHTTPClient(lggr, clientOpts.InsecureSkipVerify),
+		client:         client,
 		cookieAuth:     cookieAuth,
 		sessionRequest: sessionRequest,
 		remoteNodeURL:  clientOpts.RemoteNodeURL,
@@ -630,18 +635,22 @@ func newHTTPClient(lggr logger.Logger, insecureSkipVerify bool) *http.Client {
 // poll, password login). A var so tests can shorten it.
 var authRequestTimeout = 30 * time.Second
 
+// isRedirect reports whether status is a 3xx redirect.
+func isRedirect(status int) bool { return status >= 300 && status < 400 }
+
+// noRedirects is a CheckRedirect that hands a redirect back to the caller as
+// the response instead of following it.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // newAuthHTTPClient is newHTTPClient for login requests. It never follows a
 // redirect: a 307 or 308 resends the request body (the password, or the device
 // poll handle) to the redirect target, which may be another host or plain
 // http. A redirect comes back to the caller as the response instead. Each
 // request also gives up after authRequestTimeout, so an unresponsive node
 // cannot hang a login.
-// isRedirect reports whether status is a 3xx redirect.
-func isRedirect(status int) bool { return status >= 300 && status < 400 }
-
 func newAuthHTTPClient(lggr logger.Logger, insecureSkipVerify bool) *http.Client {
 	client := newHTTPClient(lggr, insecureSkipVerify)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.CheckRedirect = noRedirects
 	client.Timeout = authRequestTimeout
 	return client
 }
@@ -699,6 +708,9 @@ func (h *authenticatedHTTPClient) doRequest(ctx context.Context, verb, path stri
 	if err != nil {
 		return response, err
 	}
+	if err := redirectError(response); err != nil {
+		return nil, err
+	}
 	if response.StatusCode == http.StatusUnauthorized && (h.sessionRequest.Email != "" || h.sessionRequest.Password != "") {
 		var cookieerr error
 		cookie, cookieerr = h.cookieAuth.Authenticate(ctx, h.sessionRequest)
@@ -711,8 +723,22 @@ func (h *authenticatedHTTPClient) doRequest(ctx context.Context, verb, path stri
 		if err != nil {
 			return response, err
 		}
+		if err := redirectError(response); err != nil {
+			return nil, err
+		}
 	}
 	return response, nil
+}
+
+// redirectError closes a redirect response and explains it. The redirect is
+// not followed (see NewAuthenticatedHTTPClient); the operator should point the
+// CLI at the final URL instead.
+func redirectError(resp *http.Response) error {
+	if !isRedirect(resp.StatusCode) {
+		return nil
+	}
+	_ = resp.Body.Close()
+	return errors.Errorf("node answered with a redirect (status %d); not following it with your session, use the final node URL in --remote-node-url", resp.StatusCode)
 }
 
 // CookieAuthenticator is the interface to generating a cookie to authenticate

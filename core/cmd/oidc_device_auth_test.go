@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +34,9 @@ type mockNode struct {
 	startStatus int
 	// userCode overrides the user code the start endpoint returns.
 	userCode string
+	// interval and expiresIn, when non-zero, override the start response's
+	// poll interval (default 1) and lifetime (default 300), in seconds.
+	interval, expiresIn int64
 }
 
 func (m *mockNode) handler(t *testing.T) http.Handler {
@@ -61,6 +66,13 @@ func (m *mockNode) handler(t *testing.T) http.Handler {
 		if m.userCode != "" {
 			code = m.userCode
 		}
+		interval, expiresIn := int64(1), int64(300)
+		if m.interval != 0 {
+			interval = m.interval
+		}
+		if m.expiresIn != 0 {
+			expiresIn = m.expiresIn
+		}
 		// An older node may still send verification_uri_complete. The CLI
 		// must ignore it.
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -68,8 +80,8 @@ func (m *mockNode) handler(t *testing.T) http.Handler {
 			"user_code":                 code,
 			"verification_uri":          uri,
 			"verification_uri_complete": uri + "?user_code=WDJB-MJHT",
-			"expires_in":                300,
-			"interval":                  1,
+			"expires_in":                expiresIn,
+			"interval":                  interval,
 		})
 	})
 	mux.HandleFunc("/oidc-device/poll", func(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +224,86 @@ func TestPasswordLogin_DoesNotReplayToRedirect(t *testing.T) {
 	assert.Zero(t, bodies.Load(), "the password must not be resent to the redirect target")
 }
 
+// After login, every command goes through the authenticated client. A redirect
+// must not carry the session cookie (copied by Go to a same-host target, even
+// plain http) or the request body (resent on 307/308 to any target).
+func TestAuthenticatedClient_DoesNotFollowRedirect(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]int{"302": http.StatusFound, "307": http.StatusTemporaryRedirect, "308": http.StatusPermanentRedirect} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var hits atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+			}))
+			defer target.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+r.URL.Path, status) //nolint:gosec // G710: this test server redirects on purpose
+			}))
+			defer srv.Close()
+
+			opts := newClientOpts(t, srv)
+			store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value"}}
+			auth := cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t))
+			client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, auth, sessions.SessionRequest{})
+
+			resp, err := client.Patch(context.Background(), "/v2/user/password", bytes.NewBufferString(`{"oldPassword":"a","newPassword":"b"}`))
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "redirect")
+			assert.Zero(t, hits.Load(), "neither the cookie nor the body may reach the redirect target")
+		})
+	}
+}
+
+// A node-chosen interval longer than the flow lifetime must not keep the CLI
+// waiting past the lifetime.
+func TestOIDCDeviceLogin_LifetimeBeatsLongInterval(t *testing.T) {
+	t.Parallel()
+	node := &mockNode{oidcEnabled: true, pollsPending: 1 << 20, interval: 3600, expiresIn: 1}
+	srv := httptest.NewServer(node.handler(t))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	began := time.Now()
+	err := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t)).Login(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "timed out")
+	assert.Less(t, time.Since(began), 10*time.Second, "the lifetime, not the interval, ends the wait")
+}
+
+// An expires_in so large that seconds-to-nanoseconds overflows is capped, not
+// wrapped into an already-expired deadline.
+func TestOIDCDeviceLogin_HugeExpiresInIsCapped(t *testing.T) {
+	t.Parallel()
+	node := &mockNode{oidcEnabled: true, expiresIn: math.MaxInt64 / 1000}
+	srv := httptest.NewServer(node.handler(t))
+	defer srv.Close()
+	store := &cmd.MemoryCookieStore{}
+	err := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), store, &bytes.Buffer{}, logger.TestLogger(t)).Login(context.Background())
+	require.NoError(t, err)
+	assert.NotNil(t, store.Cookie)
+}
+
+// A probe body that breaks off is a failed probe, not "this node has no OIDC".
+func TestProbeNodeOIDC_TruncatedBodyIsAnError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if !assert.NoError(t, err) {
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ena")
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	_, err := cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), logger.TestLogger(t))
+	require.Error(t, err)
+}
+
 func TestOIDCDeviceLogin_RefusesUnsafeNodeStrings(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -221,6 +313,9 @@ func TestOIDCDeviceLogin_RefusesUnsafeNodeStrings(t *testing.T) {
 		"long user code":             {userCode: strings.Repeat("A", 64), want: "user code"},
 		"userinfo in URI":            {userCode: "WDJB-MJHT", uri: "https://sso.example.com@evil.example/activate", want: "user name"},
 		"plain http to non-loopback": {userCode: "WDJB-MJHT", uri: "http://sso.example.com/activate", want: "not https"},
+		"bidi control in URI":        {userCode: "WDJB-MJHT", uri: "https://sso.example.com/\u202eetavitca", want: "characters or a length"},
+		"space in URI":               {userCode: "WDJB-MJHT", uri: "https://sso.example.com/activate now", want: "characters or a length"},
+		"very long URI":              {userCode: "WDJB-MJHT", uri: "https://sso.example.com/" + strings.Repeat("a", 3000), want: "characters or a length"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
