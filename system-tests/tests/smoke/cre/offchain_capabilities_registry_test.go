@@ -2,13 +2,13 @@ package cre
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	chainselectors "github.com/smartcontractkit/chain-selectors"
 	"github.com/stretchr/testify/require"
+
+	chainselectors "github.com/smartcontractkit/chain-selectors"
 
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
@@ -160,7 +160,7 @@ func evmChainCapabilityEntries(t *testing.T, testEnv *ttypes.TestEnvironment, do
 			semver.MustParse("1.0.0"),
 			"",
 		))
-		require.NoError(t, addrErr, fmt.Sprintf("no CRE forwarder address for chain %d", chainID))
+		require.NoError(t, addrErr, "no CRE forwarder address for chain %d", chainID)
 
 		entry, entryErr := chain_jobs.EVMCapabilityEntry(chain_jobs.EVMCapabilityEntryInput{
 			ChainSelector:    selector,
