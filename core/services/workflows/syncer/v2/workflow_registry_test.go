@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -14,7 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/workflowkey"
+	"github.com/smartcontractkit/chainlink-common/pkg/beholder/beholdertest"
 	commonCap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
+	"github.com/smartcontractkit/chainlink-common/pkg/custmsg"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
@@ -28,6 +32,8 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
 	"github.com/smartcontractkit/chainlink/v2/core/services/shardorchestrator"
+	artifacts "github.com/smartcontractkit/chainlink/v2/core/services/workflows/artifacts/v2"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	wfTypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 	v2 "github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2"
@@ -2598,6 +2604,80 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 			assert.False(t, evt.ShardTransition, "a real delete must reach the user")
 		}
 	})
+}
+
+func Test_syncLoop_PauseThenMove(t *testing.T) {
+	t.Parallel()
+
+	const source = "source-a"
+	id := wfTypes.WorkflowID{4}
+	paused := WorkflowMetadataView{
+		WorkflowID: id, WorkflowName: "paused-workflow", Owner: []byte{0xaa}, Source: source, Status: WorkflowStatusPaused,
+	}
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			t.Parallel()
+			orm := &singleRowORM{spec: &job.WorkflowSpec{
+				WorkflowID: id.Hex(), WorkflowName: paused.WorkflowName, WorkflowOwner: "aa", Source: source, Status: job.WorkflowSpecStatusActive,
+			}}
+			rec := beholdertest.NewRecorder()
+			newHandler := func() *eventHandler {
+				lggr := logger.TestLogger(t)
+				store, err := artifacts.NewStore(lggr, orm, nil, nil, clockwork.NewFakeClock(), workflowkey.Key{}, custmsg.NewLabeler(), limits.Factory{Logger: lggr})
+				require.NoError(t, err)
+				h := newMeteringTestHandler(t, store, nil)
+				withTestOrgResolver()(h)
+				WithEventEmitter(events.NewEmitter(rec, events.WithNoDurableEmit()))(h)
+				return h
+			}
+			h := newHandler()
+			engine := &mockDrainableEngine{}
+			require.NoError(t, h.engineRegistry.Add(id, source, engine))
+			var afterRestart *eventHandler
+			if restart {
+				afterRestart = newHandler()
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				mapping := &mockShardMappingClient{mappings: map[string]uint32{id.Hex(): 0}}
+				src := &fakeMetadataSource{name: source, metadata: []WorkflowMetadataView{paused}}
+				startLoop := func(h *eventHandler) (chan time.Time, context.CancelFunc) {
+					wr, tick := newSweepLoopRegistry(t, h, h.engineRegistry, []WorkflowMetadataSource{src},
+						WithShardEnabled(true), WithShardOrchestratorClient(mapping))
+					ctx, cancel := context.WithCancel(t.Context())
+					t.Cleanup(cancel)
+					go wr.syncUsingReconciliationStrategy(ctx)
+					return tick, cancel
+				}
+				tick, stop := startLoop(h)
+				tick <- time.Now()
+				synctest.Wait()
+
+				require.EqualValues(t, 1, engine.closeCalls.Load())
+				require.Empty(t, h.engineRegistry.GetAll())
+				spec, err := orm.GetWorkflowSpec(t.Context(), id.Hex())
+				require.NoError(t, err)
+				require.Equal(t, job.WorkflowSpecStatusPaused, spec.Status)
+				require.Equal(t, 1, rec.Len(t, "beholder_entity", "workflows.v2.WorkflowPaused"))
+				require.Equal(t, 1, rec.Len(t))
+
+				if restart {
+					stop()
+					synctest.Wait()
+					tick, _ = startLoop(afterRestart)
+				}
+				mapping.mappings[id.Hex()] = 1
+				tick <- time.Now()
+				synctest.Wait()
+
+				rows, err := orm.ListWorkflowSpecs(t.Context())
+				require.NoError(t, err)
+				require.Empty(t, rows)
+				require.Zero(t, rec.Len(t, "beholder_entity", "workflows.v2.WorkflowDeleted"))
+				require.Equal(t, 1, rec.Len(t))
+			})
+		})
+	}
 }
 
 // specStoreFakeHandler drops the spec of a deleted workflow, as the real store does.
