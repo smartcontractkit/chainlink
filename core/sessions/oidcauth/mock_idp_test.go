@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -156,9 +157,7 @@ func (m *mockIDP) signIDToken(t *testing.T) string {
 	if m.nonce != "" {
 		claims["nonce"] = m.nonce
 	}
-	for k, v := range m.extraClaims {
-		claims[k] = v
-	}
+	maps.Copy(claims, m.extraClaims)
 	raw, err := jwt.Signed(m.signer).Claims(claims).Serialize()
 	require.NoError(t, err)
 	return raw

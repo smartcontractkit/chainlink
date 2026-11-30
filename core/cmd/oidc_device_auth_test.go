@@ -139,13 +139,13 @@ func TestProbeNodeOIDC(t *testing.T) {
 	// No usable answer: the caller must stop, not fall back to a password prompt.
 	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusForbidden, http.StatusTooManyRequests} {
 		_, err = probe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
-		assert.Error(t, err, "status %d", status)
+		require.Error(t, err, "status %d", status)
 	}
 	down := httptest.NewServer(http.NotFoundHandler())
 	opts := newClientOpts(t, down)
 	down.Close()
 	_, err = cmd.ProbeNodeOIDC(context.Background(), opts, lggr)
-	assert.Error(t, err, "unreachable node")
+	require.Error(t, err, "unreachable node")
 }
 
 func TestProbeNodeOIDC_DoesNotFollowRedirect(t *testing.T) {
@@ -162,7 +162,7 @@ func TestProbeNodeOIDC_DoesNotFollowRedirect(t *testing.T) {
 	defer srv.Close()
 
 	_, err := cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), logger.TestLogger(t))
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Zero(t, hit.Load(), "the redirect target must not be contacted")
 }
 
@@ -174,7 +174,7 @@ func redirectingNode(target string) http.Handler {
 			_, _ = w.Write([]byte(`{"enabled":true}`))
 			return
 		}
-		http.Redirect(w, r, target+r.URL.Path, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, target+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // G710: this test server redirects on purpose
 	})
 }
 
@@ -223,6 +223,7 @@ func TestOIDCDeviceLogin_RefusesUnsafeNodeStrings(t *testing.T) {
 		"plain http to non-loopback": {userCode: "WDJB-MJHT", uri: "http://sso.example.com/activate", want: "not https"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			node := &mockNode{oidcEnabled: true, userCode: tc.userCode, verificationURI: tc.uri}
 			srv := httptest.NewServer(node.handler(t))
 			defer srv.Close()

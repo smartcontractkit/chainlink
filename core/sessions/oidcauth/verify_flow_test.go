@@ -266,6 +266,7 @@ func TestNormalizeEmailClaim_VerifiedAndPlain(t *testing.T) {
 		"comment":              {claims: map[string]any{"email": "a@example.com (admin)"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := normalizeEmailClaim(tc.claims)
 			if !tc.ok {
 				require.Error(t, err)

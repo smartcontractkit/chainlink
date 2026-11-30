@@ -1122,13 +1122,13 @@ func TestValidateOIDCCIDRLists(t *testing.T) {
 
 	require.NoError(t, validateCIDRList("x", list("10.0.0.0/24", "2001:db8::/48")))
 	for _, bad := range []string{"10.0.0.1", "10.0.0.5/24", "::ffff:10.0.0.0/120", "::ffff:0.0.0.0/96", "nope"} {
-		assert.Error(t, validateCIDRList("x", list(bad)), bad)
+		require.Error(t, validateCIDRList("x", list(bad)), bad)
 	}
 
 	require.NoError(t, validateTrustedProxyPrefixLengths(list("10.0.0.0/8", "10.0.0.0/24", "2001:db8::/32")))
 	for _, bad := range []string{"0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/7", "::/0", "2001::/16"} {
-		assert.Error(t, validateTrustedProxyPrefixLengths(list(bad)), bad)
+		require.Error(t, validateTrustedProxyPrefixLengths(list(bad)), bad)
 	}
 	// Two halves that together trust every IPv4 address.
-	assert.Error(t, validateTrustedProxyPrefixLengths(list("0.0.0.0/1", "128.0.0.0/1")))
+	require.Error(t, validateTrustedProxyPrefixLengths(list("0.0.0.0/1", "128.0.0.0/1")))
 }
