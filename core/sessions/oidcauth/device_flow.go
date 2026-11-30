@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,7 +84,7 @@ var (
 	errUnknownDeviceFlow       = errors.New("unknown or expired device authorization flow")
 	errDeviceLoginDisabled     = errors.New("device login is disabled on this node")
 	errDeviceLoginNetwork      = errors.New("device login is not allowed from this network")
-	errDeviceLoginTLS          = errors.New("device login needs https to the node, or a trusted proxy that ends TLS in front of it")
+	errLoginTLS                = errors.New("OIDC login needs https to the node, or a trusted proxy that ends TLS in front of it and sends X-Forwarded-Proto: https")
 	errDeviceFlowAbandoned     = errors.New("device authorization flow expired or abandoned before completion")
 )
 
@@ -262,6 +263,57 @@ func (oi *oidcAuthenticator) preAuthRateLimit(period time.Duration, limit int64,
 	)
 }
 
+// plainHTTPGuard is refusePlainHTTP as middleware, for the browser login
+// routes. The device routes run it inside deviceNetworkGuard.
+func (oi *oidcAuthenticator) plainHTTPGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if oi.refusePlainHTTP(c) {
+			return
+		}
+		c.Next()
+	}
+}
+
+// refusePlainHTTP aborts a login request that arrived on the plain-http
+// listener unless TLS ended somewhere the node trusts: the peer is loopback,
+// or it is a trusted proxy that says the client connected over https. Any
+// other caller would send the sign-in state, the code, or the session cookie
+// in clear text. Checking X-Forwarded-Proto also stops a page in an
+// operator's browser from reaching these routes through a load balancer
+// listener that forwards plain http (DNS rebinding cannot present the
+// node's certificate, so it needs plain http).
+func (oi *oidcAuthenticator) refusePlainHTTP(c *gin.Context) bool {
+	if c.Request.TLS != nil {
+		return false
+	}
+	peer := parseHostAddr(c.Request.RemoteAddr)
+	if peer.IsLoopback() {
+		return false
+	}
+	if prefixesContain(oi.clients.trustedProxies, peer) && forwardedProtoHTTPS(c.Request.Header) {
+		return false
+	}
+	oi.lggr.Debugf("refusing plain-http login request path=%s peer=%s", c.FullPath(), c.Request.RemoteAddr)
+	oi.warnPlainHTTP.Do(func() {
+		oi.lggr.Warnf("refusing OIDC login over plain http from %s: the peer is not loopback, or is not in WebServer.OIDC.TrustedProxyCIDRs, or did not send X-Forwarded-Proto: https; serve the node over TLS or list the proxy that ends TLS", c.Request.RemoteAddr)
+	})
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": errLoginTLS.Error()})
+	return true
+}
+
+// forwardedProtoHTTPS reports whether the nearest hop's X-Forwarded-Proto is
+// https. The last value is the one the trusted proxy wrote; earlier values
+// come from further away and may be the client's own.
+func forwardedProtoHTTPS(h http.Header) bool {
+	var last string
+	for _, line := range h.Values("X-Forwarded-Proto") {
+		for _, v := range strings.Split(line, ",") {
+			last = strings.TrimSpace(v)
+		}
+	}
+	return strings.EqualFold(last, "https")
+}
+
 // deviceNetworkGuard refuses device-flow requests from outside
 // DeviceFlowAllowedCIDRs. An empty list turns the device login off. Only CLI
 // operators need these routes, and keeping them off the public internet is
@@ -284,20 +336,8 @@ func (oi *oidcAuthenticator) deviceNetworkGuard() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": errDeviceLoginNetwork.Error()})
 			return
 		}
-		// On the plain-http listener, take device logins only from loopback or a
-		// trusted proxy, which ends TLS in front of the node (the load balancer
-		// deployment). Any other caller would receive the session cookie in
-		// clear text.
-		if c.Request.TLS == nil {
-			peer := parseHostAddr(c.Request.RemoteAddr)
-			if !peer.IsLoopback() && !prefixesContain(oi.clients.trustedProxies, peer) {
-				oi.lggr.Debugf("refusing plain-http device login request path=%s peer=%s", c.FullPath(), c.Request.RemoteAddr)
-				oi.warnPlainHTTPDevice.Do(func() {
-					oi.lggr.Warnf("refusing device login over plain http from %s, which is neither loopback nor in WebServer.OIDC.TrustedProxyCIDRs; serve the node over TLS or list the proxy that ends TLS", c.Request.RemoteAddr)
-				})
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": errDeviceLoginTLS.Error()})
-				return
-			}
+		if oi.refusePlainHTTP(c) {
+			return
 		}
 		addr := oi.clients.clientAddr(c)
 		if !prefixesContain(oi.deviceAllowed, addr) {

@@ -213,7 +213,9 @@ func TestDeviceNetworkGuard(t *testing.T) {
 	// Plain http: only loopback or a trusted proxy (which ends TLS) may use it.
 	loop := &oidcAuthenticator{lggr: lggr, deviceAllowed: mustCIDRs(t, "127.0.0.0/8", "10.8.0.0/16"), clients: clientResolver{trustedProxies: mustCIDRs(t, "10.0.0.0/24")}}
 	assert.Equal(t, http.StatusOK, plain(loop, "127.0.0.1:5555", ""), "loopback, for example a port-forward")
-	assert.Equal(t, http.StatusOK, plain(loop, "10.0.0.2:1", "10.8.3.3"), "load balancer that ends TLS")
+	assert.Equal(t, http.StatusOK, plain(loop, "10.0.0.2:1", "10.8.3.3", "X-Forwarded-Proto", "https"), "load balancer that ends TLS")
+	assert.Equal(t, http.StatusForbidden, plain(loop, "10.0.0.2:1", "10.8.3.3"), "load balancer that does not say the client used https")
+	assert.Equal(t, http.StatusForbidden, plain(loop, "10.0.0.2:1", "10.8.3.3", "X-Forwarded-Proto", "http"), "load balancer forwarding plain http")
 	assert.Equal(t, http.StatusForbidden, plain(loop, "10.8.0.4:1", ""), "a direct caller on plain http would get the cookie in clear text")
 	assert.Equal(t, http.StatusOK, run(loop, "10.8.0.4:1", ""), "the same caller over TLS")
 }

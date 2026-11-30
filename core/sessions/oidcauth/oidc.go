@@ -64,8 +64,8 @@ type oidcAuthenticator struct {
 	// warnUntrustedForward logs the missing-TrustedProxyCIDRs hint once, so
 	// an internet caller cannot flood the log at Warn.
 	warnUntrustedForward sync.Once
-	// warnPlainHTTPDevice logs the plain-http device login hint once.
-	warnPlainHTTPDevice sync.Once
+	// warnPlainHTTP logs the plain-http login hint once.
+	warnPlainHTTP sync.Once
 	// refusalLog throttles warnings for refused pre-auth requests. Nil means
 	// defaultLogThrottleInterval; see refusals().
 	refusalLog     *logThrottle
@@ -816,12 +816,14 @@ func (oi *oidcAuthenticator) ExtendRouter(api *gin.RouterGroup) error {
 	// Sign-in writes a pending-auth row, so it gets its own pre-auth limiter
 	// on top of the outer api limiter.
 	api.GET("/oidc-login",
+		oi.plainHTTPGuard(),
 		oi.preAuthRateLimit(signInRatePeriod, signInRateLimit, signInBucket),
 		oi.handleSignIn,
 	)
 	// A legitimate browser exchanges once per sign-in, so the sign-in limit is
 	// ample. Each exchange spends a pending-auth row and makes provider calls.
 	api.POST("/oidc-exchange",
+		oi.plainHTTPGuard(),
 		oi.preAuthRateLimit(signInRatePeriod, signInRateLimit, signInBucket),
 		oi.handleTokenExchange,
 	)

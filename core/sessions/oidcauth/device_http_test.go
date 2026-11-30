@@ -103,8 +103,11 @@ func (h *routerHarness) do(method, path, client string, body any) *httptest.Resp
 		require.NoError(h.t, json.NewEncoder(&buf).Encode(body))
 	}
 	req := httptest.NewRequestWithContext(h.t.Context(), method, path, &buf)
+	// The trusted load balancer: it ends TLS, appends the client, and says
+	// the client used https.
 	req.RemoteAddr = "10.0.0.2:40000"
 	req.Header.Set("X-Forwarded-For", client)
+	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set("User-Agent", "chainlink-cli-test")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -229,6 +232,38 @@ func TestDeviceRoutes_AbandonedFlowStopsProviderPolling(t *testing.T) {
 	calls := h.idp.tokenCalls.Load()
 	time.Sleep(1500 * time.Millisecond)
 	assert.Equal(t, calls, h.idp.tokenCalls.Load(), "no provider calls after abandonment")
+}
+
+// TestLoginRoutes_PlainHTTPGuard: every OIDC login route, not only the device
+// routes, refuses plain http unless TLS ended at a trusted proxy that says so.
+func TestLoginRoutes_PlainHTTPGuard(t *testing.T) {
+	t.Parallel()
+	h := newRouterHarness(t)
+	send := func(method, path, remote, proto string) int {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewBufferString(`{}`))
+		req.RemoteAddr = remote
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", "10.8.1.1")
+		if proto != "" {
+			req.Header.Set("X-Forwarded-Proto", proto)
+		}
+		w := httptest.NewRecorder()
+		h.engine.ServeHTTP(w, req)
+		return w.Code
+	}
+	for _, r := range []struct{ method, path string }{
+		{http.MethodGet, "/oidc-login"},
+		{http.MethodPost, "/oidc-exchange"},
+		{http.MethodPost, "/oidc-device/start"},
+		{http.MethodPost, "/oidc-device/poll"},
+	} {
+		assert.Equal(t, http.StatusForbidden, send(r.method, r.path, "10.0.0.2:1", ""), "%s: trusted proxy without X-Forwarded-Proto", r.path)
+		assert.Equal(t, http.StatusForbidden, send(r.method, r.path, "10.0.0.2:1", "http"), "%s: trusted proxy forwarding plain http", r.path)
+		assert.Equal(t, http.StatusForbidden, send(r.method, r.path, "10.0.0.2:1", "https, http"), "%s: only the nearest hop's value counts", r.path)
+		assert.NotEqual(t, http.StatusForbidden, send(r.method, r.path, "10.0.0.2:1", "https"), "%s: trusted proxy that ended TLS", r.path)
+	}
+	// A direct caller on plain http, even with the header, is refused.
+	assert.Equal(t, http.StatusForbidden, send(http.MethodGet, "/oidc-login", "10.8.1.1:1", "https"))
 }
 
 func TestSignInRoute_RateLimitedPerClient(t *testing.T) {
