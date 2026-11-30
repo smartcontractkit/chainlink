@@ -283,7 +283,7 @@ func (oi *oidcAuthenticator) plainHTTPGuard() gin.HandlerFunc {
 // listener that forwards plain http (DNS rebinding cannot present the
 // node's certificate, so it needs plain http).
 func (oi *oidcAuthenticator) refusePlainHTTP(c *gin.Context) bool {
-	if c.Request.TLS != nil {
+	if c.Request.TLS != nil || oi.devWebServer {
 		return false
 	}
 	peer := parseHostAddr(c.Request.RemoteAddr)

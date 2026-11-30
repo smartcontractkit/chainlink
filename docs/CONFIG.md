@@ -607,7 +607,7 @@ ClientID is the ID of the OIDC application registered with the identity provider
 ProviderURL = 'https://id[.]example[.]com/oauth2/default' # Example
 ```
 ProviderURL is the base URL for your OIDC Identity provider. It must be https; plain http is accepted only for a
-localhost provider, for testing.
+localhost provider, or with Insecure.DevWebServer on a dev build. Checked at startup.
 
 ### RedirectURL
 ```toml
@@ -687,6 +687,7 @@ shorter than /8 (IPv4) or /32 (IPv6), entries with host bits set, and IPv4-mappe
 On the plain HTTP listener every OIDC login route (`/oidc-login`, `/oidc-exchange`, and the device routes) is served only
 to loopback, or to a peer in these ranges that sends `X-Forwarded-Proto: https`, meaning it ended TLS in front of the
 node. The AWS Application Load Balancer sets that header. Its HTTP listener should redirect to HTTPS, not forward.
+Insecure.DevWebServer on a dev build lifts this plain HTTP rule.
 
 ## WebServer.LDAP
 ```toml
@@ -2105,7 +2106,8 @@ Insecure config family is only allowed in development builds.
 ```toml
 DevWebServer = false # Default
 ```
-DevWebServer skips secure configuration for webserver AllowedHosts, SSL, etc.
+DevWebServer skips secure configuration for webserver AllowedHosts, SSL, etc. With OIDC it also allows an http
+ProviderURL and OIDC login over the plain HTTP listener from any peer. Dev builds only.
 
 ### OCRDevelopmentMode
 ```toml

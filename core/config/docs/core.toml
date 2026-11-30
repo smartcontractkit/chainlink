@@ -212,7 +212,7 @@ ListenIP = '0.0.0.0' # Default
 # ClientID is the ID of the OIDC application registered with the identity provider
 ClientID = 'abcd1234' # Example
 # ProviderURL is the base URL for your OIDC Identity provider. It must be https; plain http is accepted only for a
-# localhost provider, for testing.
+# localhost provider, or with Insecure.DevWebServer on a dev build. Checked at startup.
 ProviderURL = 'https://id[.]example[.]com/oauth2/default' # Example
 # RedirectURL will always be <NODE_BASE_URL>/signin. This needs to match the configuration on the provider side.
 RedirectURL = 'http://localhost:8080/signin' # Example
@@ -248,6 +248,7 @@ DeviceFlowAllowedCIDRs = [] # Default
 # On the plain HTTP listener every OIDC login route (`/oidc-login`, `/oidc-exchange`, and the device routes) is served only
 # to loopback, or to a peer in these ranges that sends `X-Forwarded-Proto: https`, meaning it ended TLS in front of the
 # node. The AWS Application Load Balancer sets that header. Its HTTP listener should redirect to HTTPS, not forward.
+# Insecure.DevWebServer on a dev build lifts this plain HTTP rule.
 TrustedProxyCIDRs = [] # Default
 
 # Optional LDAP config if WebServer.AuthenticationMethod is set to 'ldap'
@@ -763,7 +764,8 @@ Release = 'v1.2.3' # Example
 # Insecure config family is only allowed in development builds.
 [Insecure]
 # **ADVANCED**
-# DevWebServer skips secure configuration for webserver AllowedHosts, SSL, etc.
+# DevWebServer skips secure configuration for webserver AllowedHosts, SSL, etc. With OIDC it also allows an http
+# ProviderURL and OIDC login over the plain HTTP listener from any peer. Dev builds only.
 DevWebServer = false # Default
 # OCRDevelopmentMode run OCR in development mode.
 OCRDevelopmentMode = false # Default

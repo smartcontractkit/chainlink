@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink/v2/core/logger/audit"
 )
 
 func TestCapDeviceExpiry(t *testing.T) {
@@ -218,6 +219,26 @@ func TestDeviceNetworkGuard(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, plain(loop, "10.0.0.2:1", "10.8.3.3", "X-Forwarded-Proto", "http"), "load balancer forwarding plain http")
 	assert.Equal(t, http.StatusForbidden, plain(loop, "10.8.0.4:1", ""), "a direct caller on plain http would get the cookie in clear text")
 	assert.Equal(t, http.StatusOK, run(loop, "10.8.0.4:1", ""), "the same caller over TLS")
+
+	// Insecure.DevWebServer (dev builds only) lifts the plain-http rule, for a
+	// node in Docker reached from the host browser through the bridge address.
+	dev := &oidcAuthenticator{lggr: lggr, devWebServer: true, deviceAllowed: mustCIDRs(t, "10.8.0.0/16"), clients: clientResolver{trustedProxies: mustCIDRs(t, "10.0.0.0/24")}}
+	assert.Equal(t, http.StatusOK, plain(dev, "10.8.0.4:1", ""), "dev web server: a direct caller on plain http")
+	assert.Equal(t, http.StatusForbidden, plain(dev, "203.0.113.5:1", ""), "dev web server still applies the allow-list")
+}
+
+func TestCheckProviderURL(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"https://sso.example.com/oauth2/default", "http://localhost:9000", "http://127.0.0.1:9443", "http://[::1]:9443"} {
+		assert.Empty(t, checkProviderURL(ok, false), ok)
+	}
+	for _, bad := range []string{"http://sso.example.com", "http://10.0.0.5:8080", "ftp://sso.example.com", "sso.example.com", "https://", "://x"} {
+		assert.NotEmpty(t, checkProviderURL(bad, false), bad)
+	}
+	// Insecure.DevWebServer allows a plain-http provider on another host (a
+	// Keycloak container), but not a URL that is not http(s) at all.
+	assert.Empty(t, checkProviderURL("http://keycloak:8080/realms/dev", true))
+	assert.NotEmpty(t, checkProviderURL("ftp://sso.example.com", true))
 }
 
 func mustCIDRs(t *testing.T, list ...string) []netip.Prefix {
@@ -253,4 +274,14 @@ func deviceRequest(t *testing.T, remoteAddr, xff string) *gin.Context {
 		c.Request.Header.Set("X-Forwarded-For", xff)
 	}
 	return c
+}
+
+// TestNewOIDCAuthenticator_ProviderURLScheme: the check runs at startup, before
+// discovery, so a production node with an http provider never contacts it.
+func TestNewOIDCAuthenticator_ProviderURLScheme(t *testing.T) {
+	t.Parallel()
+	cfg := idpConfig{TestConfig: &TestConfig{}, provider: "http://sso.example.invalid/oauth2/default"}
+	_, err := NewOIDCAuthenticator(nil, cfg, false, logger.Test(t), &audit.AuditLoggerService{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ProviderURL")
 }

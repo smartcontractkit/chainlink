@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -66,6 +67,9 @@ type oidcAuthenticator struct {
 	warnUntrustedForward sync.Once
 	// warnPlainHTTP logs the plain-http login hint once.
 	warnPlainHTTP sync.Once
+	// devWebServer is Insecure.DevWebServer (dev builds only): login over
+	// plain http is accepted from any peer.
+	devWebServer bool
 	// refusalLog throttles warnings for refused pre-auth requests. Nil means
 	// defaultLogThrottleInterval; see refusals().
 	refusalLog     *logThrottle
@@ -91,6 +95,35 @@ var _ clsessions.AuthenticationProvider = (*oidcAuthenticator)(nil)
 // intentionally NOT required: confidential clients (Okta "Web" apps) set it and
 // it is sent on the token exchange, while public clients (Okta "Native" apps,
 // which the CLI device flow needs) leave it empty and rely on PKCE instead.
+// checkProviderURL returns why an OIDC ProviderURL is unsafe, or "". The
+// node fetches discovery and the signing keys from it and sends it the code,
+// the PKCE verifier and the client secret, so it must be https. Plain http is
+// allowed to a loopback host, and to any host when dev is set.
+func checkProviderURL(raw string, dev bool) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "must be an absolute https URL"
+	}
+	switch u.Scheme {
+	case "https":
+		return ""
+	case "http":
+		if dev {
+			return ""
+		}
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return ""
+		}
+		if ip, perr := netip.ParseAddr(host); perr == nil && ip.IsLoopback() {
+			return ""
+		}
+		return "must use https; plain http is allowed only to localhost, or with Insecure.DevWebServer on a dev build"
+	default:
+		return "must be an absolute https URL"
+	}
+}
+
 func validateOIDCConfig(oidcCfg config.OIDC) error {
 	if oidcCfg.AdminClaim() == "" || oidcCfg.EditClaim() == "" ||
 		oidcCfg.RunClaim() == "" || oidcCfg.ReadClaim() == "" {
@@ -123,9 +156,14 @@ func validateOIDCConfig(oidcCfg config.OIDC) error {
 	return nil
 }
 
+// dev is Insecure.DevWebServer, which only takes effect on a dev build. As for
+// the LDAP driver's TLS requirement, it relaxes the transport rules for local
+// development: an http ProviderURL to any host, and OIDC login over the plain
+// http listener from any peer.
 func NewOIDCAuthenticator(
 	ds sqlutil.DataSource,
 	oidcCfg config.OIDC,
+	dev bool,
 	lggr logger.Logger,
 	auditLogger audit.Logger,
 ) (*oidcAuthenticator, error) {
@@ -133,6 +171,12 @@ func NewOIDCAuthenticator(
 	lggr.Debugf("OIDC CFG:\n %#v\n", oidcCfg)
 	if err := validateOIDCConfig(oidcCfg); err != nil {
 		return nil, err
+	}
+	if msg := checkProviderURL(oidcCfg.ProviderURL(), dev); msg != "" {
+		return nil, errors.New("OIDC ProviderURL " + msg)
+	}
+	if dev {
+		lggr.Warn("Insecure.DevWebServer is on: OIDC accepts an http ProviderURL and serves login over plain http to any peer. Never use this outside local development.")
 	}
 
 	var provider *oidc.Provider
@@ -164,6 +208,7 @@ func NewOIDCAuthenticator(
 
 	// Create Authenticator struct, with internal HTTP handlers
 	oidcAuth := oidcAuthenticator{
+		devWebServer:  dev,
 		ds:            ds,
 		config:        oidcCfg,
 		provider:      provider,
