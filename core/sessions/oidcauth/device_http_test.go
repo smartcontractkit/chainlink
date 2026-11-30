@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -124,6 +125,23 @@ func (h *routerHarness) start(client string) DeviceStartResponse {
 	return sr
 }
 
+// TestDeviceRoutes_MalformedHandleRefused: a poll handle that is not the
+// generated shape is refused with 400 before it reaches the database (a NUL
+// byte there used to be a 500 and an ERROR log line).
+func TestDeviceRoutes_MalformedHandleRefused(t *testing.T) {
+	t.Parallel()
+	h := newRouterHarness(t)
+	for name, handle := range map[string]string{
+		"short":    "x",
+		"nul":      strings.Repeat("A", 21) + "\x00" + strings.Repeat("A", 21),
+		"too long": strings.Repeat("A", 44),
+		"padded":   strings.Repeat("A", 42) + "=",
+	} {
+		w := h.do(http.MethodPost, "/oidc-device/poll", "10.8.1.1", map[string]string{"device_handle": handle})
+		assert.Equal(t, http.StatusBadRequest, w.Code, name)
+	}
+}
+
 func TestDeviceRoutes_OutsideAllowListRefused(t *testing.T) {
 	t.Parallel()
 	h := newRouterHarness(t)
@@ -197,7 +215,7 @@ func TestDeviceRoutes_AbandonedFlowStopsProviderPolling(t *testing.T) {
 	require.True(t, h.oi.deviceFlows.contains(sr.DeviceHandle))
 
 	// Simulate the poll grace running out.
-	_, err := h.oi.ds.ExecContext(t.Context(), `UPDATE oidc_device_flows SET poll_deadline = now() - interval '1 second' WHERE handle = $1`, sr.DeviceHandle)
+	_, err := h.oi.ds.ExecContext(t.Context(), `UPDATE oidc_device_flows SET poll_deadline = now() - interval '1 second' WHERE handle = $1`, storedHandle(sr.DeviceHandle))
 	require.NoError(t, err)
 
 	require.Eventually(t, func() bool { return !h.oi.deviceFlows.contains(sr.DeviceHandle) }, 5*time.Second, 50*time.Millisecond,

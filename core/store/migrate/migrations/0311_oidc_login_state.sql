@@ -1,6 +1,9 @@
 -- +goose Up
 -- Short-lived login state shared by every replica. The provider device code
--- is not stored here. Only the opaque handle and the browser state key are.
+-- is not stored here. oidc_device_flows.handle holds the SHA-256 of the opaque
+-- handle the CLI holds, never the handle itself, so read access to this table
+-- cannot redeem a flow. oidc_pending_auth.state is the browser state key,
+-- which is public in the authorize URL and only works with its own cookie.
 -- client_key and ip_bucket are the rate-limit bucket for the caller, used by
 -- the per-client caps: an IPv4 address, or an IPv6 /48 for browser sign-in
 -- (client_key) and an IPv6 /64 for the device flow (ip_bucket).

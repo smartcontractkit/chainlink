@@ -127,7 +127,7 @@ func TestReserveDeviceFlow_AbandonedReleaseSlot(t *testing.T) {
 	res, err := consumeDeviceFlow(ctx, db, handleN(0))
 	require.NoError(t, err)
 	require.True(t, res.known)
-	_, err = db.ExecContext(ctx, `UPDATE oidc_device_flows SET poll_deadline = now() - interval '1 second' WHERE handle <> $1`, handleN(0))
+	_, err = db.ExecContext(ctx, `UPDATE oidc_device_flows SET poll_deadline = now() - interval '1 second' WHERE handle <> $1`, storedHandle(handleN(0)))
 	require.NoError(t, err)
 
 	live, err := deviceFlowLive(ctx, db, handleN(1))
@@ -145,6 +145,31 @@ func TestReserveDeviceFlow_AbandonedReleaseSlot(t *testing.T) {
 
 // TestReserveDeviceFlow_SweepDeletesUnclaimedSession: a flow that finished
 // but was never redeemed takes its minted session with it.
+// TestDeviceFlowStore_HandleStoredHashed: the table never holds a handle that
+// redeems a flow, so read access to it cannot take over a login.
+func TestDeviceFlowStore_HandleStoredHashed(t *testing.T) {
+	t.Parallel()
+	db := pgtest.NewSqlxDB(t)
+	ctx := t.Context()
+	const handle = "cli-held-handle"
+
+	require.NoError(t, reserveDeviceFlow(ctx, db, testReservation(handle, "203.0.113.40", time.Now().Add(time.Minute))))
+	require.NoError(t, recordDeviceFlowResult(ctx, db, handle, "hashed-sess", "h@example.com", "admin", ""))
+
+	var stored string
+	require.NoError(t, db.GetContext(ctx, &stored, `SELECT handle FROM oidc_device_flows WHERE client_ip = '203.0.113.40'`))
+	assert.NotEqual(t, handle, stored)
+	assert.Equal(t, storedHandle(handle), stored)
+
+	res, err := consumeDeviceFlow(ctx, db, stored)
+	require.NoError(t, err)
+	assert.False(t, res.known, "the stored value does not redeem the flow")
+	res, err = consumeDeviceFlow(ctx, db, handle)
+	require.NoError(t, err)
+	assert.True(t, res.known)
+	assert.Equal(t, "hashed-sess", res.sessionID)
+}
+
 func TestReserveDeviceFlow_SweepDeletesUnclaimedSession(t *testing.T) {
 	t.Parallel()
 	db := pgtest.NewSqlxDB(t)
@@ -155,7 +180,7 @@ func TestReserveDeviceFlow_SweepDeletesUnclaimedSession(t *testing.T) {
 	_, err := db.ExecContext(ctx, `INSERT INTO oidc_sessions (id, user_email, user_role, created_at) VALUES ('orphan-sess', 'o@example.com', 'view', now())`)
 	require.NoError(t, err)
 	require.NoError(t, recordDeviceFlowResult(ctx, db, "orphan", "orphan-sess", "o@example.com", "view", ""))
-	_, err = db.ExecContext(ctx, `UPDATE oidc_device_flows SET poll_deadline = now() - interval '1 second' WHERE handle = 'orphan'`)
+	_, err = db.ExecContext(ctx, `UPDATE oidc_device_flows SET poll_deadline = now() - interval '1 second' WHERE handle = $1`, storedHandle("orphan"))
 	require.NoError(t, err)
 
 	require.NoError(t, reserveDeviceFlow(ctx, db, testReservation("next", "203.0.113.31", exp)))

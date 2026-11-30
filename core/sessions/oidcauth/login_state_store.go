@@ -2,7 +2,9 @@ package oidcauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -81,6 +83,14 @@ func takePendingAuth(ctx context.Context, ds sqlutil.DataSource, state string) (
 	return row.Verifier, row.Nonce, true, nil
 }
 
+// storedHandle is what the database keeps for a device handle: its SHA-256.
+// The handle alone redeems an approved flow, so a copy of the table (a read
+// replica, a backup, a read-only account) must not be enough to redeem one.
+func storedHandle(handle string) string {
+	sum := sha256.Sum256([]byte(handle))
+	return hex.EncodeToString(sum[:])
+}
+
 // deviceFlowReservation is the row written before the node calls the
 // identity provider.
 type deviceFlowReservation struct {
@@ -128,7 +138,7 @@ func reserveDeviceFlow(ctx context.Context, ds sqlutil.DataSource, r deviceFlowR
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO oidc_device_flows (handle, client_ip, ip_bucket, expires_at, poll_deadline, poll_grace_seconds)
 			VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::integer), $5::integer)`,
-			r.handle, r.clientIP, r.ipBucket, r.expiresAt, grace)
+			storedHandle(r.handle), r.clientIP, r.ipBucket, r.expiresAt, grace)
 		return err
 	})
 }
@@ -142,7 +152,7 @@ func setDeviceFlowTiming(ctx context.Context, ds sqlutil.DataSource, handle stri
 		SET expires_at = $2,
 		    poll_grace_seconds = $3::integer,
 		    poll_deadline = now() + make_interval(secs => $3::integer)
-		WHERE handle = $1`, handle, expiresAt, grace)
+		WHERE handle = $1`, storedHandle(handle), expiresAt, grace)
 	return err
 }
 
@@ -151,7 +161,7 @@ func deviceFlowLive(ctx context.Context, ds sqlutil.DataSource, handle string) (
 	var n int
 	err := ds.GetContext(ctx, &n, `
 		SELECT count(*) FROM oidc_device_flows
-		WHERE handle = $1 AND expires_at > now() AND poll_deadline > now()`, handle)
+		WHERE handle = $1 AND expires_at > now() AND poll_deadline > now()`, storedHandle(handle))
 	if err != nil {
 		return false, err
 	}
@@ -159,7 +169,7 @@ func deviceFlowLive(ctx context.Context, ds sqlutil.DataSource, handle string) (
 }
 
 func removeDeviceFlow(ctx context.Context, ds sqlutil.DataSource, handle string) error {
-	_, err := ds.ExecContext(ctx, `DELETE FROM oidc_device_flows WHERE handle = $1`, handle)
+	_, err := ds.ExecContext(ctx, `DELETE FROM oidc_device_flows WHERE handle = $1`, storedHandle(handle))
 	return err
 }
 
@@ -167,7 +177,7 @@ func recordDeviceFlowResult(ctx context.Context, ds sqlutil.DataSource, handle, 
 	_, err := ds.ExecContext(ctx, `
 		UPDATE oidc_device_flows
 		SET done = true, session_id = $2, email = $3, role = $4, err = $5
-		WHERE handle = $1`, handle, sessionID, email, role, errText)
+		WHERE handle = $1`, storedHandle(handle), sessionID, email, role, errText)
 	return err
 }
 
@@ -198,7 +208,7 @@ func consumeDeviceFlow(ctx context.Context, ds sqlutil.DataSource, handle string
 	err := ds.GetContext(ctx, &row, `
 		DELETE FROM oidc_device_flows
 		WHERE handle = $1 AND done = true AND expires_at > now() AND poll_deadline > now()
-		RETURNING session_id, email, role, err, client_ip`, handle)
+		RETURNING session_id, email, role, err, client_ip`, storedHandle(handle))
 	if err == nil {
 		res := deviceFlowResult{
 			known:     true,
@@ -219,7 +229,7 @@ func consumeDeviceFlow(ctx context.Context, ds sqlutil.DataSource, handle string
 	res, err := ds.ExecContext(ctx, `
 		UPDATE oidc_device_flows
 		SET poll_deadline = now() + make_interval(secs => poll_grace_seconds)
-		WHERE handle = $1 AND expires_at > now() AND poll_deadline > now()`, handle)
+		WHERE handle = $1 AND expires_at > now() AND poll_deadline > now()`, storedHandle(handle))
 	// No done = false filter: if the poller finished between the DELETE and
 	// this UPDATE, the row is reported pending and the next poll takes it.
 	if err != nil {

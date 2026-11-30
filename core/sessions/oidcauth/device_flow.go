@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"sync"
 	"time"
 
@@ -195,6 +196,11 @@ func (s *deviceFlowStore) consumeIfDone(handle string) (sessionID, email string,
 	delete(s.flows, handle)
 	return f.sessionID, f.email, f.role, true, true, f.err
 }
+
+// deviceHandlePattern is the shape generateDeviceHandle produces: 32 bytes,
+// unpadded base64url. A poll with anything else is refused before it reaches
+// the database.
+var deviceHandlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 // generateDeviceHandle returns a URL-safe 256-bit random handle. It is the only
 // device-flow identifier the CLI ever sees; the provider device_code stays
@@ -570,7 +576,7 @@ func (oi *oidcAuthenticator) deleteOIDCSession(ctx context.Context, sessionID st
 // is removed after its cookie is issued or its failure reported.
 func (oi *oidcAuthenticator) handleDevicePoll(c *gin.Context) {
 	var req DevicePollRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil || !deviceHandlePattern.MatchString(req.DeviceHandle) {
 		c.JSON(http.StatusBadRequest, DevicePollResponse{Status: "denied", Message: "Invalid request"})
 		return
 	}
