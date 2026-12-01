@@ -819,6 +819,7 @@ func (c *coordinator) triggerMode(ctx context.Context, event CoordinatedEvent) (
 // putConsensus puts event on the central queue only, for the consensus queue plugin to start. The workflow queue is
 // no fallback, because the event must not run outside consensus, so a failed put drops the event and counts it.
 func (c *coordinator) putConsensus(ctx context.Context, cw *coordinatedWorkflow, tm *monitoring.WorkflowsMetricLabeler, event CoordinatedEvent) {
+	event.ConsensusRouted = true
 	if err := c.central.queue.Put(ctx, event); err != nil {
 		reason := monitoring.TriggerDropReasonCentralPutFailed
 		if errors.Is(err, ErrQueueFull) {

@@ -183,6 +183,11 @@ type CoordinatedEvent struct {
 	Deadline time.Time
 
 	Event capabilities.TriggerResponse
+
+	// ConsensusRouted is set on an event routed in consensus mode, which is only on the central queue and only the
+	// consensus queue plugin starts. It is local to this node and not part of the proto. The central queue's drainer
+	// uses it to keep such events for the plugin instead of discarding them.
+	ConsensusRouted bool
 }
 
 func (e *CoordinatedEvent) ToProto() *pb.CoordinatedEvent {

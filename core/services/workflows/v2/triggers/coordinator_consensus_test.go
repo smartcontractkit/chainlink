@@ -209,7 +209,12 @@ func TestCoordinator_ConsensusRouting(t *testing.T) {
 			require.Eventually(t, func() bool { return len(f.engine.executed()) == len(tt.wantExecuted) }, 5*time.Second, 5*time.Millisecond)
 			assert.Never(t, func() bool { return len(f.engine.executed()) > len(tt.wantExecuted) }, 50*time.Millisecond, 5*time.Millisecond)
 
-			assert.Equal(t, tt.wantCentral, drainIDs(t, q), "central queue")
+			central, err := q.Drain(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantCentral, eventIDs(central), "central queue")
+			for _, e := range central {
+				assert.Equal(t, tt.wantRouted > 0, e.ConsensusRouted, "only a consensus event is marked consensus routed")
+			}
 			assert.Equal(t, tt.wantExecuted, nilIfEmpty(f.engine.executedIDs()), "executed from the workflow queue")
 			assert.Equal(t, tt.wantRouted, counterTotal(t, reader, "platform_engine_trigger_event_consensus_routed_total",
 				map[string]string{platform.KeyWorkflowID: validWorkflowID}))

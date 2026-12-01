@@ -84,14 +84,17 @@ func NewDrainer(queue Queue, interval limits.BoundLimiter[time.Duration], hooks 
 	return d
 }
 
-// ConsumedQueue is a Queue that reports when it was last read by a consumer other than the drainer, and can drop
-// the events that are past their deadline.
+// ConsumedQueue is a Queue that reports when it was last read by a consumer other than the drainer, can drop
+// the events that are past their deadline, and can drain only the events that are not consensus routed.
 type ConsumedQueue interface {
 	Queue
 	// LastConsumed is when the queue was last read for consensus, or the zero time if never.
 	LastConsumed() time.Time
-	// DropExpired removes the events with a deadline before cutoff, and returns how many.
-	DropExpired(ctx context.Context, cutoff time.Time) int
+	// DropExpired removes the events with a deadline before cutoff. It returns how many, and how many of those were
+	// consensus routed.
+	DropExpired(ctx context.Context, cutoff time.Time) (dropped, consensusRouted int)
+	// DrainCopies removes and returns the events that are not consensus routed, and keeps the rest.
+	DrainCopies(ctx context.Context) ([]CoordinatedEvent, error)
 }
 
 // minConsumerWindow is the least time since the queue was last consumed for a consumer to count as active.
@@ -108,8 +111,9 @@ func consumerWindow(interval time.Duration) time.Duration {
 //
 // While something else is consuming the queue (the consensus queue plugin reads it every round), the drainer leaves
 // the events alone, as draining them would race the consumer for each event. It then only drops those past their
-// deadline plus the grace period, which the consumer would never take. When the consumer goes quiet, it drains
-// everything again.
+// deadline plus the grace period, which the consumer would never take. When the consumer goes quiet, it drains the
+// shadow copies again. Consensus-routed events are never drained, because nothing else would run them. They stay for
+// the plugin until they expire, and an expired one is counted as lost.
 func NewCentralQueueDrainer(queue ConsumedQueue, grace func(context.Context) (time.Duration, error), interval limits.BoundLimiter[time.Duration], metrics *monitoring.TriggerDrainerMetricLabeler, clock clockwork.Clock, lggr logger.Logger) *drainer {
 	hookLggr := logger.Named(lggr, "TriggerQueueDrainer")
 	hooks := drainerHooks{OnObservedEvents: func(_ context.Context, events []CoordinatedEvent) {
@@ -177,7 +181,17 @@ func (d *drainer) drain(ctx context.Context) {
 		d.dropExpired(ctx)
 		return
 	}
-	events, err := d.queue.Drain(ctx)
+	var (
+		events []CoordinatedEvent
+		err    error
+	)
+	if d.consumed != nil {
+		// Copies first, so the expiry below only sees the consensus-routed events left behind.
+		events, err = d.consumed.DrainCopies(ctx)
+		d.dropExpired(ctx)
+	} else {
+		events, err = d.queue.Drain(ctx)
+	}
 	if err != nil {
 		d.lggr.Errorw("Failed to observe trigger queue", "err", err)
 		return
@@ -204,14 +218,21 @@ func (d *drainer) consumerActive(ctx context.Context) bool {
 	return !last.IsZero() && d.clock.Since(last) <= consumerWindow(d.nextInterval(ctx))
 }
 
-// dropExpired drops the events that are past their deadline and the grace period.
+// dropExpired drops the events that are past their deadline and the grace period. Consensus-routed events among them
+// had no other path to run, so they are counted as lost.
 func (d *drainer) dropExpired(ctx context.Context) {
 	grace, err := d.grace(ctx)
 	if err != nil {
 		d.lggr.Warnw("Failed to read the expiration grace period, using the default", "grace", grace, "err", err)
 	}
-	if n := d.consumed.DropExpired(ctx, d.clock.Now().Add(-max(0, grace))); n > 0 {
-		d.lggr.Debugw("Dropped expired trigger events nothing took", "count", n)
+	dropped, consensusRouted := d.consumed.DropExpired(ctx, d.clock.Now().Add(-max(0, grace)))
+	if consensusRouted > 0 {
+		d.metrics.IncrementDroppedEventsCounter(ctx, monitoring.TriggerDrainerDropReasonExpiredUnconsumed, consensusRouted)
+		d.lggr.Errorw("Dropped consensus trigger events that expired before the consensus queue plugin started them",
+			"count", consensusRouted)
+	}
+	if copies := dropped - consensusRouted; copies > 0 {
+		d.lggr.Debugw("Dropped expired trigger events nothing took", "count", copies)
 	}
 }
 
