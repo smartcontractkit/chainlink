@@ -74,6 +74,8 @@ type EngineMetrics struct {
 	triggerEventShadowedCounter         metric.Int64Counter
 	triggerEventShadowFailedCounter     metric.Int64Counter
 	triggerEventShadowSkippedCounter    metric.Int64Counter
+	triggerEventConsensusRoutedCounter  metric.Int64Counter
+	triggerEventStartedLegacyCounter    metric.Int64Counter
 	triggerEventEnqueueDroppedCounter   metric.Int64Counter
 	triggerEventDequeueDroppedCounter   metric.Int64Counter
 	triggerEventDroppedTotal            metric.Int64Counter
@@ -102,6 +104,10 @@ type EngineMetrics struct {
 
 	// activeExecutionsGauge tracks in-flight workflow executions, by workflowID.
 	activeExecutionsGauge metric.Int64Gauge
+
+	// triggerConsensusModeUnavailableGauge is 1 for a workflow whose consensus window is open or scheduled while
+	// the node cannot start its events through the consensus queue plugin.
+	triggerConsensusModeUnavailableGauge metric.Int64Gauge
 }
 
 // InitMonitoringResources returns engine metrics registered on the global
@@ -415,6 +421,22 @@ func InitMonitoringResourcesWithMeter(meter metric.Meter) (em *EngineMetrics, er
 		return nil, fmt.Errorf("failed to register trigger event shadow skipped counter: %w", err)
 	}
 
+	em.triggerEventConsensusRoutedCounter, err = meter.Int64Counter(
+		"platform_engine_trigger_event_consensus_routed_total",
+		metric.WithDescription("Trigger events put only on the central trigger queue because consensus mode was on for them"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register trigger event consensus routed counter: %w", err)
+	}
+
+	em.triggerEventStartedLegacyCounter, err = meter.Int64Counter(
+		"platform_engine_trigger_event_started_legacy_total",
+		metric.WithDescription("Coordinated trigger events chosen by consensus and started although neither the shadow nor the consensus window contained them"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register trigger event started legacy counter: %w", err)
+	}
+
 	em.triggerEventEnqueueDroppedCounter, err = meter.Int64Counter(
 		"platform_engine_trigger_event_enqueue_dropped_total",
 		metric.WithDescription("Trigger events dropped because enqueue to the engine's ingress queue failed"),
@@ -569,6 +591,14 @@ func InitMonitoringResourcesWithMeter(meter metric.Meter) (em *EngineMetrics, er
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to register active executions gauge: %w", err)
+	}
+
+	em.triggerConsensusModeUnavailableGauge, err = meter.Int64Gauge(
+		"platform_engine_trigger_consensus_mode_unavailable",
+		metric.WithDescription("1 while a workflow's consensus trigger window is open or scheduled and the node has no consensus queue plugin, by workflowID"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register trigger consensus mode unavailable gauge: %w", err)
 	}
 
 	return em, nil
@@ -912,6 +942,32 @@ func (c WorkflowsMetricLabeler) IncrementTriggerEventShadowFailedCounter(ctx con
 func (c WorkflowsMetricLabeler) IncrementTriggerEventShadowSkippedCounter(ctx context.Context) {
 	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
 	c.em.triggerEventShadowSkippedCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
+}
+
+// IncrementTriggerEventConsensusRoutedCounter counts one event put only on the central trigger queue, because consensus
+// mode was on for it. Only the consensus queue plugin starts such an event.
+func (c WorkflowsMetricLabeler) IncrementTriggerEventConsensusRoutedCounter(ctx context.Context) {
+	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+	c.em.triggerEventConsensusRoutedCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
+}
+
+// IncrementTriggerEventStartedLegacyCounter counts one event chosen by consensus and started although neither window
+// contained it. The workflow also runs it from its own queue, and the engine ignores the repeat. A rising count means
+// events reach the central queue outside any window, which routing should not allow.
+func (c WorkflowsMetricLabeler) IncrementTriggerEventStartedLegacyCounter(ctx context.Context) {
+	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+	c.em.triggerEventStartedLegacyCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
+}
+
+// UpdateTriggerConsensusModeUnavailableGauge records whether the workflow's consensus window is open or scheduled
+// while the node cannot start its events through the consensus queue plugin.
+func (c WorkflowsMetricLabeler) UpdateTriggerConsensusModeUnavailableGauge(ctx context.Context, unavailable bool) {
+	var val int64
+	if unavailable {
+		val = 1
+	}
+	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+	c.em.triggerConsensusModeUnavailableGauge.Record(ctx, val, metric.WithAttributes(otelLabels...))
 }
 
 func (c WorkflowsMetricLabeler) IncrementTriggerEventEnqueueDroppedCounter(ctx context.Context) {

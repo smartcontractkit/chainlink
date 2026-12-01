@@ -25,6 +25,8 @@ const (
 	TriggerDropReasonEngineGone                       = "engine_gone"
 	TriggerDropReasonEngineNotCoordinated             = "engine_not_coordinated"
 	TriggerDropReasonObservedAtMissing                = "observed_at_missing"
+	TriggerDropReasonCentralQueueFull                 = "central_queue_full"
+	TriggerDropReasonCentralPutFailed                 = "central_put_failed"
 	TriggerDropReasonUnknown                          = "unknown"
 )
 
