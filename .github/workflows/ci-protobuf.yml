@@ -8,6 +8,8 @@ permissions: {}
 jobs:
   buf-breaking:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7

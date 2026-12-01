@@ -23,6 +23,7 @@ jobs:
   filter:
     name: Detect Changes
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       affected-modules: ${{ steps.changed-modules.outputs.modules-json }}
@@ -585,6 +586,8 @@ jobs:
     name: test-scripts
     needs: [filter]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     if: ${{  needs.filter.outputs.should-run-core-tests == 'true' }}
     steps:
       - name: Checkout
@@ -624,6 +627,8 @@ jobs:
       - image=ubuntu24-full-x64
       - extras=s3-cache
       - ${{ needs.filter.outputs.spot_param }}
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
@@ -672,6 +677,8 @@ jobs:
     # Catchall job for miscellaneous steps.
     name: Misc
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:

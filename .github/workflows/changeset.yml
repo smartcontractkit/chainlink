@@ -29,6 +29,9 @@ jobs:
     if: ${{ github.event.pull_request.head.repo.full_name == 'smartcontractkit/chainlink' }}
     name: Changeset checker
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
