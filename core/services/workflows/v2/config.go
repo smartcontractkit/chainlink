@@ -159,6 +159,10 @@ type EngineLimiters struct {
 	// ShadowTriggerMode is open while a coordinated trigger event's observed time is inside the
 	// FeatureShadowTriggerModeActivePeriod window, resolved per workflow, owner, org or global.
 	ShadowTriggerMode limits.RangeLimiter[commonconfig.Timestamp]
+	// TriggerConsensusMode is open while a coordinated trigger event's observed time is inside the
+	// FeatureTriggerConsensusEnabledActivePeriod window, resolved per workflow, owner, org or global.
+	// Inside it, only the consensus queue plugin starts the event. It takes precedence over ShadowTriggerMode.
+	TriggerConsensusMode limits.RangeLimiter[commonconfig.Timestamp]
 	// ExecutionMetadata is open while an execution's timestamp is inside the
 	// FeatureExecutionMetadataActivePeriod window, resolved per workflow, owner, org or global.
 	// While closed, the engine sends no WorkflowExecutionMetadata in the ExecuteRequest.
@@ -369,6 +373,10 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 	if err != nil {
 		return err
 	}
+	l.TriggerConsensusMode, err = limits.MakeRangeLimiter[commonconfig.Timestamp](lf, cfg.FeatureTriggerConsensusEnabledActivePeriod)
+	if err != nil {
+		return err
+	}
 	l.ExecutionMetadata, err = limits.MakeRangeLimiter[commonconfig.Timestamp](lf, cfg.FeatureExecutionMetadataActivePeriod)
 	if err != nil {
 		return err
@@ -425,6 +433,7 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 		l.CentralizedWorkflowOwnerVerificationEnabled,
 		l.DONTimeRequestTimeout,
 		l.ShadowTriggerMode,
+		l.TriggerConsensusMode,
 		l.ExecutionMetadata,
 	}
 	var errs error
@@ -473,6 +482,7 @@ func (l *EngineLimiters) Close() error {
 		l.CentralizedWorkflowOwnerVerificationEnabled,
 		l.DONTimeRequestTimeout,
 		l.ShadowTriggerMode,
+		l.TriggerConsensusMode,
 		l.ExecutionMetadata,
 		l.CentralTriggerEventQueue,
 		l.CentralTriggerQueueDrainInterval,
