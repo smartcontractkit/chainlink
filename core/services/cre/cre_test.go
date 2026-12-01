@@ -1,6 +1,7 @@
 package cre
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
@@ -129,6 +130,46 @@ func TestRegistryOCR2PluginType(t *testing.T) {
 			got, ok := registryOCR2PluginType(tt.capID)
 			if got != tt.want || ok != tt.wantOK {
 				t.Errorf("registryOCR2PluginType(%q) = %q, %v, want %q, %v", tt.capID, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// allowlistStub is a config.LocalCapabilities whose allowlist is a list of regex patterns.
+type allowlistStub struct{ patterns []string }
+
+func (a allowlistStub) RegistryBasedLaunchAllowlist() []string { return a.patterns }
+func (a allowlistStub) UseOffchainRegistry() bool              { return false }
+func (a allowlistStub) IsAllowlisted(capabilityID string) bool {
+	for _, p := range a.patterns {
+		if regexp.MustCompile(p).MatchString(capabilityID) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestConsensusQueueLaunchable asserts the consensus queue plugin counts as available only when the registry-based
+// launch allowlist matches its capability ID.
+func TestConsensusQueueLaunchable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		local config.LocalCapabilities
+		want  bool
+	}{
+		{name: "no local capabilities config"},
+		{name: "empty allowlist", local: allowlistStub{}},
+		{name: "allowlist without the plugin", local: allowlistStub{patterns: []string{"^dontime@.*"}}},
+		{name: "exact match", local: allowlistStub{patterns: []string{"^consensus-queue@1.0.0$"}}, want: true},
+		{name: "pattern match", local: allowlistStub{patterns: []string{"^dontime@.*", "^consensus-queue@.*"}}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := consensusQueueLaunchable(tt.local)(); got != tt.want {
+				t.Errorf("consensusQueueLaunchable()() = %v, want %v", got, tt.want)
 			}
 		})
 	}
