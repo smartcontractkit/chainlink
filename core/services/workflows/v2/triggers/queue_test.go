@@ -710,3 +710,30 @@ func TestQueue_DrainCopies(t *testing.T) {
 	assert.Empty(t, copies, "a second drain finds no copies")
 	assert.Equal(t, []string{"routed-1", "routed-2"}, drainIDs(t, q), "the consensus-routed events are untouched, in order")
 }
+
+// TestQueue_PendingConsensus asserts the backlog counts only consensus-routed events, finds the oldest observed time,
+// and lists each workflow once, sorted. An empty queue has an empty backlog.
+func TestQueue_PendingConsensus(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	assert.Equal(t, ConsensusBacklog{}, q.PendingConsensus())
+
+	now := time.Now()
+	at := func(workflowID, id string, observed time.Time, routed bool) CoordinatedEvent {
+		e := centralEvent(workflowID, 0, id)
+		e.ObservedAt, e.ConsensusRouted = observed, routed
+		return e
+	}
+	putAll(t, q,
+		at("wf-b", "routed-1", now.Add(-time.Minute), true),
+		at("wf-a", "copy", now.Add(-time.Hour), false),
+		at("wf-a", "routed-2", now.Add(-2*time.Minute), true),
+		at("wf-b", "routed-3", now, true),
+	)
+
+	assert.Equal(t, ConsensusBacklog{
+		Count:            3,
+		OldestObservedAt: now.Add(-2 * time.Minute),
+		WorkflowIDs:      []string{"wf-a", "wf-b"},
+	}, q.PendingConsensus(), "the copy is not counted, even though it is the oldest")
+}

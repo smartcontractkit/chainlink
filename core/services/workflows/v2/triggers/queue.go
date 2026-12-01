@@ -192,6 +192,28 @@ func (q *CentralQueue) DrainCopies(ctx context.Context) ([]CoordinatedEvent, err
 	return copies, nil
 }
 
+// PendingConsensus describes the consensus-routed events still in the queue.
+func (q *CentralQueue) PendingConsensus() ConsensusBacklog {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var b ConsensusBacklog
+	workflows := map[string]struct{}{}
+	for _, cqe := range q.events {
+		if !cqe.ConsensusRouted {
+			continue
+		}
+		b.Count++
+		if b.OldestObservedAt.IsZero() || cqe.ObservedAt.Before(b.OldestObservedAt) {
+			b.OldestObservedAt = cqe.ObservedAt
+		}
+		workflows[cqe.WorkflowID] = struct{}{}
+	}
+	if len(workflows) > 0 {
+		b.WorkflowIDs = slices.Sorted(maps.Keys(workflows))
+	}
+	return b
+}
+
 func (q *CentralQueue) Remove(ctx context.Context, executionIDs iter.Seq[string]) {
 	execIDSet := map[string]struct{}{}
 	for triggerEventID := range executionIDs {
