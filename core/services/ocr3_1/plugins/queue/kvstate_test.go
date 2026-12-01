@@ -1000,7 +1000,7 @@ func TestKVState_Stats(t *testing.T) {
 		for i := range 5 {
 			s.queuedEvents.push(qEvent(testWF, fmt.Sprintf("e%d", i), fmt.Sprintf("h%d", i), int64(10+i*100))) // deadlines 10,110,210,...
 		}
-		s.popConsensusEvents(10, map[string]uint32{testWF: 10}, time.Unix(150, 0), 1<<20)
+		s.popConsensusEvents(1, 10, map[string]uint32{testWF: 10}, time.Unix(150, 0), 1<<20, false)
 		assert.Equal(t, 2, s.stats.expiredQueued, "those with deadlines before 150")
 		assert.Len(t, s.consensusEvents, 3)
 	})

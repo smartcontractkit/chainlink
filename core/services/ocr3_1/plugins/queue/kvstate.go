@@ -418,16 +418,20 @@ func (s *kvState) prepareWriteBlobHandles() {
 }
 
 // trimConsensusEvents moves the lowest priority consensus events (the last ones) back to the queue until the consensus
-// events and the blob handles fit: each in a value, and together in half of maxTotalBytes. The blob handles cover every
-// queued and consensus event, so they are the same wherever an event sits, and the events can be sized once.
-func (s *kvState) trimConsensusEvents(maxTotalBytes int) {
+// events and the blob handles fit: each in a value, and in normal mode together in half of maxTotalBytes.
+// In drain mode, events move from queuedEvents to consensusEvents without adding new blobs, so the half-limit cap is
+// skipped to avoid freezing recovery when blob_handles already exceeds maxTotalBytes/2.
+func (s *kvState) trimConsensusEvents(maxTotalBytes int, drain bool) {
 	s.prepareWriteBlobHandles() // events carry their blob refs, and the handles are collected
 	blobs := proto.MarshalOptions{Deterministic: true}.Size(&pb.ConsensusQueueBlobHandleList{BlobHandles: s.queuedBlobHandles})
 
 	var events, n int
 	for ; n < len(s.consensusEvents); n++ {
 		next := events + protowire.SizeTag(1) + protowire.SizeBytes(proto.Size(s.consensusEvents[n])) // as an element of the list
-		if next > maxKeyValueValueBytes || blobs > maxKeyValueValueBytes || next+blobs > maxTotalBytes/2 {
+		if next > maxKeyValueValueBytes || blobs > maxKeyValueValueBytes {
+			break
+		}
+		if !drain && next+blobs > maxTotalBytes/2 {
 			break
 		}
 
@@ -452,11 +456,81 @@ func (s *kvState) queuedWorkflowCapacities(n uint32) map[string]uint32 {
 
 // popConsensusEvents pops as many queuedEvents as possible in to consensusEvents, up to capacity (overall, and per
 // workflow) or the KV limits. Expired events are dropped.
-func (s *kvState) popConsensusEvents(capacity int, capPerWF map[string]uint32, expiration time.Time, maxTotalBytes int) {
+func (s *kvState) popConsensusEvents(f, capacity int, capPerWF map[string]uint32, expiration time.Time, maxTotalBytes int, drain bool) {
 	popped, expired := s.queuedEvents.popEligible(capacity-len(s.consensusEvents), capPerWF, expiration)
 	s.stats.expiredQueued += expired
 	s.consensusEvents = append(s.consensusEvents, popped...)
-	s.trimConsensusEvents(maxTotalBytes)
+	s.pruneBlobHandlesToFit(f, maxTotalBytes, false)
+	s.trimConsensusEvents(maxTotalBytes, drain)
+}
+
+// pruneBlobHandlesToFit sheds redundant blob handles from queued and consensus events under KV size pressure,
+// keeping at least f+1 distinct handles per event so at least one honest voter's blob is always retained.
+// Lowest-refCount (most fragmented) handles are shed first, breaking ties lexicographically for determinism.
+// In normal operation (when blob handles fit within limits), the full set of handles is preserved.
+func (s *kvState) pruneBlobHandlesToFit(f, maxTotalBytes int, checkTotal bool) {
+	excess := func() int {
+		over := s.sizeOfBlobHandles() - maxKeyValueValueBytes
+		if checkTotal {
+			over = max(over, s.sizeOf()-maxTotalBytes)
+		}
+		return over
+	}
+
+	over := excess()
+	if over <= 0 {
+		return
+	}
+
+	minHandles := f + 1
+	handleEvents := make(map[string][]string)
+	eventHandleCount := make(map[string]int, len(s.queuedEvents)+len(s.consensusEvents))
+	register := func(events []*pb.ConsensusQueueEvent) {
+		for _, e := range events {
+			eh := string(e.TimelessHash)
+			if _, seen := eventHandleCount[eh]; seen {
+				continue
+			}
+			handles := s.queuedBlobs[eh]
+			eventHandleCount[eh] = len(handles)
+			for h := range handles {
+				handleEvents[h] = append(handleEvents[h], eh)
+			}
+		}
+	}
+	register(s.queuedEvents)
+	register(s.consensusEvents)
+
+	candidates := slices.SortedFunc(maps.Keys(handleEvents), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(handleEvents[a]), len(handleEvents[b])), cmp.Compare(a, b))
+	})
+
+	for _, h := range candidates {
+		events := handleEvents[h]
+		canDrop := true
+		for _, eh := range events {
+			if eventHandleCount[eh] <= minHandles {
+				canDrop = false
+				break
+			}
+		}
+		if !canDrop {
+			continue
+		}
+
+		for _, eh := range events {
+			delete(s.queuedBlobs[eh], h)
+			eventHandleCount[eh]--
+		}
+
+		over -= protowire.SizeTag(1) + protowire.SizeBytes(len(h))
+		if over <= 0 {
+			over = excess()
+			if over <= 0 {
+				return
+			}
+		}
+	}
 }
 
 // pruneObservedToFit drops the lowest priority observed events until that value, and the overall size, fit.
@@ -529,6 +603,48 @@ func (s *kvState) pruneQueuedToFit(newlyQueued []string, maxTotalBytes int) {
 	heap.Init(&s.queuedEvents)
 }
 
+// pruneConsensusToFit drops the lowest priority newly queued events that were popped into consensusEvents if the total
+// state still exceeds maxTotalBytes (for example, when old queued_events already occupied > maxTotalBytes/2 and newly
+// promoted events were popped into consensusEvents so pruneQueuedToFit could not reach them).
+func (s *kvState) pruneConsensusToFit(newlyQueued []string, maxTotalBytes int) {
+	fits := func() bool {
+		return s.sizeOfConsensusEvents() <= maxKeyValueValueBytes && s.sizeOfBlobHandles() <= maxKeyValueValueBytes && s.sizeOf() <= maxTotalBytes
+	}
+	if len(newlyQueued) == 0 || len(s.consensusEvents) == 0 || fits() {
+		return
+	}
+
+	newlyQueuedSet := make(map[string]struct{}, len(newlyQueued))
+	for _, hash := range newlyQueued {
+		newlyQueuedSet[hash] = struct{}{}
+	}
+	eligibleEvents := make([]*pb.ConsensusQueueEvent, 0, len(s.consensusEvents))
+	for _, e := range s.consensusEvents {
+		if _, ok := newlyQueuedSet[string(e.TimelessHash)]; ok {
+			eligibleEvents = append(eligibleEvents, e)
+		}
+	}
+	if len(eligibleEvents) == 0 {
+		return
+	}
+	slices.SortFunc(eligibleEvents, func(a, b *pb.ConsensusQueueEvent) int { return b.CompareDeadline(a) })
+
+	consensus := s.consensusEvents
+	drop := func(n int) {
+		dropped := make(map[*pb.ConsensusQueueEvent]struct{}, n)
+		for _, e := range eligibleEvents[:n] {
+			dropped[e] = struct{}{}
+		}
+		s.consensusEvents = slices.DeleteFunc(slices.Clone(consensus), func(e *pb.ConsensusQueueEvent) bool { _, ok := dropped[e]; return ok })
+	}
+	n := sort.Search(len(eligibleEvents), func(n int) bool {
+		drop(n)
+		return fits()
+	})
+	drop(n)
+	s.stats.prunedQueued += n
+}
+
 // writeAll writes full state to the KV store, including consensus events.
 // prepareWrite must be called to include blob handles.
 func (s *kvState) writeTo(w *stateWriter) error {
@@ -590,7 +706,12 @@ func (s *kvState) pruneExpiredObservations(expiration time.Time) {
 // This is necessary to prevent long expirations from outliving pruned honest ones.
 func (s *kvState) pruneObservations(f int) {
 	maps.DeleteFunc(s.observedEvents, func(k string, v *pb.ConsensusQueueObservedEvent) bool {
-		return len(v.NodeIds) < f+1
+		if len(v.NodeIds) < f+1 {
+			delete(s.observedBlobs, k)
+			s.stats.expiredObserved++
+			return true
+		}
+		return false
 	})
 }
 

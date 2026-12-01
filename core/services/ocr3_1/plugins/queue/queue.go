@@ -733,18 +733,19 @@ func (c *consensusQueuePlugin) StateTransition(
 	if obs.kvDrain {
 		state.pruneObservations(c.onchainCfg.F)
 		// Recovery: nothing new is added, and everything queued is taken, whatever the capacity.
-		state.popConsensusEvents(math.MaxInt32, state.queuedWorkflowCapacities(math.MaxUint32), obs.medianExpiration, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
+		state.popConsensusEvents(c.onchainCfg.F, math.MaxInt32, state.queuedWorkflowCapacities(math.MaxUint32), obs.medianExpiration, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes, true)
 	} else {
 		state.addObservedEvents(c.onchainCfg.F, obs.newObservedEvents, obs.observedBlobs, func(event *pb.ConsensusQueueEvent) {
 			queuedTimelessHashes = append(queuedTimelessHashes, string(event.TimelessHash))
 			admitted++
 		})
 		state.pruneObservations(c.onchainCfg.F)
-		state.popConsensusEvents(int(obs.fPlus1thCap), obs.fPlus1thCapPerWF, obs.medianExpiration, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
+		state.popConsensusEvents(c.onchainCfg.F, int(obs.fPlus1thCap), obs.fPlus1thCapPerWF, obs.medianExpiration, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes, false)
 	}
 	state.pruneObservedToFit(c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
+	state.pruneBlobHandlesToFit(c.onchainCfg.F, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes, true)
 	state.pruneQueuedToFit(queuedTimelessHashes, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
-	// note: no need to prune consensus events, since already limited what we collected
+	state.pruneConsensusToFit(queuedTimelessHashes, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
 
 	writer := &stateWriter{kv: kvReaderWriter}
 	if err := state.writeTo(writer); err != nil {
