@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/workflowkey"
+	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	capreg "github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/custmsg"
 	commonlogger "github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -155,6 +156,7 @@ func newMeteringTestHandler(t *testing.T, artifactsStore WorkflowArtifactsStore,
 		WithEngineFactoryFn(mockEngineFactory),
 	)
 	require.NoError(t, err)
+	h.SetWorkflowDon(commoncap.DON{ID: 7})
 	return h
 }
 
@@ -556,6 +558,7 @@ func newMeteringTestHandlerWithOrg(t *testing.T, artifactsStore WorkflowArtifact
 		WithOrgResolver(org),
 	)
 	require.NoError(t, err)
+	h.SetWorkflowDon(commoncap.DON{ID: 7})
 	return h
 }
 
@@ -682,6 +685,28 @@ func Test_meterRecords_DonIDOnRecordAndSnapshot(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.NotNil(t, entries[0].Identity.Don)
 	assert.Equal(t, "7", entries[0].Identity.Don.DonID, "snapshot identity must carry resolved don_id")
+}
+
+func Test_meterRecords_SnapshotsSkippedBeforeDonResolved(t *testing.T) {
+	t.Parallel()
+	emitter := &recordingEmitter{}
+	wfID := meteringwfID
+	store := &stubWorkflowArtifactsStore{
+		specs: []*job.WorkflowSpec{{WorkflowID: wfID.Hex(), WorkflowOwner: "aabbccdd"}},
+	}
+	// Built directly (not via newMeteringTestHandler, which resolves the DON)
+	// to reproduce the boot window before SetWorkflowDon.
+	sm := newTestSpecMeter(t, newMeteringResourceManager(t, true, emitter), store, nil)
+
+	entries := sm.GetUtilization(t.Context())
+	require.Empty(t, entries, "a snapshot emitted before the DON id resolves would carry an empty don_id")
+
+	sm.SetWorkflowDon(commoncap.DON{ID: 7})
+
+	entries = sm.GetUtilization(t.Context())
+	require.Len(t, entries, 1)
+	require.NotNil(t, entries[0].Identity.Don)
+	assert.Equal(t, "7", entries[0].Identity.Don.DonID, "snapshot must carry the resolved don_id")
 }
 
 // a transient DB error on GetWorkflowSpec (not a missing row) must surface
