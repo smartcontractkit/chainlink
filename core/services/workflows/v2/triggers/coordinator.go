@@ -177,6 +177,8 @@ type coordinator struct {
 	central *centralRouting
 	// consensusWindow is nil unless consensus mode is set. It has no effect without central.
 	consensusWindow limits.RangeLimiter[commonconfig.Timestamp]
+	// consensusQueueAvailable reports whether this node runs the consensus queue plugin. nil means it does not.
+	consensusQueueAvailable func() bool
 	// drainer is nil unless WithDrainer is set.
 	drainer services.Service
 
@@ -218,6 +220,10 @@ type coordinatedWorkflow struct {
 
 	unregistered atomic.Bool // capability-side unregistration succeeded
 	releasing    atomic.Bool // release waiter spawned
+
+	// consensusUnavailable is set at registration when the workflow's consensus window is open or scheduled and the
+	// node has no consensus queue plugin. Release clears the gauge it set.
+	consensusUnavailable bool
 
 	lggr    logger.Logger
 	metrics *monitoring.WorkflowsMetricLabeler
@@ -348,6 +354,12 @@ func WithConsensusMode(activePeriod limits.RangeLimiter[commonconfig.Timestamp])
 	return func(c *coordinator) { c.consensusWindow = activePeriod }
 }
 
+// WithConsensusQueueAvailable sets how the coordinator tells whether this node runs the consensus queue plugin. It
+// is checked when a workflow registers. Without it the plugin counts as missing.
+func WithConsensusQueueAvailable(available func() bool) CoordinatorOption {
+	return func(c *coordinator) { c.consensusQueueAvailable = available }
+}
+
 // centralRouting is the central queue, and the shadow window in which events are copied to it.
 type centralRouting struct {
 	queue  Queue
@@ -474,6 +486,8 @@ func (c *coordinator) RegisterTriggers(ctx context.Context, subscriber Subscribe
 		lggr:    lggr,
 		metrics: wfMetrics,
 	}
+
+	cw.consensusUnavailable = c.checkConsensusAvailable(ctx, cw)
 
 	// Set before publishing cw: an UnregisterTriggers racing in right after
 	// must not see zero readers or executions and release before they've even started.
@@ -1034,8 +1048,41 @@ func (c *coordinator) releaseWhenDrained(ctx context.Context, cw *coordinatedWor
 
 	c.workflows.deleteIf(cw.wid.Hex(), cw)
 	c.workflowsGauge.Add(-1)
+	if cw.consensusUnavailable {
+		cw.metrics.UpdateTriggerConsensusModeUnavailableGauge(ctx, false)
+	}
 
 	cw.lggr.Infow("Released trigger handles")
+}
+
+// checkConsensusAvailable alerts when the workflow's consensus window is open now or scheduled for later, and this node
+// cannot start its events because it has no consensus queue plugin or no central queue. It reports whether it alerted.
+// The window is read with the workflow's own scopes, so a window set for one workflow, owner or org is seen. It only
+// alerts and never rejects the workflow: until the window opens the workflow runs on the legacy path as usual. A
+// window changed after registration is not re-checked here. The drainer's unconsumed events alert covers that.
+func (c *coordinator) checkConsensusAvailable(ctx context.Context, cw *coordinatedWorkflow) bool {
+	if c.consensusWindow == nil {
+		return false
+	}
+	window, err := c.consensusWindow.Limit(ctx)
+	if err != nil {
+		cw.lggr.Warnw("Failed to read the consensus trigger window, not checking for the consensus queue plugin", "err", err)
+		return false
+	}
+	// The default window is a placeholder far in the future that means off, so it is not a scheduled window.
+	if window == cresettings.Default.PerWorkflow.FeatureTriggerConsensusEnabledActivePeriod.DefaultValue {
+		return false
+	}
+	if time.Unix(int64(window.Upper), 0).Before(c.clock.Now()) {
+		return false
+	}
+	if c.central != nil && c.consensusQueueAvailable != nil && c.consensusQueueAvailable() {
+		return false
+	}
+	cw.metrics.UpdateTriggerConsensusModeUnavailableGauge(ctx, true)
+	cw.lggr.Errorw("The consensus trigger window is open or scheduled, but this node has no consensus queue plugin. "+
+		"Events in the window will not run here.", "windowStart", window.Lower, "windowEnd", window.Upper)
+	return true
 }
 
 // useWorkflowLimit acquires one slot of the node's workflow-count limit,

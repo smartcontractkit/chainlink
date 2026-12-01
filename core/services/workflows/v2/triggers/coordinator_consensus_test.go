@@ -11,6 +11,10 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
@@ -375,4 +379,127 @@ func nilIfEmpty(s []string) []string {
 		return nil
 	}
 	return s
+}
+
+// TestCoordinator_ConsensusUnavailableAlert asserts registration alerts when the workflow's consensus window is open or
+// scheduled and the node cannot run the consensus queue plugin. It stays quiet for a past or default window, a
+// window it cannot read, a node with the plugin, and a coordinator without consensus mode.
+func TestCoordinator_ConsensusUnavailableAlert(t *testing.T) {
+	t.Parallel()
+	const alertMessage = "The consensus trigger window is open or scheduled, but this node has no consensus queue plugin. " +
+		"Events in the window will not run here."
+	available := func() bool { return true }
+	missing := func() bool { return false }
+	consensusWindow := func(from, to time.Time) func(t *testing.T) limits.RangeLimiter[commonconfig.Timestamp] {
+		return func(t *testing.T) limits.RangeLimiter[commonconfig.Timestamp] {
+			return newConsensusMode(t, globalConsensusWindow(from, to))
+		}
+	}
+	open := consensusWindow(shadowStart.Add(-time.Hour), shadowStart.Add(time.Hour))
+	tests := []struct {
+		name      string
+		consensus func(t *testing.T) limits.RangeLimiter[commonconfig.Timestamp]
+		noCentral bool
+		available func() bool
+		wantAlert bool
+	}{
+		{name: "open window with the plugin", consensus: open, available: available},
+		{name: "open window without the plugin", consensus: open, available: missing, wantAlert: true},
+		{name: "open window with no availability check", consensus: open, wantAlert: true},
+		{name: "open window with no central queue", consensus: open, noCentral: true, available: available, wantAlert: true},
+		{
+			name:      "scheduled window without the plugin",
+			consensus: consensusWindow(shadowStart.Add(time.Hour), shadowStart.Add(2*time.Hour)),
+			available: missing,
+			wantAlert: true,
+		},
+		{
+			name:      "window ending now without the plugin",
+			consensus: consensusWindow(shadowStart.Add(-time.Hour), shadowStart),
+			available: missing,
+			wantAlert: true,
+		},
+		{
+			name:      "past window without the plugin",
+			consensus: consensusWindow(shadowStart.Add(-2*time.Hour), shadowStart.Add(-time.Hour)),
+			available: missing,
+		},
+		{
+			name:      "default window without the plugin",
+			consensus: func(t *testing.T) limits.RangeLimiter[commonconfig.Timestamp] { return newConsensusMode(t, "") },
+			available: missing,
+		},
+		{
+			name:      "unreadable window without the plugin",
+			consensus: func(*testing.T) limits.RangeLimiter[commonconfig.Timestamp] { return failingWindow{} },
+			available: missing,
+		},
+		{name: "no consensus mode without the plugin", available: missing},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			wfMetrics, reader := newTestMeterMetrics(t)
+			lggr, logs := logger.TestObserved(t, zapcore.ErrorLevel)
+			var opts []CoordinatorOption
+			if !tt.noCentral {
+				opts = append(opts, WithShadowMode(newTestCentralQueue(t, &fakeLimit{limit: 10}), newShadowMode(t, "")))
+			}
+			if tt.consensus != nil {
+				opts = append(opts, WithConsensusMode(tt.consensus(t)))
+			}
+			if tt.available != nil {
+				opts = append(opts, WithConsensusQueueAvailable(tt.available))
+			}
+			f := newCoordinatorFixture(t, withClock(clockwork.NewFakeClockAt(shadowStart)), withMetrics(wfMetrics), withLogger(lggr),
+				withCoordinatorOptions(opts...))
+			registerWorkflow(t, f, newTestSubscriber())
+
+			var want int64
+			if tt.wantAlert {
+				want = 1
+			}
+			assert.Equal(t, want, unavailableGauge(t, reader))
+			assert.Len(t, logs.FilterMessage(alertMessage).All(), int(want))
+		})
+	}
+}
+
+// TestCoordinator_ConsensusUnavailableAlertClearsOnRelease asserts the gauge a registration set is cleared once the
+// workflow's triggers are released.
+func TestCoordinator_ConsensusUnavailableAlertClearsOnRelease(t *testing.T) {
+	t.Parallel()
+	wfMetrics, reader := newTestMeterMetrics(t)
+	consensus := newConsensusMode(t, globalConsensusWindow(shadowStart.Add(-time.Hour), shadowStart.Add(time.Hour)))
+	f := newCoordinatorFixture(t, withClock(clockwork.NewFakeClockAt(shadowStart)), withMetrics(wfMetrics),
+		withCoordinatorOptions(WithShadowMode(newTestCentralQueue(t, &fakeLimit{limit: 10}), newShadowMode(t, "")),
+			WithConsensusMode(consensus)))
+	registerWorkflow(t, f, newTestSubscriber())
+	require.Equal(t, int64(1), unavailableGauge(t, reader))
+
+	require.NoError(t, f.c.UnregisterTriggers(t.Context(), validWorkflowID))
+	require.Eventually(t, func() bool { return !f.registered() }, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, int64(0), unavailableGauge(t, reader))
+}
+
+// unavailableGauge returns the consensus mode unavailable gauge for the test workflow, or zero if it was never set.
+func unavailableGauge(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "platform_engine_trigger_consensus_mode_unavailable" {
+				continue
+			}
+			gauge, ok := m.Data.(metricdata.Gauge[int64])
+			require.True(t, ok, "expected Gauge[int64], got %T", m.Data)
+			for _, dp := range gauge.DataPoints {
+				if got, ok := dp.Attributes.Value(attribute.Key(platform.KeyWorkflowID)); ok && got.AsString() == validWorkflowID {
+					return dp.Value
+				}
+			}
+		}
+	}
+	return 0
 }
