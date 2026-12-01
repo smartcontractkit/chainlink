@@ -77,12 +77,12 @@ plugins:
 
   capability-consensus:
     - moduleURI: "github.com/smartcontractkit/capabilities/consensus"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
       installPath: "."
 
   capability-httpaction:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_action"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
       installPath: "."
 
   capability-httptrigger:
