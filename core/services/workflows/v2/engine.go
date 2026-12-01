@@ -392,6 +392,7 @@ func (e *engine) handleAllTriggerEvents(ctx context.Context) {
 			triggerMetricLabels.IncrementTriggerEventDroppedTotal(ctx, monitoring.TriggerDropReasonExpired)
 			continue
 		}
+		triggerMetricLabels.RecordTriggerEventDispatched(ctx, monitoring.TriggerDispatchPathLegacyEngine, eventAge.Seconds())
 
 		semWaitStart := e.base.cfg.Clock.Now()
 		free, err := e.executionsSemaphore.Wait(ctx, 1) // block if too many concurrent workflow executions
