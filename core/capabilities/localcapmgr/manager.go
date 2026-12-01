@@ -227,6 +227,7 @@ func (m *localCapabilityManager) Reconcile(
 		}
 	}
 	m.metrics.recordRunningBySource(ctx, onchainCount, offchainCount)
+	m.metrics.recordRunningByFamily(ctx, countRunningByFamily(m.runningCapabilities))
 	return nil
 }
 
