@@ -23,9 +23,27 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/api"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
+	gwhandlers "github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers/common"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers/mocks"
 )
+
+// singleShardDONs wraps one legacy single-shard DONConfig/DON pair into the
+// *gwhandlers.ShardedDONs matrix NewHandler now takes, so existing single-shard test
+// setups keep their exact F/Members/node-address expectations.
+func singleShardDONs(t *testing.T, donConfig *config.DONConfig, don gwhandlers.DON) *gwhandlers.ShardedDONs {
+	t.Helper()
+	dons, err := gwhandlers.NewShardedDONs(
+		[]config.ShardedDONConfig{{
+			DonName: donConfig.DonID,
+			F:       donConfig.F,
+			Shards:  []config.Shard{{Nodes: donConfig.Members}},
+		}},
+		[][]gwhandlers.DON{{don}},
+	)
+	require.NoError(t, err)
+	return dons
+}
 
 type barrierDON struct {
 	total       int
@@ -133,7 +151,7 @@ func setupHandlerWithConfig(t *testing.T, numNodes, f int, handlerConfig Config)
 
 	clock := clockwork.NewFakeClock()
 	limitsFactory := limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr}
-	h, err := NewHandler(methodConfig, donConfig, don, lggr, clock, limitsFactory)
+	h, err := NewHandler(methodConfig, singleShardDONs(t, donConfig, don), lggr, clock, limitsFactory)
 	require.NoError(t, err)
 	// The default bundler is the real one; tests that need a failure inject a mock.
 	cb := common.NewCallback()
@@ -851,7 +869,7 @@ func TestConfidentialRelayHandler_QuorumGraceConfig(t *testing.T) {
 			donConfig := &config.DONConfig{DonID: "test_relay_don", F: 1, Members: []config.NodeConfig{nodeOne}}
 			limitsFactory := limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr}
 
-			h, err := NewHandler(methodConfig, donConfig, mocks.NewDON(t), lggr, clockwork.NewFakeClock(), limitsFactory)
+			h, err := NewHandler(methodConfig, singleShardDONs(t, donConfig, mocks.NewDON(t)), lggr, clockwork.NewFakeClock(), limitsFactory)
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantGraceMs, h.quorumGrace.Milliseconds())
@@ -899,7 +917,7 @@ func TestConfidentialRelayHandler_RateLimitedNode(t *testing.T) {
 	}
 	clock := clockwork.NewFakeClock()
 	limitsFactory := limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr}
-	h, err := NewHandler(methodConfig, donConfig, don, lggr, clock, limitsFactory)
+	h, err := NewHandler(methodConfig, singleShardDONs(t, donConfig, don), lggr, clock, limitsFactory)
 	require.NoError(t, err)
 	h.globalNodeRateLimiter = limits.GlobalRateLimiter(rate.Limit(100), 100)
 	h.perNodeRateLimiters[nodeOne.Address] = limits.GlobalRateLimiter(rate.Limit(0.001), 1)
@@ -1113,7 +1131,7 @@ func TestConfidentialRelayHandler_FanOutToNodes_IsConcurrent(t *testing.T) {
 	require.NoError(t, err)
 
 	limitsFactory := limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr}
-	h, err := NewHandler(methodConfig, donConfig, don, lggr, clockwork.NewFakeClock(), limitsFactory)
+	h, err := NewHandler(methodConfig, singleShardDONs(t, donConfig, don), lggr, clockwork.NewFakeClock(), limitsFactory)
 	require.NoError(t, err)
 
 	cb := common.NewCallback()
@@ -1166,7 +1184,7 @@ func TestConfidentialRelayHandler_NodeSendTimeoutConfig(t *testing.T) {
 			donConfig := &config.DONConfig{DonID: "test_relay_don", F: 1, Members: []config.NodeConfig{nodeOne}}
 			limitsFactory := limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr}
 
-			h, err := NewHandler(methodConfig, donConfig, mocks.NewDON(t), lggr, clockwork.NewFakeClock(), limitsFactory)
+			h, err := NewHandler(methodConfig, singleShardDONs(t, donConfig, mocks.NewDON(t)), lggr, clockwork.NewFakeClock(), limitsFactory)
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantSendMs, h.nodeSendTimeout.Milliseconds())
@@ -1197,7 +1215,7 @@ func TestConfidentialRelayHandler_BlockedNodeDoesNotStallFanOut(t *testing.T) {
 	methodConfig, err := json.Marshal(Config{RequestTimeoutSec: 30})
 	require.NoError(t, err)
 	limitsFactory := limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr}
-	h, err := NewHandler(methodConfig, donConfig, don, lggr, clockwork.NewFakeClock(), limitsFactory)
+	h, err := NewHandler(methodConfig, singleShardDONs(t, donConfig, don), lggr, clockwork.NewFakeClock(), limitsFactory)
 	require.NoError(t, err)
 	// Shortened so the test exercises the bound without waiting the production default.
 	h.nodeSendTimeout = 50 * time.Millisecond
@@ -1231,4 +1249,147 @@ func TestConfidentialRelayHandler_BlockedNodeDoesNotStallFanOut(t *testing.T) {
 func capExecSignedRespPtr(t *testing.T, id string, result relaytypes.CapabilityResponseResult, signer []byte) *jsonrpc.Response[json.RawMessage] {
 	r := capExecSignedResponse(t, id, result, signer)
 	return &r
+}
+
+// setupShardedHandler builds a handler for the named DONs, each with shardsPerDON shards of
+// 4 nodes and F=1. Every shard has its own mock connection manager; the returned mocks are
+// indexed [DON][shard]. Node addresses come from shardNodeAddr.
+func setupShardedHandler(t *testing.T, cfg Config, donNames []string, shardsPerDON int) (*handler, *common.Callback, [][]*mocks.DON, *clockwork.FakeClock) {
+	t.Helper()
+	lggr := logger.Test(t)
+	cfgs := make([]config.ShardedDONConfig, len(donNames))
+	conns := make([][]gwhandlers.DON, len(donNames))
+	mockConns := make([][]*mocks.DON, len(donNames))
+	for d, name := range donNames {
+		shards := make([]config.Shard, shardsPerDON)
+		conns[d] = make([]gwhandlers.DON, shardsPerDON)
+		mockConns[d] = make([]*mocks.DON, shardsPerDON)
+		for s := range shardsPerDON {
+			members := make([]config.NodeConfig, 4)
+			for i := range members {
+				addr := shardNodeAddr(d, s, i, shardsPerDON)
+				members[i] = config.NodeConfig{Name: addr, Address: addr}
+			}
+			shards[s] = config.Shard{Nodes: members}
+			mockConns[d][s] = mocks.NewDON(t)
+			conns[d][s] = mockConns[d][s]
+		}
+		cfgs[d] = config.ShardedDONConfig{DonName: name, F: 1, Shards: shards}
+	}
+	dons, err := gwhandlers.NewShardedDONs(cfgs, conns)
+	require.NoError(t, err)
+	methodConfig, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	clock := clockwork.NewFakeClock()
+	h, err := NewHandler(methodConfig, dons, lggr, clock, limits.Factory{Settings: cresettings.DefaultGetter, Logger: lggr})
+	require.NoError(t, err)
+	return h, common.NewCallback(), mockConns, clock
+}
+
+func shardNodeAddr(don, shard, node, shardsPerDON int) string {
+	return fmt.Sprintf("0x%04d", (don*shardsPerDON+shard)*4+node)
+}
+
+func capParamsForShard(t *testing.T, donName string, shardIndex int) json.RawMessage {
+	t.Helper()
+	params := validCapParams("wf1")
+	params.WorkflowDonName = donName
+	params.WorkflowDONShardIndex = shardIndex
+	raw, err := json.Marshal(params)
+	require.NoError(t, err)
+	return raw
+}
+
+func TestConfidentialRelayHandler_ResolveShard(t *testing.T) {
+	t.Parallel()
+	single, _, _, _ := setupShardedHandler(t, Config{}, []string{"test_relay_don"}, 2)
+	multi, _, _, _ := setupShardedHandler(t, Config{}, []string{"don_a", "don_b"}, 2)
+
+	tests := []struct {
+		name    string
+		h       *handler
+		labels  requestLabels
+		wantID  string
+		wantErr string
+	}{
+		{name: "single DON defaults to shard 0", h: single, wantID: "test_relay_don"},
+		{name: "single DON shard index without name", h: single, labels: requestLabels{WorkflowDONShardIndex: 1}, wantID: "test_relay_don_shard-1"},
+		{name: "shard index out of range", h: single, labels: requestLabels{WorkflowDONShardIndex: 2}, wantErr: `shard index 2 out of range: DON "test_relay_don" has 2 shard(s)`},
+		{name: "negative shard index", h: single, labels: requestLabels{WorkflowDONShardIndex: -1}, wantErr: `shard index -1 out of range: DON "test_relay_don" has 2 shard(s)`},
+		{name: "named DON and shard", h: multi, labels: requestLabels{WorkflowDonName: "don_b", WorkflowDONShardIndex: 1}, wantID: "don_b_shard-1"},
+		{name: "name required with multiple DONs", h: multi, wantErr: "workflow_don_name is required: handler serves 2 DONs"},
+		{name: "unknown DON", h: multi, labels: requestLabels{WorkflowDonName: "don_c"}, wantErr: `unknown DON "don_c"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			shard, err := tc.h.resolveShard(tc.labels)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantID, shard.DonID)
+		})
+	}
+}
+
+// A request reaches only the named DON's named shard, and only that shard's nodes count
+// toward its quorum. Other shards' mocks have no expectations, so any fan-out to them fails.
+func TestConfidentialRelayHandler_Sharded_RoutesToNamedShard(t *testing.T) {
+	t.Parallel()
+	h, cb, conns, _ := setupShardedHandler(t, Config{RequestTimeoutSec: 30}, []string{"don_a", "don_b"}, 2)
+	conns[1][1].On("SendToNode", mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(4)
+
+	params := capParamsForShard(t, "don_b", 1)
+	req := jsonrpc.Request[json.RawMessage]{ID: "req-don-b-shard-1", Method: MethodCapabilityExec, Params: &params}
+	require.NoError(t, h.HandleJSONRPCUserMessage(t.Context(), req, cb))
+
+	result := relaytypes.CapabilityResponseResult{Payload: "result"}
+	for _, addr := range []string{shardNodeAddr(0, 1, 0, 2), shardNodeAddr(1, 0, 0, 2)} {
+		require.NoError(t, h.HandleNodeMessage(t.Context(),
+			capExecSignedRespPtr(t, req.ID, result, []byte("signer-"+addr)), addr))
+	}
+	require.Empty(t, h.getActiveRequest(req.ID).copiedResponses())
+
+	for i := range 3 { // 2F+1
+		addr := shardNodeAddr(1, 1, i, 2)
+		require.NoError(t, h.HandleNodeMessage(t.Context(),
+			capExecSignedRespPtr(t, req.ID, result, []byte("signer-"+addr)), addr))
+	}
+	resp, err := cb.Wait(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, api.NoError, resp.ErrorCode)
+	require.Nil(t, h.getActiveRequest(req.ID))
+}
+
+// The expiry sweep evaluates a request against the shard it was routed to.
+func TestConfidentialRelayHandler_Sharded_TimeoutForwardsPartialBundle(t *testing.T) {
+	t.Parallel()
+	h, cb, conns, clock := setupShardedHandler(t, Config{RequestTimeoutSec: 30, QuorumGraceMillis: -1}, []string{"test_relay_don"}, 2)
+	conns[0][1].On("SendToNode", mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(4)
+
+	params := capParamsForShard(t, "", 1)
+	req := jsonrpc.Request[json.RawMessage]{ID: "req-shard-1-partial", Method: MethodCapabilityExec, Params: &params}
+	require.NoError(t, h.HandleJSONRPCUserMessage(t.Context(), req, cb))
+
+	result := relaytypes.CapabilityResponseResult{Payload: "x"}
+	for i := range 2 { // F+1, below 2F+1
+		addr := shardNodeAddr(0, 1, i, 2)
+		require.NoError(t, h.HandleNodeMessage(t.Context(),
+			capExecSignedRespPtr(t, req.ID, result, []byte("signer-"+addr)), addr))
+	}
+	require.NotNil(t, h.getActiveRequest(req.ID))
+
+	clock.Advance(31 * time.Second)
+	h.removeExpiredRequests(t.Context())
+
+	resp, err := cb.Wait(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, api.NoError, resp.ErrorCode)
+	var jsonResp jsonrpc.Response[json.RawMessage]
+	require.NoError(t, json.Unmarshal(resp.RawResponse, &jsonResp))
+	var bundle relaytypes.SignedCapabilityResponseBundle
+	require.NoError(t, json.Unmarshal(*jsonResp.Result, &bundle))
+	require.Len(t, bundle.Responses, 2)
 }

@@ -15,8 +15,16 @@ import (
 )
 
 const (
-	maxLoggedStringLen = 256
+	maxLoggedStringLen        = 256
+	maxCapabilityIDLength     = 128
+	maxCapabilityMethodLength = 64
 )
+
+func hasOversizedCapabilityIdentifiers(body *remotetypes.MessageBody) bool {
+	return len(body.CapabilityId) > maxCapabilityIDLength ||
+		len(body.CapabilityMethod) > maxCapabilityMethodLength ||
+		len(body.Method) > maxCapabilityMethodLength
+}
 
 func ValidateMessage(msg *p2ptypes.Message, expectedReceiver p2ptypes.PeerID) (*remotetypes.MessageBody, error) {
 	var topLevelMessage remotetypes.Message
