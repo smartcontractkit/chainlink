@@ -29,6 +29,10 @@ func fullSpec() map[string]any {
 	return map[string]any{"chainId": "1337", "network": "evm", "creForwarderAddress": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"}
 }
 
+func solanaSpec() map[string]any {
+	return map[string]any{"chainId": "genesis", "network": "solana", "creForwarderAddress": "Prog1", "creForwarderState": "State1"}
+}
+
 // payload marshals with EmitDefaultValues, so localOnly: false is stated.
 func payload(t *testing.T, dons map[string]map[string]*capabilitiespb.CapabilityConfig) string {
 	t.Helper()
@@ -88,18 +92,31 @@ func TestValidateChainCapabilityEntries_RequiresSpecConfigKeys(t *testing.T) {
 	assert.NotContains(t, err.Error(), `missing "chainId"`)
 }
 
-func TestValidateChainCapabilityEntries_RefusesSolanaAndMalformedIDs(t *testing.T) {
+func TestValidateChainCapabilityEntries_SolanaRules(t *testing.T) {
+	t.Parallel()
+
+	// the forwarder state is required, and the per-node transmitter is refused
+	bad := solanaSpec()
+	delete(bad, "creForwarderState")
+	bad["transmitter"] = "SharedKey"
+	err := ValidateChainCapabilityEntries(payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		"workflow": {testSolanaCap: chainSpec(t, bad)},
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `missing "creForwarderState"`)
+	assert.Contains(t, err.Error(), `must not set "transmitter"`)
+}
+
+func TestValidateChainCapabilityEntries_RejectsMalformedIDs(t *testing.T) {
 	t.Parallel()
 	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
 		"workflow": {
-			testSolanaCap:                          chainSpec(t, fullSpec()),
 			"evm:ChainSelector:notanumber@1.0.0":   chainSpec(t, fullSpec()),
 			"aptos:ChainSelector:4457093679053095": chainSpec(t, fullSpec()), // no version
 		},
 	})
 	err := ValidateChainCapabilityEntries(raw)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "solana stays on job specs")
 	assert.Contains(t, err.Error(), "malformed chain capability ID")
 }
 

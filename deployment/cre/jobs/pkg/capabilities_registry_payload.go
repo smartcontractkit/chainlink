@@ -12,7 +12,7 @@ import (
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 )
 
-// Chain capabilities (EVM, Aptos, Stellar) launch from the offchain capabilities registry payload
+// Chain capabilities (EVM, Aptos, Stellar, Solana) launch from the offchain capabilities registry payload
 // delivered by CapabilitiesRegistryJob. The checks below are for the author of that payload to run
 // before delivery; they are not applied by ResolveJob so existing callers keep their behavior, and
 // they never touch onchain data. They only parse the payload strictly; the node's structural
@@ -23,11 +23,19 @@ const solanaFamily = "solana"
 
 // chainCapabilityIDPattern matches the registry launch chain capability IDs, for example
 // "evm:ChainSelector:3379446385462418246@1.0.0".
-var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar):ChainSelector:[0-9]+@[^@\s]+$`)
+var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar|solana):ChainSelector:[0-9]+@[^@\s]+$`)
 
 // requiredChainSpecConfigKeys are the spec_config keys every chain capability needs to launch from
 // the registry alone: the chain, the network and the CRE forwarder it writes reports to.
 var requiredChainSpecConfigKeys = []string{"chainId", "network", "creForwarderAddress"}
+
+// solanaRequiredSpecConfigKey is the CRE forwarder state account, which Solana needs besides the program
+// address (creForwarderAddress). solanaPerNodeSpecConfigKey is per node: the node fills it from its own
+// Solana key at launch, so a shared value in the payload would point every node at one account.
+const (
+	solanaRequiredSpecConfigKey = "creForwarderState"
+	solanaPerNodeSpecConfigKey  = "transmitter"
+)
 
 func isChainFamilyID(capID string) bool {
 	for _, family := range []string{"evm", "aptos", "stellar", solanaFamily} {
@@ -39,16 +47,16 @@ func isChainFamilyID(capID string) bool {
 }
 
 // ValidateChainCapabilityEntries checks the chain capability entries of an offchain capabilities
-// registry payload (proto-JSON). For every evm:/aptos:/stellar: capability in every DON it
+// registry payload (proto-JSON). For every evm:/aptos:/stellar:/solana: capability in every DON it
 // requires:
 //   - a well-formed capability ID,
 //   - localOnly not true: the onchain value is false, and the payload must match it. Omitted means
 //     false (protojson drops false when it marshals), so an explicit "localOnly": false is not
 //     required,
-//   - a spec_config with chainId, network and creForwarderAddress.
+//   - a spec_config with chainId, network and creForwarderAddress; for solana: also creForwarderState,
+//     and no transmitter (per node).
 //
-// solana: entries are refused: Solana stays on job specs. Entries of other capabilities are not
-// checked. All problems are reported together.
+// Entries of other capabilities are not checked. All problems are reported together.
 func ValidateChainCapabilityEntries(raw string) error {
 	reg, err := parsePayload(raw)
 	if err != nil {
@@ -63,12 +71,8 @@ func ValidateChainCapabilityEntries(raw string) error {
 				continue
 			}
 			where := fmt.Sprintf("dons[%q].capabilities[%q]", donName, capID)
-			if strings.HasPrefix(capID, solanaFamily+":") {
-				problems = append(problems, fmt.Errorf("%s: solana stays on job specs and cannot be launched from the registry", where))
-				continue
-			}
 			if !chainCapabilityIDPattern.MatchString(capID) {
-				problems = append(problems, fmt.Errorf("%s: malformed chain capability ID, want <evm|aptos|stellar>:ChainSelector:<n>@<version>", where))
+				problems = append(problems, fmt.Errorf("%s: malformed chain capability ID, want <evm|aptos|stellar|solana>:ChainSelector:<n>@<version>", where))
 				continue
 			}
 			capCfg := don.GetCapabilities()[capID]
@@ -79,6 +83,14 @@ func ValidateChainCapabilityEntries(raw string) error {
 			for _, key := range requiredChainSpecConfigKeys {
 				if _, ok := fields[key]; !ok {
 					problems = append(problems, fmt.Errorf("%s: spec_config is missing %q", where, key))
+				}
+			}
+			if strings.HasPrefix(capID, solanaFamily+":") {
+				if _, ok := fields[solanaRequiredSpecConfigKey]; !ok {
+					problems = append(problems, fmt.Errorf("%s: spec_config is missing %q", where, solanaRequiredSpecConfigKey))
+				}
+				if _, ok := fields[solanaPerNodeSpecConfigKey]; ok {
+					problems = append(problems, fmt.Errorf("%s: spec_config must not set %q: it is per node and the node fills it from its Solana key", where, solanaPerNodeSpecConfigKey))
 				}
 			}
 		}
