@@ -31,7 +31,9 @@ const shadowWindowLayout = "2006-01-02 15:04:05 -0700 MST"
 // Shadow mode only affects coordinated engines, so CoordinatedEngineEnabled is on for the whole test. It is a
 // global override on the shared environment, hence serial.
 //
-// Start Local CRE without the ChIP Ingress stack, which takes the test sink's port. Then, from system-tests/tests:
+// The consensus dispatch metrics are read from Prometheus. Start Local CRE without the ChIP Ingress stack, which takes
+// the test sink's port, and start the observability stack (`go run . obs up` in core/scripts/cre/environment). Then,
+// from system-tests/tests:
 //
 //	go test ./smoke/cre -run '^Test_CRE_V2_ShadowTriggerMode$' -timeout 20m -v
 //
@@ -93,6 +95,7 @@ func Test_CRE_V2_ShadowTriggerMode(t *testing.T) {
 	executes(shadowedID)
 	executes(controlID)
 	require.Zero(t, skipped(controlID), "a workflow outside the window must not be shadowed")
+	requireConsensusDispatchMetrics(t, shadowedID)
 
 	// Kill switch. Once the new window has reached the nodes, the skipped count stops growing while the
 	// workflow keeps executing.
@@ -106,6 +109,22 @@ func Test_CRE_V2_ShadowTriggerMode(t *testing.T) {
 	executes(shadowedID)
 	require.Equal(t, settled, skipped(shadowedID), "shadowing must stop once the window is in the future")
 	require.Zero(t, skipped(controlID), "a workflow outside the window must not be shadowed")
+}
+
+// requireConsensusDispatchMetrics asserts that the consensus path of a shadowed workflow shows in the dispatch metrics,
+// read from the local observability stack. The plugin, the coordinator and the wiring between them are all real here,
+// so this fails if the plugin starts events some other way or the metric moves.
+func requireConsensusDispatchMetrics(t *testing.T, workflowID string) {
+	t.Helper()
+	selector := fmt.Sprintf("workflowID=%q", workflowID)
+	t_helpers.RequirePrometheusQueryEventually(t,
+		fmt.Sprintf(`sum(platform_engine_trigger_event_dispatched_total{%s, path="consensus"})`, selector),
+		2*time.Minute, 5*time.Second, func(sum float64) bool { return sum > 0 },
+		"no consensus dispatch counted for workflow %s. Is the observability stack up?", workflowID)
+	t_helpers.RequirePrometheusQueryEventually(t,
+		fmt.Sprintf(`sum(platform_engine_trigger_event_dispatch_seconds_count{%s, path="consensus"})`, selector),
+		2*time.Minute, 5*time.Second, func(sum float64) bool { return sum > 0 },
+		"no consensus dispatch time recorded for workflow %s", workflowID)
 }
 
 // shadowWindow returns the PerWorkflow TOML that sets the shadow trigger mode window to [from, to].

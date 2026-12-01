@@ -81,6 +81,8 @@ type EngineMetrics struct {
 	triggerExecutionDeduplicatedCounter metric.Int64Counter
 	triggerEventQueueWaitSeconds        metric.Float64Histogram
 	triggerQueueToExecutionStartSeconds metric.Float64Histogram
+	triggerEventDispatchSeconds         metric.Float64Histogram
+	triggerEventDispatchedTotal         metric.Int64Counter
 	triggerPayloadBytes                 metric.Int64Histogram
 	executionSemaphoreWaitSeconds       metric.Float64Histogram
 
@@ -473,6 +475,23 @@ func InitMonitoringResourcesWithMeter(meter metric.Meter) (em *EngineMetrics, er
 		return nil, fmt.Errorf("failed to register trigger queue to execution start histogram: %w", err)
 	}
 
+	em.triggerEventDispatchSeconds, err = meter.Float64Histogram(
+		"platform_engine_trigger_event_dispatch_seconds",
+		metric.WithDescription("Time from a trigger event being observed until a path hands it to the engine to run, before the execution slot wait; attribute path: legacy_engine | coordinator | consensus"),
+		metric.WithUnit("s"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register trigger event dispatch histogram: %w", err)
+	}
+
+	em.triggerEventDispatchedTotal, err = meter.Int64Counter(
+		"platform_engine_trigger_event_dispatched_total",
+		metric.WithDescription("Trigger events handed to the engine to run, once per event and path; attribute path: legacy_engine | coordinator | consensus"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register trigger event dispatched counter: %w", err)
+	}
+
 	em.triggerPayloadBytes, err = meter.Int64Histogram(
 		"platform_engine_trigger_payload_bytes",
 		metric.WithDescription("Byte length of trigger payloads passed to module execution"),
@@ -618,6 +637,12 @@ func MetricViews() []sdkmetric.View {
 			sdkmetric.Instrument{Name: "platform_engine_trigger_queue_to_execution_start_seconds"},
 			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
 				Boundaries: []float64{0.5, 1, 2, 5, 10, 60, 600},
+			}},
+		),
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Name: "platform_engine_trigger_event_dispatch_seconds"},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
+				Boundaries: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60},
 			}},
 		),
 		sdkmetric.NewView(
@@ -954,6 +979,15 @@ func (c WorkflowsMetricLabeler) RecordTriggerQueueToExecutionStartSeconds(ctx co
 	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
 	otelLabels = append(otelLabels, attribute.String("source", source))
 	c.em.triggerQueueToExecutionStartSeconds.Record(ctx, seconds, metric.WithAttributes(otelLabels...))
+}
+
+// RecordTriggerEventDispatched records that path handed a trigger event to the engine to run, waitSeconds after it was
+// observed. Call it once per event and path.
+func (c WorkflowsMetricLabeler) RecordTriggerEventDispatched(ctx context.Context, path string, waitSeconds float64) {
+	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+	otelLabels = append(otelLabels, attribute.String("path", path))
+	c.em.triggerEventDispatchSeconds.Record(ctx, waitSeconds, metric.WithAttributes(otelLabels...))
+	c.em.triggerEventDispatchedTotal.Add(ctx, 1, metric.WithAttributes(otelLabels...))
 }
 
 func (c WorkflowsMetricLabeler) RecordTriggerPayloadBytes(ctx context.Context, n int64) {

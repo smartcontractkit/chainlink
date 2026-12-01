@@ -180,6 +180,9 @@ type coordinator struct {
 
 	workflows *workflowRegistry
 
+	// consensusDispatches tells the first StartExecution call for an event from the repeats, for the metrics.
+	consensusDispatches *consensusDispatchDedup
+
 	// Gauge backings for the coordinator's node-level load metrics. Readers and
 	// workflows are tracked separately: a workflow has one registry entry but N
 	// reader goroutines (one per subscribed trigger). The gauges observe them at
@@ -242,6 +245,7 @@ func NewCoordinator(
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.consensusDispatches = newConsensusDispatchDedup(clock, c.eventLifetime)
 
 	c.Service, c.eng = services.Config{
 		Name:  "TriggerCoordinator",
@@ -322,6 +326,15 @@ func (c *coordinator) expirationGraceDur(ctx context.Context, lggr logger.Logger
 		lggr.Warnw("Failed to get expiration grace duration - using default", "grace", grace, "err", err)
 	}
 	return max(0, grace)
+}
+
+// eventLifetime returns how long an event can be held: the longest timeout seen so far plus the grace period, or the
+// default timeout plus the grace period if WithEventLifetime is not set.
+func (c *coordinator) eventLifetime(ctx context.Context) time.Duration {
+	if c.lifetime != nil {
+		return c.lifetime.Longest(ctx)
+	}
+	return cresettings.Default.PerWorkflow.TriggerEventQueueTimeout.DefaultValue + c.expirationGraceDur(ctx, c.lggr)
 }
 
 // WithShadowMode copies each event observed inside activePeriod to queue before the event enters its
@@ -590,7 +603,11 @@ func (c *coordinator) StartExecution(ctx context.Context, event CoordinatedEvent
 	}
 
 	tm := cw.metrics.With(platform.KeyTriggerID, event.TriggerCapID)
-	tm.RecordTriggerEventQueueWaitSeconds(ctx, c.clock.Since(event.ObservedAt).Seconds())
+	// Recorded before the shadow check, so in shadow mode it is when consensus would have started the event. Only the
+	// first call for an event counts, as the plugin starts every event more than once.
+	if c.consensusDispatches.first(ctx, event) {
+		tm.RecordTriggerEventDispatched(ctx, monitoring.TriggerDispatchPathConsensus, c.clock.Since(event.ObservedAt).Seconds())
+	}
 
 	// In shadow mode the event is only logged. The plugin that calls this still treats it as started, so it is not
 	// started again, while the workflow runs the event from its own queue as usual.
@@ -815,6 +832,7 @@ func (c *coordinator) admit(ctx context.Context, cw *coordinatedWorkflow) {
 		if !ok {
 			continue
 		}
+		tm.RecordTriggerEventDispatched(ctx, monitoring.TriggerDispatchPathCoordinator, c.clock.Since(event.ObservedAt).Seconds())
 
 		semWaitStart := c.clock.Now()
 		free, err := c.admission.ExecutionConcurrency.Wait(ctx, 1)
