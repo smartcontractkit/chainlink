@@ -173,8 +173,12 @@ type coordinator struct {
 	// lifetime, if set, learns the timeout of every event.
 	lifetime *EventLifetime
 
-	// shadow is nil unless WithShadowMode is set.
-	shadow *shadowMode
+	// central is nil unless WithShadowMode is set.
+	central *centralRouting
+	// consensusWindow is nil unless consensus mode is set. It has no effect without central.
+	consensusWindow limits.RangeLimiter[commonconfig.Timestamp]
+	// consensusQueueAvailable reports whether this node runs the consensus queue plugin. nil means it does not.
+	consensusQueueAvailable func() bool
 	// drainer is nil unless WithDrainer is set.
 	drainer services.Service
 
@@ -219,6 +223,10 @@ type coordinatedWorkflow struct {
 
 	unregistered atomic.Bool // capability-side unregistration succeeded
 	releasing    atomic.Bool // release waiter spawned
+
+	// consensusUnavailable is set at registration when the workflow's consensus window is open or scheduled and the
+	// node has no consensus queue plugin. Release clears the gauge it set.
+	consensusUnavailable bool
 
 	lggr    logger.Logger
 	metrics *monitoring.WorkflowsMetricLabeler
@@ -345,14 +353,62 @@ func (c *coordinator) eventLifetime(ctx context.Context) time.Duration {
 // copied.
 func WithShadowMode(queue Queue, activePeriod limits.RangeLimiter[commonconfig.Timestamp]) CoordinatorOption {
 	return func(c *coordinator) {
-		c.shadow = &shadowMode{queue: queue, activePeriod: activePeriod}
+		c.central = &centralRouting{queue: queue, shadow: activePeriod}
 	}
 }
 
-// shadowMode is the central queue an event is copied to, and the window in which it is copied.
-type shadowMode struct {
-	queue        Queue
-	activePeriod limits.RangeLimiter[commonconfig.Timestamp]
+// WithConsensusMode makes activePeriod the consensus window. An event observed inside it goes only to the central
+// queue, and only the consensus queue plugin starts it, through StartExecution. It takes precedence over the shadow
+// window, so the two may overlap.
+//
+// It needs WithShadowMode for the central queue, and does nothing without it. Every node in the workflow DON must
+// run the consensus queue plugin, or events in the window are never started.
+func WithConsensusMode(activePeriod limits.RangeLimiter[commonconfig.Timestamp]) CoordinatorOption {
+	return func(c *coordinator) { c.consensusWindow = activePeriod }
+}
+
+// WithConsensusQueueAvailable sets how the coordinator tells whether this node runs the consensus queue plugin. It
+// is checked when a workflow registers. Without it the plugin counts as missing.
+func WithConsensusQueueAvailable(available func() bool) CoordinatorOption {
+	return func(c *coordinator) { c.consensusQueueAvailable = available }
+}
+
+// centralRouting is the central queue, and the shadow window in which events are copied to it.
+type centralRouting struct {
+	queue  Queue
+	shadow limits.RangeLimiter[commonconfig.Timestamp]
+}
+
+// triggerMode is how a coordinated event is routed and started. It is decided by the windows that contain the
+// second the event was observed in.
+type triggerMode int
+
+const (
+	// triggerModeLegacy events go to the workflow's own queue, and the workflow starts them.
+	triggerModeLegacy triggerMode = iota + 1
+	// triggerModeShadow events also get a copy in the central queue. The workflow starts them, and the consensus
+	// queue plugin's choice of the copy is only logged.
+	triggerModeShadow
+	// triggerModeConsensus events go to the central queue only, and only the consensus queue plugin starts them.
+	triggerModeConsensus
+	// triggerModeUnknown is used when the consensus window cannot be read. The event goes to both queues and is
+	// started by whichever path gets to it first. The engine ignores the repeat.
+	triggerModeUnknown
+)
+
+func (m triggerMode) String() string {
+	switch m {
+	case triggerModeLegacy:
+		return "legacy"
+	case triggerModeShadow:
+		return "shadow"
+	case triggerModeConsensus:
+		return "consensus"
+	case triggerModeUnknown:
+		return "unknown"
+	default:
+		return fmt.Sprintf("triggerMode(%d)", int(m))
+	}
 }
 
 // WithDrainer makes drainer a sub-service of the coordinator. It starts before the coordinator, closes after
@@ -443,6 +499,8 @@ func (c *coordinator) RegisterTriggers(ctx context.Context, subscriber Subscribe
 		lggr:    lggr,
 		metrics: wfMetrics,
 	}
+
+	cw.consensusUnavailable = c.checkConsensusAvailable(ctx, cw)
 
 	// Set before publishing cw: an UnregisterTriggers racing in right after
 	// must not see zero readers or executions and release before they've even started.
@@ -610,15 +668,28 @@ func (c *coordinator) StartExecution(ctx context.Context, event CoordinatedEvent
 	}
 
 	// In shadow mode the event is only logged. The plugin that calls this still treats it as started, so it is not
-	// started again, while the workflow runs the event from its own queue as usual.
-	if active, err := c.shadowActive(contexts.WithCRE(ctx, cw.cre), event); err != nil {
-		cw.lggr.Warnw("Failed to check shadow trigger mode, starting the event", "triggerID", event.TriggerCapID, "eventID", event.Event.Event.ID, "err", err)
-	} else if active {
+	// started again, while the workflow runs the event from its own queue as usual. Every other mode starts it: at
+	// worst that repeats an execution, which the engine ignores, while skipping could lose the event.
+	mode, err := c.triggerMode(contexts.WithCRE(ctx, cw.cre), event)
+	if err != nil {
+		cw.lggr.Warnw("Failed to check trigger mode, starting the event", "triggerID", event.TriggerCapID, "eventID", event.Event.Event.ID,
+			"mode", mode, "err", err)
+	}
+	if mode == triggerModeShadow {
 		tm.IncrementTriggerEventShadowSkippedCounter(ctx)
 		cw.lggr.Infow("Shadow mode: not starting the coordinated event", "triggerID", event.TriggerCapID, "eventID", event.Event.Event.ID,
 			"triggerIndex", event.TriggerIndex, "observedAt", event.ObservedAt)
 		return nil
 	}
+	if mode == triggerModeLegacy && err == nil {
+		// Routing only puts an event on the central queue inside a window, so this is not expected. It is still
+		// started: the workflow also runs it from its own queue, and the engine ignores the repeat.
+		tm.IncrementTriggerEventStartedLegacyCounter(ctx)
+		cw.lggr.Warnw("Starting a coordinated event outside the shadow and consensus windows", "triggerID", event.TriggerCapID,
+			"eventID", event.Event.Event.ID, "observedAt", event.ObservedAt)
+	}
+	cw.lggr.Debugw("Starting the coordinated event chosen by consensus", "mode", mode.String(), "triggerID", event.TriggerCapID,
+		"eventID", event.Event.Event.ID, "observedAt", event.ObservedAt)
 
 	// Everything else happens in the background, so that the caller never waits: not for the execution, and not for a
 	// slot either. Events are started more than once on purpose, and the engine ignores the repeats, but only after a
@@ -672,7 +743,8 @@ func (c *coordinator) close() error {
 // buildEnqueueFn creates the readers' deliver function. It never waits for an
 // execution: it runs the engine's admission check, stamps the event's deadline,
 // puts it on the registration's queue for the admitter, and drops it if the
-// queue is full.
+// queue is full. The event's trigger mode decides whether it is also copied to
+// the central queue, or in consensus mode goes only there.
 func (c *coordinator) buildEnqueueFn(cw *coordinatedWorkflow) func(context.Context, CoordinatedEvent) {
 	return func(ctx context.Context, event CoordinatedEvent) {
 		tm := cw.metrics.With(platform.KeyTriggerID, event.TriggerCapID)
@@ -704,9 +776,27 @@ func (c *coordinator) buildEnqueueFn(cw *coordinatedWorkflow) func(context.Conte
 			c.lifetime.observeTimeout(queueTimeout)
 		}
 
-		// Events are copied to the central queue before being put to the workflow queue, so the central queue also
-		// sees events the engine path later drops.
-		c.putShadow(ctx, cw, tm, event)
+		mode, err := c.triggerMode(ctx, event)
+		switch {
+		case err == nil:
+		case mode == triggerModeUnknown:
+			cw.lggr.Warnw("Failed to check the consensus window, putting the event on both queues", "triggerID", event.TriggerCapID,
+				"eventID", event.Event.Event.ID, "err", err)
+		default:
+			cw.lggr.Warnw("Failed to check the shadow window, not copying the event to the central queue", "err", err)
+			tm.IncrementTriggerEventShadowFailedCounter(ctx, monitoring.ShadowFailReasonWindowCheckFailed)
+		}
+		switch mode {
+		case triggerModeConsensus:
+			// Only the consensus queue plugin starts the event, so it never enters the workflow queue.
+			c.putConsensus(ctx, cw, tm, event)
+			return
+		case triggerModeShadow, triggerModeUnknown:
+			// Events are copied to the central queue before being put to the workflow queue, so the central queue
+			// also sees events the engine path later drops.
+			c.putCopy(ctx, cw, tm, event)
+		case triggerModeLegacy:
+		}
 
 		if err := cw.queue.Put(ctx, event); err != nil {
 			tm.IncrementTriggerEventEnqueueDroppedCounter(ctx)
@@ -726,35 +816,61 @@ func (c *coordinator) buildEnqueueFn(cw *coordinatedWorkflow) func(context.Conte
 	}
 }
 
-// shadowActive reports whether shadow mode is on for the event: whether the second it was observed in is inside the
-// window. The window is read every time, never cached. Outside the window, or with shadow mode not configured, is
-// not an error. An error is a failed read of the window, which callers treat as off.
-func (c *coordinator) shadowActive(ctx context.Context, event CoordinatedEvent) (bool, error) {
-	if c.shadow == nil {
-		return false, nil
+// triggerMode returns the mode for event. The windows are read every time, never cached, and checked against the
+// time the event was observed rather than the current time. So every node, and both the routing and the start
+// check, decide the same way for the same event. Consensus takes precedence over shadow, so the windows may overlap.
+// Without a central queue every event is legacy.
+//
+// A failed read of the consensus window returns triggerModeUnknown with the error. A failed read of the shadow window
+// returns triggerModeLegacy with the error, so the event is neither copied nor skipped.
+func (c *coordinator) triggerMode(ctx context.Context, event CoordinatedEvent) (triggerMode, error) {
+	if c.central == nil {
+		return triggerModeLegacy, nil
 	}
-	if err := c.shadow.activePeriod.Check(ctx, commonconfig.NewTimestamp(event.ObservedAt)); err != nil {
-		if _, outside := errors.AsType[limits.ErrorRangeLimited[commonconfig.Timestamp]](err); outside {
-			return false, nil
+	at := commonconfig.NewTimestamp(event.ObservedAt)
+	if c.consensusWindow != nil {
+		in, err := inWindow(ctx, c.consensusWindow, at)
+		if err != nil {
+			return triggerModeUnknown, fmt.Errorf("check consensus window: %w", err)
 		}
-		return false, err
+		if in {
+			return triggerModeConsensus, nil
+		}
 	}
-	return true, nil
+	in, err := inWindow(ctx, c.central.shadow, at)
+	if err != nil {
+		return triggerModeLegacy, fmt.Errorf("check shadow window: %w", err)
+	}
+	if in {
+		return triggerModeShadow, nil
+	}
+	return triggerModeLegacy, nil
 }
 
-// putShadow copies event to the central queue when shadow mode is on for it. The window is checked for every
-// event and never cached, so a settings change applies to the next event. A read error counts as off. A
-// failed copy is never returned, because the event still runs on the engine path. Accepted and failed copies
-// are counted on tm, which carries the workflow labels. An event outside the window is not a failure.
-func (c *coordinator) putShadow(ctx context.Context, cw *coordinatedWorkflow, tm *monitoring.WorkflowsMetricLabeler, event CoordinatedEvent) {
-	if active, err := c.shadowActive(ctx, event); err != nil {
-		cw.lggr.Warnw("Failed to check shadow trigger mode, not copying the event to the central queue", "err", err)
-		tm.IncrementTriggerEventShadowFailedCounter(ctx, monitoring.ShadowFailReasonWindowCheckFailed)
-		return
-	} else if !active {
+// putConsensus puts event on the central queue only, for the consensus queue plugin to start. The workflow queue is
+// no fallback, because the event must not run outside consensus, so a failed put drops the event and counts it.
+func (c *coordinator) putConsensus(ctx context.Context, cw *coordinatedWorkflow, tm *monitoring.WorkflowsMetricLabeler, event CoordinatedEvent) {
+	event.ConsensusRouted = true
+	if err := c.central.queue.Put(ctx, event); err != nil {
+		reason := monitoring.TriggerDropReasonCentralPutFailed
+		if errors.Is(err, ErrQueueFull) {
+			reason = monitoring.TriggerDropReasonCentralQueueFull
+		}
+		tm.IncrementTriggerEventDroppedTotal(ctx, reason)
+		tm.IncrementWorkflowTriggerEventErrorCounter(ctx)
+		cw.lggr.Errorw("Failed to put trigger event on the central queue in consensus mode, dropping it", "triggerID", event.TriggerCapID,
+			"triggerIndex", event.TriggerIndex, "eventID", event.Event.Event.ID, "err", err)
 		return
 	}
-	if err := c.shadow.queue.Put(ctx, event); err != nil {
+	tm.IncrementTriggerEventConsensusRoutedCounter(ctx)
+	cw.lggr.Debugw("Routed trigger event to consensus", "triggerID", event.TriggerCapID, "eventID", event.Event.Event.ID)
+}
+
+// putCopy copies event to the central queue, for a shadow event or one whose consensus window could not be read. A
+// failed copy is never returned, because the event still runs on the engine path. Accepted and failed copies are
+// counted on tm, which carries the workflow labels.
+func (c *coordinator) putCopy(ctx context.Context, cw *coordinatedWorkflow, tm *monitoring.WorkflowsMetricLabeler, event CoordinatedEvent) {
+	if err := c.central.queue.Put(ctx, event); err != nil {
 		cw.lggr.Debugw("Failed to copy trigger event to the central queue", "triggerID", event.TriggerCapID,
 			"eventID", event.Event.Event.ID, "err", err)
 		reason := monitoring.ShadowFailReasonPutFailed
@@ -950,8 +1066,41 @@ func (c *coordinator) releaseWhenDrained(ctx context.Context, cw *coordinatedWor
 
 	c.workflows.deleteIf(cw.wid.Hex(), cw)
 	c.workflowsGauge.Add(-1)
+	if cw.consensusUnavailable {
+		cw.metrics.UpdateTriggerConsensusModeUnavailableGauge(ctx, false)
+	}
 
 	cw.lggr.Infow("Released trigger handles")
+}
+
+// checkConsensusAvailable alerts when the workflow's consensus window is open now or scheduled for later, and this node
+// cannot start its events because it has no consensus queue plugin or no central queue. It reports whether it alerted.
+// The window is read with the workflow's own scopes, so a window set for one workflow, owner or org is seen. It only
+// alerts and never rejects the workflow: until the window opens the workflow runs on the legacy path as usual. A
+// window changed after registration is not re-checked here. The drainer's unconsumed events alert covers that.
+func (c *coordinator) checkConsensusAvailable(ctx context.Context, cw *coordinatedWorkflow) bool {
+	if c.consensusWindow == nil {
+		return false
+	}
+	window, err := c.consensusWindow.Limit(ctx)
+	if err != nil {
+		cw.lggr.Warnw("Failed to read the consensus trigger window, not checking for the consensus queue plugin", "err", err)
+		return false
+	}
+	// The default window is a placeholder far in the future that means off, so it is not a scheduled window.
+	if window == cresettings.Default.PerWorkflow.FeatureTriggerConsensusEnabledActivePeriod.DefaultValue {
+		return false
+	}
+	if time.Unix(int64(window.Upper), 0).Before(c.clock.Now()) {
+		return false
+	}
+	if c.central != nil && c.consensusQueueAvailable != nil && c.consensusQueueAvailable() {
+		return false
+	}
+	cw.metrics.UpdateTriggerConsensusModeUnavailableGauge(ctx, true)
+	cw.lggr.Errorw("The consensus trigger window is open or scheduled, but this node has no consensus queue plugin. "+
+		"Events in the window will not run here.", "windowStart", window.Lower, "windowEnd", window.Upper)
+	return true
 }
 
 // useWorkflowLimit acquires one slot of the node's workflow-count limit,
@@ -1082,4 +1231,15 @@ func (r *workflowRegistry) all() []*coordinatedWorkflow {
 		all = append(all, cw)
 	}
 	return all
+}
+
+// inWindow reports whether at is inside window. Outside the window is not an error. An error is a failed read.
+func inWindow(ctx context.Context, window limits.RangeLimiter[commonconfig.Timestamp], at commonconfig.Timestamp) (bool, error) {
+	if err := window.Check(ctx, at); err != nil {
+		if _, outside := errors.AsType[limits.ErrorRangeLimited[commonconfig.Timestamp]](err); outside {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

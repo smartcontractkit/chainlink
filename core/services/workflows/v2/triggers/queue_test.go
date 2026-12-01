@@ -646,12 +646,94 @@ func TestQueue_DropExpired(t *testing.T) {
 	}
 	putAll(t, q, at("old-1", now.Add(-2*time.Minute)), at("live", now.Add(time.Minute)), at("old-2", now.Add(-time.Minute)), at("edge", now))
 
-	assert.Equal(t, 2, q.DropExpired(t.Context(), now), "those with a deadline before the cutoff, not at it")
-	assert.Zero(t, q.DropExpired(t.Context(), now), "nothing more to drop")
+	dropped, consensusRouted := q.DropExpired(t.Context(), now)
+	assert.Equal(t, 2, dropped, "those with a deadline before the cutoff, not at it")
+	assert.Zero(t, consensusRouted)
+	dropped, _ = q.DropExpired(t.Context(), now)
+	assert.Zero(t, dropped, "nothing more to drop")
 
 	stats, err := q.Stats(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), stats.DepthByWorkflow["wf-a"])
 	assert.Equal(t, uint64(2), stats.DroppedByReason[monitoring.CentralTriggerQueueDropReasonExpired])
 	assert.Equal(t, []string{"live", "edge"}, drainIDs(t, q), "the rest are untouched, in order")
+}
+
+// TestQueue_DropExpiredCountsConsensusRouted asserts DropExpired reports how many of the dropped events were consensus
+// routed, as those are lost.
+func TestQueue_DropExpiredCountsConsensusRouted(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	now := time.Now()
+	at := func(id string, deadline time.Time, routed bool) CoordinatedEvent {
+		e := centralEvent("wf-a", 0, id)
+		e.Deadline, e.ConsensusRouted = deadline, routed
+		return e
+	}
+	putAll(t, q,
+		at("expired-copy", now.Add(-time.Minute), false),
+		at("expired-routed", now.Add(-time.Minute), true),
+		at("live-routed", now.Add(time.Minute), true),
+	)
+
+	dropped, consensusRouted := q.DropExpired(t.Context(), now)
+	assert.Equal(t, 2, dropped)
+	assert.Equal(t, 1, consensusRouted)
+	assert.Equal(t, []string{"live-routed"}, drainIDs(t, q))
+}
+
+// TestQueue_DrainCopies asserts DrainCopies returns only the events that are not consensus routed, in FIFO order, and
+// leaves the consensus-routed ones queued with their depth still counted.
+func TestQueue_DrainCopies(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	routed := func(e CoordinatedEvent) CoordinatedEvent { e.ConsensusRouted = true; return e }
+	putAll(t, q,
+		centralEvent("wf-a", 0, "copy-1"),
+		routed(centralEvent("wf-a", 0, "routed-1")),
+		centralEvent("wf-b", 1, "copy-2"),
+		routed(centralEvent("wf-b", 1, "routed-2")),
+	)
+
+	copies, err := q.DrainCopies(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"copy-1", "copy-2"}, eventIDs(copies))
+
+	stats, err := q.Stats(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), stats.Len)
+	assert.Equal(t, map[string]uint64{"wf-a": 1, "wf-b": 1}, stats.DepthByWorkflow)
+	assert.Equal(t, map[string]uint64{"trigger-0@1.0.0": 1, "trigger-1@1.0.0": 1}, stats.DepthByTriggerType)
+
+	copies, err = q.DrainCopies(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, copies, "a second drain finds no copies")
+	assert.Equal(t, []string{"routed-1", "routed-2"}, drainIDs(t, q), "the consensus-routed events are untouched, in order")
+}
+
+// TestQueue_PendingConsensus asserts the backlog counts only consensus-routed events, finds the oldest observed time,
+// and lists each workflow once, sorted. An empty queue has an empty backlog.
+func TestQueue_PendingConsensus(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	assert.Equal(t, ConsensusBacklog{}, q.PendingConsensus())
+
+	now := time.Now()
+	at := func(workflowID, id string, observed time.Time, routed bool) CoordinatedEvent {
+		e := centralEvent(workflowID, 0, id)
+		e.ObservedAt, e.ConsensusRouted = observed, routed
+		return e
+	}
+	putAll(t, q,
+		at("wf-b", "routed-1", now.Add(-time.Minute), true),
+		at("wf-a", "copy", now.Add(-time.Hour), false),
+		at("wf-a", "routed-2", now.Add(-2*time.Minute), true),
+		at("wf-b", "routed-3", now, true),
+	)
+
+	assert.Equal(t, ConsensusBacklog{
+		Count:            3,
+		OldestObservedAt: now.Add(-2 * time.Minute),
+		WorkflowIDs:      []string{"wf-a", "wf-b"},
+	}, q.PendingConsensus(), "the copy is not counted, even though it is the oldest")
 }

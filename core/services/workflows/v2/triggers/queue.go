@@ -168,6 +168,52 @@ func (q *CentralQueue) Drain(ctx context.Context) ([]CoordinatedEvent, error) {
 	return events, nil
 }
 
+// DrainCopies removes and returns the events that are not consensus routed, in FIFO order, and keeps the rest. A
+// consensus-routed event has no other path to run, so it stays for the consensus queue plugin until it is removed or
+// expires. Use it instead of Drain while nothing consumes the queue.
+func (q *CentralQueue) DrainCopies(ctx context.Context) ([]CoordinatedEvent, error) {
+	capacity := q.capacity(ctx)
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var copies []CoordinatedEvent
+	q.events = slices.DeleteFunc(q.events, func(cqe centralQueueEvent) bool {
+		if cqe.ConsensusRouted {
+			return false
+		}
+		copies = append(copies, cqe.CoordinatedEvent)
+		q.depthByWorkflow[cqe.WorkflowID]--
+		q.depthByTriggerType[cqe.TriggerCapID]--
+		return true
+	})
+	q.metrics.IncrementDrainedEventsCounter(ctx, len(copies))
+	q.metrics.RecordDepth(ctx, len(q.events))
+	q.metrics.RecordCapacity(ctx, q.effectiveCapacity(capacity))
+	return copies, nil
+}
+
+// PendingConsensus describes the consensus-routed events still in the queue.
+func (q *CentralQueue) PendingConsensus() ConsensusBacklog {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var b ConsensusBacklog
+	workflows := map[string]struct{}{}
+	for _, cqe := range q.events {
+		if !cqe.ConsensusRouted {
+			continue
+		}
+		b.Count++
+		if b.OldestObservedAt.IsZero() || cqe.ObservedAt.Before(b.OldestObservedAt) {
+			b.OldestObservedAt = cqe.ObservedAt
+		}
+		workflows[cqe.WorkflowID] = struct{}{}
+	}
+	if len(workflows) > 0 {
+		b.WorkflowIDs = slices.Sorted(maps.Keys(workflows))
+	}
+	return b
+}
+
 func (q *CentralQueue) Remove(ctx context.Context, executionIDs iter.Seq[string]) {
 	execIDSet := map[string]struct{}{}
 	for triggerEventID := range executionIDs {
@@ -264,19 +310,22 @@ func (q *CentralQueue) LastConsumed() time.Time {
 	return time.Unix(0, n)
 }
 
-// DropExpired removes the events whose deadline is before cutoff, and returns how many. Nothing else expires events,
+// DropExpired removes the events whose deadline is before cutoff. It returns how many were dropped, and how many of
+// those were consensus routed, which are lost because nothing else would have run them. Nothing else expires events,
 // and an event that never reaches consensus would otherwise stay for good.
-func (q *CentralQueue) DropExpired(ctx context.Context, cutoff time.Time) int {
+func (q *CentralQueue) DropExpired(ctx context.Context, cutoff time.Time) (dropped, consensusRouted int) {
 	capacity := q.capacity(ctx)
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var dropped int
 	q.events = slices.DeleteFunc(q.events, func(cqe centralQueueEvent) bool {
 		if !cqe.Deadline.Before(cutoff) {
 			return false
 		}
 		dropped++
+		if cqe.ConsensusRouted {
+			consensusRouted++
+		}
 		q.depthByWorkflow[cqe.WorkflowID]--
 		q.depthByTriggerType[cqe.TriggerCapID]--
 		q.drop(ctx, monitoring.CentralTriggerQueueDropReasonExpired)
@@ -286,7 +335,7 @@ func (q *CentralQueue) DropExpired(ctx context.Context, cutoff time.Time) int {
 		q.metrics.RecordDepth(ctx, len(q.events))
 		q.metrics.RecordCapacity(ctx, q.effectiveCapacity(capacity))
 	}
-	return dropped
+	return dropped, consensusRouted
 }
 
 // Stats returns copies of the queue's maps, so callers may keep or change them.

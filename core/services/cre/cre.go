@@ -50,6 +50,7 @@ import (
 	remotetypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/config"
 	"github.com/smartcontractkit/chainlink/v2/core/config/toml"
+	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
 	"github.com/smartcontractkit/chainlink/v2/core/services/keystore"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocr/capregconfig"
@@ -929,6 +930,11 @@ func newWorkflowRegistrySyncerV2(
 	// The drainer logs and discards them, and each event still executes on its workflow's own queue. The coordinator
 	// also logs instead of starting an event in that window when consensus on the queue chooses it. While the consensus
 	// queue plugin is reading the queue, the drainer leaves the events to it and only drops those that have expired.
+	//
+	// Consensus mode, while FeatureTriggerConsensusEnabledActivePeriod is open, puts events only on the central queue,
+	// and only the consensus queue plugin starts them. The drainer never discards those before they expire. The plugin
+	// runs only if the registry launches it, so a node without it in the launch allowlist alerts for any workflow with
+	// a consensus window.
 	eventLifetime := triggers.NewEventLifetime(triggers.ConsensusQueueExpirationGrace(lf))
 	centralQueue := triggers.NewQueue(engineLimiters.CentralTriggerEventQueue,
 		wfmonitoring.NewCentralTriggerQueueMetricLabeler(commonmetrics.NewLabeler(), centralQueueMetrics), lggr)
@@ -947,6 +953,8 @@ func newWorkflowRegistrySyncerV2(
 		workflowLimits,
 		coordinatorClock,
 		triggers.WithShadowMode(centralQueue, engineLimiters.ShadowTriggerMode),
+		triggers.WithConsensusMode(engineLimiters.TriggerConsensusMode),
+		triggers.WithConsensusQueueAvailable(consensusQueueLaunchable(capCfg.Local())),
 		triggers.WithDrainer(centralQueueDrainer),
 		triggers.WithExpirationGrace(triggers.ConsensusQueueExpirationGrace(lf)),
 		triggers.WithEventLifetime(eventLifetime),
@@ -1181,6 +1189,15 @@ func NewServices(
 	}
 
 	return s, nil
+}
+
+// consensusQueueLaunchable returns whether the capabilities registry may launch the consensus queue plugin on this
+// node, which needs it in the registry-based launch allowlist. It does not tell whether the plugin is running now: the
+// drainer alerts when nothing reads the central queue.
+func consensusQueueLaunchable(local config.LocalCapabilities) func() bool {
+	return func() bool {
+		return local != nil && local.IsAllowlisted(internal.ConsensusQueueCapabilityID)
+	}
 }
 
 // registryOCR2PluginType returns the OCR2 plugin type for a registry-launched capability that runs on the OCR2 delegate.
