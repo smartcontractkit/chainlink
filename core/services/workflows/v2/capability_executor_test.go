@@ -251,7 +251,7 @@ func TestExecutionHelper_MissingCapabilityIsUserError(t *testing.T) {
 		})
 		require.Error(t, err)
 		var capErr caperrors.Error
-		assert.False(t, errors.As(err, &capErr))
+		assert.NotErrorAs(t, err, &capErr)
 	})
 }
 
