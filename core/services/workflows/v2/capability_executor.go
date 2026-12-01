@@ -13,6 +13,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	vaultcommon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
@@ -107,7 +108,10 @@ func (c *ExecutionHelper) CallCapability(ctx context.Context, request *sdkpb.Cap
 		err2 := c.chainAllowed.AllowErr(contexts.WithChainSelector(ctx, *chainSelector))
 		if err2 != nil {
 			if errors.Is(err2, limits.ErrorNotAllowed{}) {
-				return nil, fmt.Errorf("unable to call capability %s: ChainSelector %d: %w", request.Id, *chainSelector, err2)
+				return nil, caperrors.NewPublicUserError(
+					fmt.Errorf("unable to call capability %s: ChainSelector %d: %w", request.Id, *chainSelector, err2),
+					caperrors.PermissionDenied,
+				)
 			}
 			return nil, fmt.Errorf("failed to check access for ChainSelector %d: %w", *chainSelector, err2)
 		}
@@ -146,7 +150,14 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	// TODO (CAPPL-735): use request.Metadata.WorkflowExecutionId to associate the call with a specific execution
 	capability, err := c.base.cfg.CapRegistry.GetExecutable(ctx, request.Id)
 	if err != nil {
-		return nil, fmt.Errorf("action capability not found: %w, ", err)
+		if errors.Is(err, registry.ErrCapabilityNotFound) || errors.Is(err, registry.ErrInvalidCapabilityID) {
+			code := caperrors.NotFound
+			if errors.Is(err, registry.ErrInvalidCapabilityID) {
+				code = caperrors.InvalidArgument
+			}
+			return nil, caperrors.NewPublicUserError(fmt.Errorf("action capability not found: %w", err), code)
+		}
+		return nil, fmt.Errorf("action capability not found: %w", err)
 	}
 
 	info, err := capability.Info(ctx)
@@ -155,7 +166,10 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	}
 
 	if isSystemCapability(info.ID) {
-		return nil, fmt.Errorf("capability %q is system-only and cannot be called from a workflow", info.ID)
+		return nil, caperrors.NewPublicUserError(
+			fmt.Errorf("capability %q is system-only and cannot be called from a workflow", info.ID),
+			caperrors.PermissionDenied,
+		)
 	}
 
 	localNode := c.base.localNode.Load()
