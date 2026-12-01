@@ -23,19 +23,14 @@ import (
 // Pipeline invariant:
 //
 //	ValidateStructureBeforeAuth → NormalizeParamsForAuth → AuthorizeRequest → Prefix ID → StampAuthorizedParams → ValidateOwnerScopedLimits
-//	    (no param mutation)        (gateway: check form;     (on raw bytes)               (namespace + request_id)      (ciphertext size)
-//	                                node: re-derive params)
+//	    (no param mutation)        (canonical params)        (on raw bytes)               (namespace + request_id)      (ciphertext size)
 //
 // AuthorizeRequest runs while params are still digest-safe. It also applies the replay guard
 // (digest deduplication) and validates that payload owners match the authorized workflow owner
 // before this processor rewrites the request ID or stamps params.
 //
-// Every Vault node authorizes the request again. The params it receives are the gateway's stamped
-// params, so the node re-derives the caller's params from their typed struct and authorizes the
-// digest of that. The gateway therefore rejects, before authorizing, params that the nodes would
-// re-derive differently (unknown fields, a missing namespace, a request_id other than the request
-// ID). Otherwise the gateway would authorize a digest that no node can reproduce, and each node
-// would hold the request for the whole allowlist retry window.
+// Nodes re-authorize params re-derived from the typed struct, so the gateway rejects params that
+// would re-derive to a different digest.
 //
 // Owner-scoped limit checks are deferred until after authorization: each new owner tenant
 // registered by a scoped limiter spawns a persistent background updater, so checking them
@@ -265,15 +260,10 @@ func applyListNamespaceDefault(listReq *vaultcommon.ListSecretIdentifiersRequest
 	}
 }
 
-// errParamsNotNodeDerivable is returned when the gateway receives params that the Vault nodes
-// would re-derive differently, so the digest the gateway authorizes would never match theirs.
 var errParamsNotNodeDerivable = errors.New("params must be in canonical form: request_id equal to the request ID, every namespace set, and no fields the request type does not define")
 
-// normalizeParamsForAuth brings params to the form every Vault node authorizes: the typed struct,
-// with RequestId already set to the envelope ID by the caller. In node mode req.Params is rewritten
-// to that form. In gateway mode applyDefaults first fills in what the gateway stamps before
-// forwarding (default namespaces), and the request is rejected unless the caller sent exactly that
-// form. req.Params is left as sent, so the gateway still authorizes the caller's raw bytes.
+// normalizeParamsForAuth puts params in the form nodes authorize. Node mode rewrites req.Params;
+// gateway mode keeps them as sent and rejects them if they differ from that form.
 func (p *GatewayVaultRequestProcessor) normalizeParamsForAuth(req *jsonrpc.Request[json.RawMessage], params any, applyDefaults func()) error {
 	if p.stripOwnerPrefixForAuth {
 		return marshalVaultParams(req, params)

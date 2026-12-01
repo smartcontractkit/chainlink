@@ -140,7 +140,7 @@ func TestGatewayVaultRequestProcessor_ProcessRequest_NodeModeRestoresEnvelopeIDO
 	})
 }
 
-// digestRecordingAuthorizer authorizes every request and records the digest it was asked to authorize.
+// digestRecordingAuthorizer authorizes everything and records each digest.
 type digestRecordingAuthorizer struct {
 	owner   string
 	digests []string
@@ -155,9 +155,7 @@ func (a *digestRecordingAuthorizer) AuthorizeRequest(_ context.Context, req json
 	return vault.NewAuthResult("", a.owner, digest, 0), nil
 }
 
-// Each Vault node re-derives the caller's params from the gateway-forwarded request and authorizes
-// that digest. Any params the gateway accepts must therefore give the nodes the digest the gateway
-// authorized; anything else must be rejected at the gateway before authorization.
+// Params the gateway accepts must give nodes the same digest; anything else is rejected.
 func TestGatewayVaultRequestProcessor_ProcessRequest_GatewayAndNodesAuthorizeSameDigest(t *testing.T) {
 	t.Parallel()
 
@@ -165,7 +163,7 @@ func TestGatewayVaultRequestProcessor_ProcessRequest_GatewayAndNodesAuthorizeSam
 	secretID := `{"key":"k","owner":"` + owner + `","namespace":"main"}`
 	secretIDNoNamespace := `{"key":"k","owner":"` + owner + `"}`
 
-	// Params fields other than request_id, with and without every namespace set.
+	// Params without request_id, with and without namespaces.
 	bodies := map[string]struct{ withNamespace, withoutNamespace string }{
 		vaulttypes.MethodSecretsCreate: {
 			`"encrypted_secrets":[{"id":` + secretID + `,"encrypted_value":"ab"}]`,
