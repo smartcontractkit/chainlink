@@ -170,6 +170,12 @@ func (a *OCR3OnchainKeyringMultiChainAdapter) getKeyBundleFromInfo(info []byte) 
 	return name, kb, nil
 }
 
+// CanSign returns an error if Sign would fail to find a key bundle for the report.
+func (a *OCR3OnchainKeyringMultiChainAdapter) CanSign(ri ocr3types.ReportWithInfo[[]byte]) error {
+	_, _, err := a.getKeyBundleFromInfo(ri.Info)
+	return err
+}
+
 func (a *OCR3OnchainKeyringMultiChainAdapter) Sign(digest ocrtypes.ConfigDigest, seqNr uint64, r ocr3types.ReportWithInfo[[]byte]) (signature []byte, err error) {
 	_, kb, err := a.getKeyBundleFromInfo(r.Info)
 	if err != nil {
