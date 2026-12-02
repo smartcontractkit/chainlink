@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"slices"
 	"sort"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
-	"github.com/smartcontractkit/chainlink-protos/cre/go/values"
 	protoEvents "github.com/smartcontractkit/chainlink-protos/workflows/go/events"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	wfEvents "github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
@@ -24,7 +22,6 @@ import (
 )
 
 const (
-	RatiosKey = "spendRatios"
 	// the default decimal precision is a fixed number defined in the billing service. if this gets changed
 	// in the billing service project, the value here needs to change.
 	defaultDecimalPrecision = 10 // one thousandth of a dollar
@@ -34,18 +31,16 @@ const (
 )
 
 var (
-	ErrMissingLabels         = errors.New("missing required labels: owner, workflowID, workflowExecutionID")
-	ErrNoReserve             = errors.New("must call Reserve first")
-	ErrStepDeductExists      = errors.New("step deduct already exists")
-	ErrNoOpenCalls           = errors.New("openConcurrentCallSlots must be greater than 0")
-	ErrNoDeduct              = errors.New("must call Deduct first")
-	ErrStepSpendExists       = errors.New("step spend already exists")
-	ErrReportNotFound        = errors.New("report not found")
-	ErrReportExists          = errors.New("report already exists")
-	ErrRatiosAndTypesNoMatch = errors.New("spending types and ratios do not match")
-	ErrInvalidRatios         = errors.New("invalid spending type ratios")
-	ErrDeductOptionRequired  = errors.New("deduct option required")
-	ErrEmptyRateCard         = errors.New("empty rate card")
+	ErrMissingLabels    = errors.New("missing required labels: owner, workflowID, workflowExecutionID")
+	ErrNoReserve        = errors.New("must call Reserve first")
+	ErrStepDeductExists = errors.New("step deduct already exists")
+	ErrNoDeduct         = errors.New("must call Deduct first")
+	ErrStepSpendExists  = errors.New("step spend already exists")
+	ErrReportNotFound   = errors.New("report not found")
+	ErrReportExists     = errors.New("report already exists")
+	// ErrNoRateCard is the metering mode reason recorded on every report: no rate
+	// card is available, so credit conversion and local balance accounting never run.
+	ErrNoRateCard = errors.New("empty rate card")
 )
 
 type SpendTuple struct {
@@ -90,7 +85,6 @@ type Report struct {
 	engineVersion string
 
 	// dependencies
-	balance      *balanceStore
 	lggr         logger.SugaredLogger
 	metrics      *monitoring.WorkflowsMetricLabeler
 	eventEmitter *wfEvents.Emitter
@@ -106,7 +100,6 @@ type Report struct {
 	meteringMode    bool
 	meteringModeErr error
 	steps           map[string]ReportStep
-	rateCard        map[string]decimal.Decimal
 
 	// workflowRegistryAddress is the address of the workflow registry contract used for billing.
 	// This value is used for ALL workflows regardless of source (contract, GRPC, or file).
@@ -167,7 +160,6 @@ func NewReport(
 		metrics:                 metrics,
 		eventEmitter:            o.eventEmitter,
 		workflowRegistryAddress: workflowRegistryAddress,
-		rateCard:                make(map[string]decimal.Decimal),
 		engineVersion:           engineVersion,
 
 		reserved: false,
@@ -181,21 +173,9 @@ func NewReport(
 
 	report.workflowRegistryChainSelector = chainSelector
 
-	if len(report.rateCard) == 0 {
-		report.switchToMeteringMode(ErrEmptyRateCard)
-	}
-
-	report.balance, err = NewBalanceStore(decimal.Zero, report.rateCard)
-	if err != nil {
-		report.switchToMeteringMode(fmt.Errorf("failed to create balance store: %w", err))
-
-		// we can recover with an empty rate card and in metering mode
-		report.balance, err = NewBalanceStore(decimal.Zero, map[string]decimal.Decimal{})
-		if err != nil {
-			// this should never happen, but if it does, we cannot proceed
-			return nil, err
-		}
-	}
+	// No rate card is available, so reports always run in metering mode: credit
+	// conversion and local balance accounting never run, only spend recording.
+	report.switchToMeteringMode(ErrNoRateCard)
 
 	return report, nil
 }
@@ -203,97 +183,17 @@ func NewReport(
 // Reserve marks the execution as started for metering. Billing is settled
 // asynchronously from the emitted metering reports; there is no execution-time
 // billing call.
-func (r *Report) Reserve() error {
+func (r *Report) Reserve() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.reserved = true
-
-	return nil
 }
 
-// DeductOpt changes both the functional behavior of the Deduct method. We chose to do DeductOpt because the standard deduction
-// in the v2 engine mucked up the metering interface and the Deduct input params. This approach allows specific behavior
-// based on the desired deduct operation.
-type DeductOpt func(string, *Report) ([]capabilities.SpendLimit, error)
-
-// ByResource returns a DeductOpt that earmarks a specified amount of local universal credit balance for a given spend
-// type.
-func ByResource(
-	spendType, capabilityID string,
-	amount decimal.Decimal,
-) func(string, *Report) ([]capabilities.SpendLimit, error) {
-	return func(ref string, r *Report) ([]capabilities.SpendLimit, error) {
-		step := ReportStep{
-			CapabilityID:     capabilityID,
-			Deduction:        decimal.Zero,
-			AggregatedSpends: make(map[string]AggregatedStepDetail),
-		}
-
-		defer func() {
-			r.steps[ref] = step
-		}()
-
-		bal, err := r.balance.ConvertToBalance(spendType, amount)
-		if err != nil {
-			// Fail open, continue optimistically
-			r.switchToMeteringMode(fmt.Errorf("failed to convert to balance [%s]: %w", spendType, err))
-		}
-
-		step.Deduction = bal
-
-		// if in metering mode, exit early without modifying local balance
-		if r.meteringMode {
-			return []capabilities.SpendLimit{}, nil
-		}
-
-		return []capabilities.SpendLimit{}, r.balance.Minus(bal)
-	}
-}
-
-// ByDerivedAvailability returns a DeductOpt that derives the maximum spend limit based on the user spend limit and
-// the number of open concurrent call slots.
-func ByDerivedAvailability(
-	userSpendLimit decimal.NullDecimal,
-	openConcurrentCallSlots int,
-	info capabilities.CapabilityInfo,
-	config *values.Map,
-) func(string, *Report) ([]capabilities.SpendLimit, error) {
-	return func(ref string, r *Report) ([]capabilities.SpendLimit, error) {
-		step := ReportStep{
-			CapabilityID:     info.ID,
-			Deduction:        decimal.Zero,
-			AggregatedSpends: make(map[string]AggregatedStepDetail),
-		}
-
-		defer func() {
-			r.steps[ref] = step
-		}()
-
-		limit, err := r.getMaxSpendForInvocation(userSpendLimit, openConcurrentCallSlots)
-		if err != nil {
-			return nil, err
-		}
-
-		if !limit.Valid {
-			return []capabilities.SpendLimit{}, nil
-		}
-
-		step.Deduction = limit.Decimal
-
-		// if in metering mode, exit early without modifying local balance
-		if r.meteringMode {
-			return []capabilities.SpendLimit{}, nil
-		}
-
-		return r.creditToSpendingLimits(info, config, limit.Decimal), r.balance.Minus(limit.Decimal)
-	}
-}
-
-// Deduct earmarks an amount of local universal credit balance. The amount provided is expected to be in native units.
-// An option of 0 indicates a max spend should be derived from user limits and concurrent call slots. We expect to only
-// set this value once - an error is returned if a step would be overwritten.
-func (r *Report) Deduct(ref string, opt DeductOpt) ([]capabilities.SpendLimit, error) {
+// Deduct records a step for a capability invocation. Spend limits are not derived at
+// execution time, so the returned slice is always empty. We expect to only set this
+// value once - an error is returned if a step would be overwritten.
+func (r *Report) Deduct(ref, capabilityID string) ([]capabilities.SpendLimit, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -301,20 +201,21 @@ func (r *Report) Deduct(ref string, opt DeductOpt) ([]capabilities.SpendLimit, e
 		return nil, ErrNoReserve
 	}
 
-	if opt == nil {
-		return nil, ErrDeductOptionRequired
-	}
-
 	if _, ok := r.steps[ref]; ok {
 		return nil, ErrStepDeductExists
 	}
 
-	return opt(ref, r)
+	r.steps[ref] = ReportStep{
+		CapabilityID:     capabilityID,
+		Deduction:        decimal.Zero,
+		AggregatedSpends: make(map[string]AggregatedStepDetail),
+	}
+
+	return []capabilities.SpendLimit{}, nil
 }
 
-// Settle handles the actual spends that each node used for a given capability invocation in the engine,
-// by returning earmarked local balance to the available to use pool and adding the spend to the metering report.
-// The Deduct method must be called before Settle.
+// Settle adds the actual spends that each node used for a given capability invocation
+// to the metering report. The Deduct method must be called before Settle.
 // We expect to only set this value once - an error is returned if a step would be overwritten.
 func (r *Report) Settle(ref string, metadata capabilities.ResponseMetadata) error {
 	r.mu.Lock()
@@ -333,7 +234,6 @@ func (r *Report) Settle(ref string, metadata capabilities.ResponseMetadata) erro
 		return ErrStepSpendExists
 	}
 
-	spentCredits := decimal.NewFromInt(0)
 	resourceSpends := make(map[string][]ReportStepDetail)
 
 	// Group by resource dimension
@@ -354,15 +254,11 @@ func (r *Report) Settle(ref string, metadata capabilities.ResponseMetadata) erro
 		}
 
 		deciVals := []decimal.Decimal{}
-		for idx, detail := range spendDetails {
+		for _, detail := range spendDetails {
 			value, err := r.parseSpendValue(unit, detail)
 			if err != nil {
-				// throw out invalid values for local balance settlement. they will still be included in metering report.
+				// throw out invalid values; they will still be included in metering report.
 				continue
-			}
-
-			if val, convertErr := r.balance.ConvertToBalance(unit, value); convertErr == nil {
-				resourceSpends[unit][idx].CRESpendValue = val
 			}
 
 			deciVals = append(deciVals, value)
@@ -372,9 +268,8 @@ func (r *Report) Settle(ref string, metadata capabilities.ResponseMetadata) erro
 			}
 		}
 
-		// TODO: explicitly ignore RPC_EVM spend types for now -
-		// this check causes TestEngine_Metering_ValidBillingClient/billing_type_and_capability_settle_spend_type_mismatch ./core/services/workflows/v2
-		// to fail because the capability is returning a spend type that isn't gas or compute
+		// TODO: explicitly ignore RPC_EVM spend types for now - the capability is returning
+		// a spend type that isn't gas or compute
 		// This should be removed when we have proper support for non-gas/compute spend types
 		if unit == "RPC_EVM" {
 			continue
@@ -394,34 +289,12 @@ func (r *Report) Settle(ref string, metadata capabilities.ResponseMetadata) erro
 			value = value.Mul(decimal.NewFromUint64(uint64(metadata.CapDON_N)))
 		}
 
-		bal, err := r.balance.ConvertToBalance(unit, value)
-
-		if err != nil {
-			r.switchToMeteringMode(fmt.Errorf("attempted to Settle [%s]: %w", unit, err))
-		} else {
-			aggregated.CRESpendValue = bal
-			spentCredits = spentCredits.Add(bal)
-		}
-
 		step.AggregatedSpends[unit] = aggregated
 	}
 
 	step.Spends = resourceSpends
 	step.CapdonN = metadata.CapDON_N
 	r.steps[ref] = step
-
-	// if in metering mode, exit early without modifying local balance
-	if r.meteringMode {
-		return nil
-	}
-
-	// Refund the difference between what local balance had been earmarked and the actual spend
-	if err := r.balance.Add(step.Deduction.Sub(spentCredits)); err != nil {
-		// invariant: capability should not let spend exceed reserve
-		r.lggr.Info("invariant: spend exceeded reserve")
-	}
-
-	r.balance.AddSpent(spentCredits)
 
 	return nil
 }
@@ -550,67 +423,6 @@ func (r *Report) EmitReceipt(ctx context.Context) error {
 	return r.eventEmitter.EmitMeteringReport(ctx, r.labels, rpt)
 }
 
-// creditToSpendingLimits returns a slice of spend limits where the amount is applied to the spend types from the
-// provided info. Amount should be specified in universal credits and will be converted to spend type credits within
-// this function.
-func (r *Report) creditToSpendingLimits(
-	info capabilities.CapabilityInfo,
-	capConfig *values.Map,
-	amount decimal.Decimal,
-) []capabilities.SpendLimit {
-	if r.meteringMode {
-		return []capabilities.SpendLimit{}
-	}
-
-	// no spend types results in no limits and is not a failure case
-	if len(info.SpendTypes) == 0 {
-		return []capabilities.SpendLimit{}
-	}
-
-	ratios, err := ratiosFromConfig(info, capConfig)
-	if err != nil {
-		r.switchToMeteringMode(err)
-
-		return []capabilities.SpendLimit{}
-	}
-
-	// spend types do not have matching ratios; this is a bad configuration
-	if len(info.SpendTypes) != len(ratios) {
-		r.switchToMeteringMode(fmt.Errorf("%w: %d spend types and %d ratios", ErrRatiosAndTypesNoMatch, len(info.SpendTypes), len(ratios)))
-
-		return []capabilities.SpendLimit{}
-	}
-
-	limits := []capabilities.SpendLimit{}
-
-	for _, spendType := range info.SpendTypes {
-		ratio, hasRatio := ratios[spendType]
-		if !hasRatio {
-			// the spend type does not exist in the ratios mapping; this is a bad configuration
-			r.switchToMeteringMode(fmt.Errorf("%w: ratios missing %s spend type", ErrRatiosAndTypesNoMatch, spendType))
-
-			return []capabilities.SpendLimit{}
-		}
-
-		// use rate card to convert capSpendLimit to native units
-		spendLimit, err := r.balance.ConvertFromBalance(string(spendType), amount.Mul(ratio))
-		if err != nil {
-			r.switchToMeteringMode(fmt.Errorf("attempted to create spending limits [%s]: %w", spendType, err))
-
-			return []capabilities.SpendLimit{}
-		}
-
-		formattedLimit := spendLimit.StringFixed(defaultDecimalPrecision)
-		if isGasSpendType(string(spendType)) {
-			formattedLimit = spendLimit.StringFixed(0)
-		}
-
-		limits = append(limits, capabilities.SpendLimit{SpendType: spendType, Limit: formattedLimit})
-	}
-
-	return limits
-}
-
 // parseNativeGasUnits validates and parses a SpendValueInGasUnits string, which by
 // contract is a base-10, non-negative integer in the chain's smallest native unit
 // (wei, lamports, octas, ...). decimal.NewFromString alone is too permissive: it
@@ -663,39 +475,6 @@ func (r *Report) parseSpendValue(unit string, detail ReportStepDetail) (decimal.
 
 func isGasSpendType(spendType string) bool {
 	return strings.HasPrefix(spendType, "GAS.")
-}
-
-// getMaxSpendForInvocation returns the amount of credits that can be used based on the minimum between an optionally
-// provided max spend by the user or the available credit balance. The available credit balance is determined by
-// dividing unearmarked local credit balance by the number of potential concurrent calls.
-func (r *Report) getMaxSpendForInvocation(
-	userSpendLimit decimal.NullDecimal,
-	openConcurrentCallSlots int,
-) (decimal.NullDecimal, error) {
-	nullCapSpendLimit := decimal.NewNullDecimal(decimal.Zero)
-	nullCapSpendLimit.Valid = false
-
-	if openConcurrentCallSlots == 0 {
-		// invariant: this should be managed by the consumer (engine)
-		return nullCapSpendLimit, ErrNoOpenCalls
-	}
-
-	if !r.reserved {
-		return nullCapSpendLimit, ErrNoReserve
-	}
-
-	if r.meteringMode {
-		return nullCapSpendLimit, nil
-	}
-
-	// Split the available local balance between the number of concurrent calls that can still be made
-	spendLimit := r.balance.Get().Div(decimal.NewFromInt(int64(openConcurrentCallSlots)))
-
-	if userSpendLimit.Valid {
-		spendLimit = decimal.Min(spendLimit, userSpendLimit.Decimal)
-	}
-
-	return decimal.NewNullDecimal(spendLimit), nil
 }
 
 func (r *Report) switchToMeteringMode(err error) {
@@ -853,67 +632,4 @@ func (s *Reports) Len() int {
 	defer s.mu.RUnlock()
 
 	return len(s.reports)
-}
-
-// ratiosFromConfig collects all ratios from a value map that match specified spend types. Any error will return an
-// empty set of ratios with the error.
-//
-// CapabilityInfo contains information about the spend types while the registry config contains ratios for splitting
-// spend types. This allows capability authors to not have to redeploy a capability to change spending ratios. The
-// spending ratios was not put in the billing service because the ratios are not expected to change often. The registry
-// is mutable enough for this purpose while the capability info.
-func ratiosFromConfig(
-	info capabilities.CapabilityInfo,
-	capConfig *values.Map,
-) (map[capabilities.CapabilitySpendType]decimal.Decimal, error) {
-	ratios := make(map[capabilities.CapabilitySpendType]decimal.Decimal)
-
-	// if info.SpendTypes has only 1, return ratio 100%
-	if len(info.SpendTypes) == 1 {
-		ratios[info.SpendTypes[0]] = decimal.NewFromInt(1)
-
-		return ratios, nil
-	}
-
-	if capConfig == nil {
-		return ratios, fmt.Errorf("%w: spending ratios not set; config is nil", ErrInvalidRatios)
-	}
-
-	rawRatiosValue, hasRatios := capConfig.Underlying[RatiosKey]
-	if !hasRatios {
-		return ratios, fmt.Errorf("%w: spending ratios not set", ErrInvalidRatios)
-	}
-
-	rawRatiosAny, err := rawRatiosValue.Unwrap()
-	if err != nil {
-		return ratios, fmt.Errorf("%w: %w", ErrInvalidRatios, err)
-	}
-
-	rawRatios, ok := rawRatiosAny.(map[string]any)
-	if !ok {
-		return ratios, fmt.Errorf("%w: not a value map", ErrInvalidRatios)
-	}
-
-	for _, spendType := range info.SpendTypes {
-		// using a namespace on the config key to distinguish billing specific keys
-		value, hasRatio := rawRatios[string(spendType)]
-		if !hasRatio {
-			return make(map[capabilities.CapabilitySpendType]decimal.Decimal), fmt.Errorf("%w: ratio does not exist for: %s", ErrInvalidRatios, spendType)
-		}
-
-		strValue, ok := value.(string)
-		if !ok {
-			log.Println(strValue)
-			return make(map[capabilities.CapabilitySpendType]decimal.Decimal), fmt.Errorf("%w: ratio for key '%s' should be type string", ErrInvalidRatios, spendType)
-		}
-
-		ratio, err := decimal.NewFromString(strValue)
-		if err != nil {
-			return make(map[capabilities.CapabilitySpendType]decimal.Decimal), fmt.Errorf("%w: could not unwrap decimal ratio value: %s", ErrInvalidRatios, value)
-		}
-
-		ratios[spendType] = ratio
-	}
-
-	return ratios, nil
 }

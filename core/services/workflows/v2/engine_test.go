@@ -58,7 +58,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/internal/testutils/wasmtest"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	workflowEvents "github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
-	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/syncerlimiter"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
@@ -1039,9 +1038,6 @@ func TestEngine_OrganizationIdPreservedAfterLocalNodeSync(t *testing.T) {
 	capabilityOrgIDCh := make(chan string, 1)
 	capability := capmocks.NewExecutableCapability(t)
 	capreg.EXPECT().GetExecutable(matches.AnyContext, capabilityID).Return(capability, nil).Once()
-	capreg.EXPECT().ConfigForCapability(mock.Anything, mock.Anything, mock.Anything).
-		Return(capabilities.CapabilityConfiguration{}, nil).
-		Once()
 	capability.EXPECT().
 		Info(matches.AnyContext).
 		Return(capabilities.CapabilityInfo{IsLocal: true}, nil).
@@ -1340,7 +1336,7 @@ func TestEngine_ExecutionTimeout(t *testing.T) {
 	require.NoError(t, engine.Close())
 }
 
-func TestEngine_Metering_ValidBillingClient(t *testing.T) {
+func TestEngine_Metering_InMeteringMode(t *testing.T) {
 	t.Parallel()
 
 	module := modulemocks.NewModuleV2(t)
@@ -1400,17 +1396,13 @@ func TestEngine_Metering_ValidBillingClient(t *testing.T) {
 	require.NoError(t, <-initDoneCh)
 	require.Equal(t, []string{"id_0"}, <-subscribedToTriggersCh)
 
-	t.Run("incorrect ratios config switches to metering mode", func(t *testing.T) { //nolint:paralleltest // subtests share setup
+	t.Run("capability spend settles in metering mode", func(t *testing.T) { //nolint:paralleltest // subtests share setup
 		// Setup a metered capability
 		capability := capmocks.NewExecutableCapability(t)
 
 		capreg.EXPECT().
 			GetExecutable(matches.AnyContext, "metered-capability-1").
 			Return(capability, nil).Once()
-
-		capreg.EXPECT().
-			ConfigForCapability(mock.Anything, mock.Anything, mock.Anything).
-			Return(capabilities.CapabilityConfiguration{}, nil).Once()
 
 		// return some spend types in the Info call
 		capability.EXPECT().
@@ -1472,24 +1464,13 @@ func TestEngine_Metering_ValidBillingClient(t *testing.T) {
 		assert.Contains(t, logged[0].Message, "switching to metering mode")
 	})
 
-	t.Run("correct ratios config produces spending limits", func(t *testing.T) { //nolint:paralleltest // subtests share setup
+	t.Run("multiple spend types produce no spending limits in metering mode", func(t *testing.T) { //nolint:paralleltest // subtests share setup
 		// Setup a metered capability
 		capability := capmocks.NewExecutableCapability(t)
 
 		capreg.EXPECT().
 			GetExecutable(matches.AnyContext, "metered-capability-2").
 			Return(capability, nil).Once()
-
-		ratios, _ := values.NewMap(map[string]any{
-			metering.RatiosKey: map[string]string{
-				billing.ResourceType_RESOURCE_TYPE_COMPUTE.String(): "0.4",
-				billing.ResourceType_RESOURCE_TYPE_NETWORK.String(): "0.6",
-			},
-		})
-
-		capreg.EXPECT().
-			ConfigForCapability(mock.Anything, mock.Anything, mock.Anything).
-			Return(capabilities.CapabilityConfiguration{RestrictedConfig: ratios}, nil).Once()
 
 		// return some spend types in the Info call
 		capability.EXPECT().
@@ -1566,17 +1547,13 @@ func TestEngine_Metering_ValidBillingClient(t *testing.T) {
 		assert.Contains(t, logged[0].Message, "switching to metering mode")
 	})
 
-	t.Run("single spend type and no ratios config produces spending limit with no error", func(t *testing.T) { //nolint:paralleltest // subtests share setup
+	t.Run("single spend type produces no spending limit with no error", func(t *testing.T) { //nolint:paralleltest // subtests share setup
 		// Setup a metered capability
 		capability := capmocks.NewExecutableCapability(t)
 
 		capreg.EXPECT().
 			GetExecutable(matches.AnyContext, "metered-capability-3").
 			Return(capability, nil).Once()
-
-		capreg.EXPECT().
-			ConfigForCapability(mock.Anything, mock.Anything, mock.Anything).
-			Return(capabilities.CapabilityConfiguration{}, nil).Once()
 
 		// return some spend types in the Info call
 		capability.EXPECT().
@@ -1647,24 +1624,13 @@ func TestEngine_Metering_ValidBillingClient(t *testing.T) {
 		assert.Contains(t, logged[0].Message, "switching to metering mode")
 	})
 
-	t.Run("billing type and capability settle spend type mismatch", func(t *testing.T) { //nolint:paralleltest // subtests share setup
+	t.Run("capability settle spend type mismatch settles in metering mode", func(t *testing.T) { //nolint:paralleltest // subtests share setup
 		// Setup a metered capability
 		capability := capmocks.NewExecutableCapability(t)
 
 		capreg.EXPECT().
 			GetExecutable(matches.AnyContext, "metered-capability-2").
 			Return(capability, nil).Once()
-
-		ratios, _ := values.NewMap(map[string]any{
-			metering.RatiosKey: map[string]string{
-				billing.ResourceType_RESOURCE_TYPE_COMPUTE.String(): "0.4",
-				billing.ResourceType_RESOURCE_TYPE_NETWORK.String(): "0.6",
-			},
-		})
-
-		capreg.EXPECT().
-			ConfigForCapability(mock.Anything, mock.Anything, mock.Anything).
-			Return(capabilities.CapabilityConfiguration{RestrictedConfig: ratios}, nil).Once()
 
 		// return some spend types in the Info call
 		capability.EXPECT().
@@ -1793,10 +1759,6 @@ func TestEngine_CapabilityCallTimeout(t *testing.T) {
 	// Setup a slow capability that will timeout
 	slowCapability := capmocks.NewExecutableCapability(t)
 	capreg.EXPECT().GetExecutable(matches.AnyContext, "slow-capability").Return(slowCapability, nil).Once()
-	capreg.EXPECT().
-		ConfigForCapability(mock.Anything, mock.Anything, mock.Anything).
-		Return(capabilities.CapabilityConfiguration{}, nil).
-		Once()
 
 	slowCapability.EXPECT().
 		Info(matches.AnyContext).

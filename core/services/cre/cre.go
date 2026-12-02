@@ -325,7 +325,6 @@ func (s *Services) newSubservices(
 
 // Config is the minimal interface needed from GeneralConfig for CRE
 type Config interface {
-	Billing() config.Billing
 	Capabilities() config.Capabilities
 	Workflows() config.Workflows
 	CRE() config.CRE

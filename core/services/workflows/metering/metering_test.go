@@ -18,7 +18,6 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/metrics"
 	billing "github.com/smartcontractkit/chainlink-protos/billing/go"
-	"github.com/smartcontractkit/chainlink-protos/cre/go/values"
 	eventspb "github.com/smartcontractkit/chainlink-protos/workflows/go/events"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
@@ -48,17 +47,8 @@ var (
 		platform.KeyP2PID:               "peerId",
 		platform.KeyTriggerID:           "triggerId",
 	}
-	testUnitA      = billing.ResourceType_name[int32(billing.ResourceType_RESOURCE_TYPE_COMPUTE)]
-	testUnitB      = billing.ResourceType_name[int32(billing.ResourceType_RESOURCE_TYPE_UNSPECIFIED)]
-	testUnitC      = billing.ResourceType_name[int32(billing.ResourceType_RESOURCE_TYPE_NETWORK)]
-	testUnitGas    = "GAS.5009297550715157269" // ETH mainnet
-	validConfig, _ = values.NewMap(map[string]any{
-		RatiosKey: map[string]string{
-			testUnitA: "0.4",
-			testUnitB: "0.6",
-		},
-	})
-	two = decimal.NewFromInt(2)
+	testUnitA   = billing.ResourceType_name[int32(billing.ResourceType_RESOURCE_TYPE_COMPUTE)]
+	testUnitGas = "GAS.5009297550715157269" // ETH mainnet
 )
 
 func Test_Report(t *testing.T) {
@@ -75,169 +65,31 @@ func Test_Report(t *testing.T) {
 func Test_Report_MeteringMode(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Deduct", func(t *testing.T) {
-		t.Parallel()
-
-		t.Run("returns empty limits and no error in metering mode", func(t *testing.T) {
-			t.Parallel()
-
-			emptyUserSpendLimit := decimal.NewNullDecimal(decimal.Zero)
-			report := newTestReport(t, logger.Nop())
-
-			require.NoError(t, report.Reserve())
-
-			limits, err := report.Deduct("ref1", ByDerivedAvailability(emptyUserSpendLimit, 1, capabilities.CapabilityInfo{}, nil))
-
-			require.NoError(t, err)
-			assert.Empty(t, limits)
-		})
-
-		t.Run("does not modify local balance in metering mode", func(t *testing.T) {
-			t.Parallel()
-
-			report := newTestReport(t, logger.Nop())
-
-			require.NoError(t, report.Reserve())
-
-			balanceBefore := report.balance.balance
-			_, err := report.Deduct("ref1", ByResource(testUnitA, "", two))
-
-			require.NoError(t, err)
-			_, err = report.Deduct("ref2", ByDerivedAvailability(decimal.NewNullDecimal(decimal.Zero), 1, capabilities.CapabilityInfo{}, nil))
-			require.NoError(t, err)
-
-			balanceAfter := report.balance.balance
-			assert.Equal(t, balanceBefore, balanceAfter)
-		})
-
-		t.Run("switches to metering mode", func(t *testing.T) {
-			t.Parallel()
-
-			t.Run("if only one spend type and rate does not exist", func(t *testing.T) {
-				t.Parallel()
-
-				lggr, logs := logger.TestObserved(t, zapcore.DebugLevel)
-				report := newTestReport(t, lggr)
-
-				require.NoError(t, report.Reserve())
-
-				info := capabilities.CapabilityInfo{
-					SpendTypes: []capabilities.CapabilitySpendType{capabilities.CapabilitySpendType(testUnitB)},
-				}
-
-				// ratios and spend types should match
-				config, _ := values.NewMap(map[string]any{
-					RatiosKey: map[string]string{
-						testUnitB: "1",
-					},
-				})
-
-				limits, err := report.Deduct("ref1", ByDerivedAvailability(decimal.NewNullDecimal(decimal.Zero), 1, info, config))
-
-				require.NoError(t, err)
-				assert.Empty(t, limits)
-				assert.True(t, report.meteringMode)
-				assert.Len(t, logs.FilterMessage("switching to metering mode").All(), 1)
-			})
-
-			t.Run("if ratio and spend type lengths do not match", func(t *testing.T) {
-				t.Parallel()
-
-				lggr, logs := logger.TestObserved(t, zapcore.DebugLevel)
-				report := newTestReport(t, lggr)
-
-				require.NoError(t, report.Reserve())
-
-				info := capabilities.CapabilityInfo{
-					SpendTypes: []capabilities.CapabilitySpendType{capabilities.CapabilitySpendType(testUnitA), capabilities.CapabilitySpendType(testUnitB), capabilities.CapabilitySpendType(testUnitC)},
-				}
-
-				// 3 spend types and 2 ratios creates the mismatch
-				limits, err := report.Deduct("ref1", ByDerivedAvailability(decimal.NewNullDecimal(decimal.Zero), 1, info, validConfig))
-
-				require.NoError(t, err)
-				assert.Empty(t, limits)
-				assert.True(t, report.meteringMode)
-				assert.Len(t, logs.FilterMessage("switching to metering mode").All(), 1)
-			})
-
-			t.Run("if multiple spend types and ratio does not exist", func(t *testing.T) {
-				t.Parallel()
-
-				lggr, logs := logger.TestObserved(t, zapcore.DebugLevel)
-				report := newTestReport(t, lggr)
-
-				require.NoError(t, report.Reserve())
-
-				info := capabilities.CapabilityInfo{
-					SpendTypes: []capabilities.CapabilitySpendType{capabilities.CapabilitySpendType(testUnitA), capabilities.CapabilitySpendType(testUnitC)},
-				}
-
-				// spend types and ratios should not match and return an error
-				limits, err := report.Deduct("ref1", ByDerivedAvailability(decimal.NewNullDecimal(decimal.Zero), 1, info, validConfig))
-
-				require.NoError(t, err)
-				assert.Empty(t, limits)
-				assert.True(t, report.meteringMode)
-				assert.Len(t, logs.FilterMessage("switching to metering mode").All(), 1)
-			})
-
-			t.Run("if multiple spend types and rate does not exist", func(t *testing.T) {
-				t.Parallel()
-
-				lggr, logs := logger.TestObserved(t, zapcore.DebugLevel)
-				report := newTestReport(t, lggr)
-
-				require.NoError(t, report.Reserve())
-
-				info := capabilities.CapabilityInfo{
-					SpendTypes: []capabilities.CapabilitySpendType{capabilities.CapabilitySpendType(testUnitA), capabilities.CapabilitySpendType(testUnitB)},
-				}
-
-				limits, err := report.Deduct("ref1", ByDerivedAvailability(decimal.NewNullDecimal(decimal.Zero), 1, info, validConfig))
-
-				require.NoError(t, err)
-				assert.Empty(t, limits)
-				assert.True(t, report.meteringMode)
-				assert.Len(t, logs.FilterMessage("switching to metering mode").All(), 1)
-			})
-		})
-	})
-
-	t.Run("Settle does not modify local balance in metering mode", func(t *testing.T) {
+	t.Run("Deduct returns empty limits and no error in metering mode", func(t *testing.T) {
 		t.Parallel()
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		balanceBefore := report.balance.balance
+		limits, err := report.Deduct("ref1", "capabilityID")
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", two))
 		require.NoError(t, err)
-
-		steps := capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
-			{Peer2PeerID: "xyz", SpendUnit: testUnitA, SpendValue: "2"},
-		}}
-		require.NoError(t, report.Settle("ref1", steps))
-
-		balanceAfter := report.balance.balance
-		require.Equal(t, balanceBefore, balanceAfter)
+		assert.Empty(t, limits)
 	})
 
-	t.Run("single execution switches to metering mode for multiple executions", func(t *testing.T) {
+	t.Run("multiple gas executions keep the report in metering mode", func(t *testing.T) {
 		t.Parallel()
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		stepRef := "ref1"
 
-		_, err := report.Deduct(stepRef, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct(stepRef, "capabilityID")
 		require.NoError(t, err)
 
-		balanceBefore := report.balance.balance
 		require.NoError(t, report.Settle(stepRef, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
 			{Peer2PeerID: "xyz", SpendUnit: billing.ResourceType_RESOURCE_TYPE_COMPUTE.String(), SpendValue: "42"},
 			{Peer2PeerID: "abc", SpendUnit: billing.ResourceType_RESOURCE_TYPE_COMPUTE.String(), SpendValue: "44"},
@@ -246,9 +98,6 @@ func Test_Report_MeteringMode(t *testing.T) {
 			{Peer2PeerID: "lmno", SpendUnit: testUnitGas, SpendValue: "0.000001"}, // 1000 gwei as a decimal
 		}}))
 
-		balanceAfter := report.balance.balance
-
-		assert.Equal(t, balanceBefore.String(), balanceAfter.String())
 		assert.True(t, report.meteringMode)
 	})
 }
@@ -325,9 +174,9 @@ func Test_Report_Reserve(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", two))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 	})
 }
@@ -335,14 +184,11 @@ func Test_Report_Reserve(t *testing.T) {
 func Test_Report_Deduct(t *testing.T) {
 	t.Parallel()
 
-	one := decimal.NewFromInt(1)
-	two := decimal.NewFromInt(2)
-
 	t.Run("returns an error if not initialized", func(t *testing.T) {
 		t.Parallel()
 
 		report := newTestReport(t, logger.Nop())
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", one))
+		_, err := report.Deduct("ref1", "capabilityID")
 
 		require.ErrorIs(t, err, ErrNoReserve)
 	})
@@ -352,93 +198,37 @@ func Test_Report_Deduct(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", two))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
-		_, err = report.Deduct("ref1", ByResource(testUnitA, "", one))
+		_, err = report.Deduct("ref1", "capabilityID")
 		require.ErrorIs(t, err, ErrStepDeductExists)
 	})
 
-	t.Run("deduct runs in metering mode without a rate card", func(t *testing.T) {
+	t.Run("runs in metering mode without a rate card", func(t *testing.T) {
 		t.Parallel()
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		config, _ := values.NewMap(map[string]any{
-			RatiosKey: map[string]string{
-				testUnitA:   "0.4",
-				testUnitGas: "0.6",
-			},
-		})
-
-		info := capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitA),
-				capabilities.CapabilitySpendType(testUnitGas),
-			},
-		}
-
-		emptyLimit := decimal.NewNullDecimal(decimal.Zero)
-		emptyLimit.Valid = false
-		limits, err := report.Deduct("ref1", ByDerivedAvailability(emptyLimit, 1, info, config))
+		limits, err := report.Deduct("ref1", "capabilityID")
 
 		require.NoError(t, err)
 		require.NotNil(t, limits)
 		require.Empty(t, limits, "no rate card: no spend limits are derived")
 		assert.True(t, report.meteringMode)
-
 	})
 
-	t.Run("empty limits for empty spend types", func(t *testing.T) {
+	t.Run("returns an error if reserve is not called first", func(t *testing.T) {
 		t.Parallel()
 
 		report := newTestReport(t, logger.Nop())
+		_, err := report.Deduct("ref1", "capabilityID")
 
-		require.NoError(t, report.Reserve())
-
-		config, _ := values.NewMap(map[string]any{
-			RatiosKey: map[string]string{
-				testUnitA: "0.4",
-				testUnitC: "0.6",
-			},
-		})
-
-		limits, err := report.Deduct("ref1", ByDerivedAvailability(decimal.NewNullDecimal(decimal.Zero), 1, capabilities.CapabilityInfo{}, config))
-
-		require.NoError(t, err)
-		assert.Empty(t, limits)
-
-	})
-
-	emptyUserSpendLimit := decimal.NewNullDecimal(decimal.Zero)
-	emptyUserSpendLimit.Valid = false
-
-	t.Run("error", func(t *testing.T) {
-		t.Parallel()
-
-		t.Run("if open slots is 0", func(t *testing.T) {
-			t.Parallel()
-
-			report := newTestReport(t, logger.Nop())
-
-			require.NoError(t, report.Reserve())
-
-			_, err := report.Deduct("ref1", ByDerivedAvailability(emptyUserSpendLimit, 0, capabilities.CapabilityInfo{}, nil))
-			require.ErrorIs(t, ErrNoOpenCalls, err)
-		})
-
-		t.Run("if reserve is not called first", func(t *testing.T) {
-			t.Parallel()
-
-			report := newTestReport(t, logger.Nop())
-			_, err := report.Deduct("ref1", ByDerivedAvailability(emptyUserSpendLimit, 1, capabilities.CapabilityInfo{}, nil))
-
-			require.ErrorIs(t, ErrNoReserve, err)
-		})
+		require.ErrorIs(t, ErrNoReserve, err)
 	})
 }
 
@@ -458,7 +248,7 @@ func Test_Report_Settle(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 		require.ErrorIs(t, report.Settle("ref1", capabilities.ResponseMetadata{}), ErrNoDeduct)
 	})
 
@@ -467,13 +257,13 @@ func Test_Report_Settle(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		steps := capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
 			{Peer2PeerID: "abc", SpendUnit: testUnitA, SpendValue: "1"},
 		}}
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(2)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 		require.NoError(t, report.Settle("ref1", steps))
 		require.ErrorIs(t, report.Settle("ref1", steps), ErrStepSpendExists)
@@ -485,114 +275,37 @@ func Test_Report_Settle(t *testing.T) {
 		lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
 		report := newTestReport(t, lggr)
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		steps := capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
 			{Peer2PeerID: "xyz", SpendUnit: testUnitA, SpendValue: "????"},
 			{Peer2PeerID: "abc", SpendUnit: testUnitA, SpendValue: "1"},
 		}}
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(2)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		require.NoError(t, report.Settle("ref1", steps))
 		assert.Len(t, logs.All(), 1)
 	})
 
-	t.Run("does not error when spend exceeds reservation", func(t *testing.T) {
+	t.Run("settles spends in metering mode", func(t *testing.T) {
 		t.Parallel()
 
 		lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
 		report := newTestReport(t, lggr)
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		steps := capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
 			{Peer2PeerID: "xyz", SpendUnit: testUnitA, SpendValue: "2"},
 		}}
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		require.NoError(t, report.Settle("ref1", steps))
 		assert.True(t, report.isMeteringMode(), "no rate card: settles in metering mode")
-		assert.Empty(t, logs.All())
-	})
-
-	t.Run("successfully settles gas token usage as single execution", func(t *testing.T) {
-		t.Parallel()
-
-		lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
-		report := newTestReport(t, lggr)
-
-		require.NoError(t, report.Reserve())
-
-		config, _ := values.NewMap(map[string]any{
-			RatiosKey: map[string]string{
-				testUnitGas: "1.0",
-			},
-		})
-
-		info := capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitGas),
-			},
-		}
-
-		value := decimal.NewNullDecimal(decimal.Zero)
-		value.Valid = false
-
-		_, err := report.Deduct("ref1", ByDerivedAvailability(value, 1, info, config))
-		require.NoError(t, err)
-
-		steps := capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
-			{Peer2PeerID: "xyz", SpendUnit: testUnitGas, SpendValue: "0.000700000000000000"}, // should convert to 3.5 credits
-		}, CapDON_N: 42}
-
-		require.NoError(t, report.Settle("ref1", steps))
-
-		assert.True(t, report.isMeteringMode(), "no rate card: settles in metering mode")
-
-		assert.Empty(t, logs.All())
-	})
-
-	t.Run("successfully settles zero value rate", func(t *testing.T) {
-		t.Parallel()
-
-		lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
-		report := newTestReport(t, lggr)
-
-		require.NoError(t, report.Reserve())
-
-		config, _ := values.NewMap(map[string]any{
-			RatiosKey: map[string]string{
-				testUnitA:   "0.5",
-				testUnitGas: "0.5",
-			},
-		})
-
-		info := capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitA),
-				capabilities.CapabilitySpendType(testUnitGas),
-			},
-		}
-
-		value := decimal.NewNullDecimal(decimal.Zero)
-		value.Valid = false
-
-		_, err := report.Deduct("ref1", ByDerivedAvailability(value, 1, info, config))
-		require.NoError(t, err)
-
-		steps := capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
-			{Peer2PeerID: "xyz", SpendUnit: testUnitA, SpendValue: "0.000007"},
-			{Peer2PeerID: "xyz", SpendUnit: testUnitGas, SpendValue: "0.000700000000000000"}, // should convert to 0 credits
-		}, CapDON_N: 42}
-
-		require.NoError(t, report.Settle("ref1", steps))
-
-		assert.Equal(t, "0", report.balance.GetSpent().String())
-
 		assert.Empty(t, logs.All())
 	})
 }
@@ -605,7 +318,7 @@ func Test_Report_FormatReport(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		meteringReport := report.FormatReport()
 		require.Equal(t, &eventspb.WorkflowMetadata{
@@ -647,7 +360,7 @@ func Test_Report_FormatReport(t *testing.T) {
 		report, err := NewReport(t.Context(), labels, logger.Nop(), defaultMetrics(t), dummyRegistryAddress, dummyChainSelector, workflowV2)
 		require.NoError(t, err)
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		meteringReport := report.FormatReport()
 		require.Equal(t, testOrgID, meteringReport.Metadata.OrgID)
@@ -659,14 +372,14 @@ func Test_Report_FormatReport(t *testing.T) {
 		numSteps := 100
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		expected := map[string]*eventspb.MeteringReportStep{}
 
 		for i := range numSteps {
 			stepRef := strconv.Itoa(i)
 
-			_, err := report.Deduct(stepRef, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+			_, err := report.Deduct(stepRef, "capabilityID")
 			require.NoError(t, err)
 
 			require.NoError(t, report.Settle(stepRef, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -705,14 +418,14 @@ func Test_Report_FormatReport(t *testing.T) {
 		numSteps := 100
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		expected := map[string]*eventspb.MeteringReportStep{}
 
 		for i := range numSteps {
 			stepRef := strconv.Itoa(i)
 
-			_, err := report.Deduct(stepRef, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+			_, err := report.Deduct(stepRef, "capabilityID")
 			require.NoError(t, err)
 
 			require.NoError(t, report.Settle(stepRef, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -765,14 +478,14 @@ func Test_Report_FormatReport(t *testing.T) {
 		numSteps := 1
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		expected := map[string]*eventspb.MeteringReportStep{}
 
 		for i := range numSteps {
 			stepRef := strconv.Itoa(i)
 
-			_, err := report.Deduct(stepRef, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+			_, err := report.Deduct(stepRef, "capabilityID")
 			require.NoError(t, err)
 
 			require.NoError(t, report.Settle(stepRef, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -844,14 +557,14 @@ func Test_Report_FormatReport(t *testing.T) {
 		numSteps := 1
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		expected := map[string]*eventspb.MeteringReportStep{}
 
 		for i := range numSteps {
 			stepRef := strconv.Itoa(i)
 
-			_, err := report.Deduct(stepRef, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+			_, err := report.Deduct(stepRef, "capabilityID")
 			require.NoError(t, err)
 
 			require.NoError(t, report.Settle(stepRef, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -904,9 +617,9 @@ func Test_Report_FormatReport(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		// One node sends the new SpendValueInGasUnits, another sends only legacy SpendValue
@@ -924,9 +637,9 @@ func Test_Report_FormatReport(t *testing.T) {
 		lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
 		report := newTestReport(t, lggr)
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		// One node sends invalid SpendValueInGasUnits (skipped), another sends valid value
@@ -946,9 +659,9 @@ func Test_Report_FormatReport(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		// 0.001158 APT = 115800 octas
@@ -992,9 +705,9 @@ func Test_Report_FormatReport(t *testing.T) {
 		lggr, logs := logger.TestObserved(t, zapcore.WarnLevel)
 		report := newTestReport(t, lggr)
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		require.NoError(t, report.Settle("ref1", capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -1031,9 +744,9 @@ func Test_Report_FormatReport(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
-		_, err := report.Deduct("ref1", ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err := report.Deduct("ref1", "capabilityID")
 		require.NoError(t, err)
 
 		require.NoError(t, report.Settle("ref1", capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -1110,15 +823,15 @@ func Test_Report_StepsWithoutRateCard(t *testing.T) {
 
 	// No rate card: executions run in metering mode — no credit accounting,
 	// no spend limits — while steps and reports are still recorded.
-	t.Run("deduct and settle record steps without touching the balance", func(t *testing.T) {
+	t.Run("deduct and settle record steps", func(t *testing.T) {
 		t.Parallel()
 
 		report := newTestReport(t, logger.Nop())
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 		assert.True(t, report.isMeteringMode())
 
-		limits, err := report.Deduct("step1", ByResource(testUnitA, "", decimal.NewFromInt(2)))
+		limits, err := report.Deduct("step1", "capabilityID")
 		require.NoError(t, err)
 		assert.Empty(t, limits)
 
@@ -1126,7 +839,6 @@ func Test_Report_StepsWithoutRateCard(t *testing.T) {
 			{Peer2PeerID: "node1", SpendUnit: testUnitA, SpendValue: "2"},
 		}}))
 
-		assert.Equal(t, "0", report.balance.GetSpent().String())
 		assert.Contains(t, report.FormatReport().Steps, "step1")
 	})
 }
@@ -1146,7 +858,7 @@ func Test_Report_EmitReceipt(t *testing.T) {
 
 		report := newTestReport(t, logger.Nop(), WithEventEmitter(emitter))
 
-		require.NoError(t, report.Reserve())
+		report.Reserve()
 
 		require.NoError(t, report.EmitReceipt(t.Context()))
 
@@ -1194,9 +906,9 @@ func Test_MeterReports(t *testing.T) {
 		r, err := mrs.Start(t.Context(), workflowExecutionID1)
 		require.NoError(t, err)
 
-		require.NoError(t, r.Reserve())
+		r.Reserve()
 
-		_, err = r.Deduct(capabilityCall1, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err = r.Deduct(capabilityCall1, "capabilityID")
 		require.NoError(t, err)
 
 		require.NoError(t, r.Settle(capabilityCall1, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -1217,9 +929,9 @@ func Test_MeterReports(t *testing.T) {
 		r, err := mrs.Start(t.Context(), workflowExecutionID1)
 		require.NoError(t, err)
 
-		require.NoError(t, r.Reserve())
+		r.Reserve()
 
-		_, err = r.Deduct(capabilityCall1, ByResource(testUnitA, "", decimal.NewFromInt(1)))
+		_, err = r.Deduct(capabilityCall1, "capabilityID")
 		require.NoError(t, err)
 
 		require.NoError(t, r.Settle(capabilityCall1, capabilities.ResponseMetadata{Metering: []capabilities.MeteringNodeDetail{
@@ -1250,7 +962,7 @@ func Test_MeterReports_Length(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, mrs.Len())
 
-	require.NoError(t, mr.Reserve())
+	mr.Reserve()
 	require.NoError(t, mrs.End(t.Context(), "exec2"))
 	assert.Equal(t, 2, mrs.Len())
 }
@@ -1323,7 +1035,7 @@ func Test_MeterReports_End(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, mrs.reports, 1)
 
-		require.NoError(t, mr.Reserve())
+		mr.Reserve()
 		require.NoError(t, mrs.End(t.Context(), "exec1"))
 		assert.Empty(t, mrs.reports)
 	})
@@ -1343,121 +1055,9 @@ func Test_MeterReports_End(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, mrs.reports, 1)
 
-		require.NoError(t, mr.Reserve())
+		mr.Reserve()
 		require.ErrorIs(t, mrs.End(t.Context(), "exec1"), emitErr)
 		assert.Empty(t, mrs.reports)
-	})
-}
-
-func TestRatiosFromConfig(t *testing.T) {
-	t.Parallel()
-
-	t.Run("happy path", func(t *testing.T) {
-		t.Parallel()
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitA),
-				capabilities.CapabilitySpendType(testUnitB),
-			},
-		}, validConfig)
-
-		require.NoError(t, err)
-		require.Len(t, ratios, 2)
-
-		assert.Contains(t, ratios, capabilities.CapabilitySpendType(testUnitA))
-		assert.Contains(t, ratios, capabilities.CapabilitySpendType(testUnitB))
-	})
-
-	t.Run("automatic ratio of 1 for single spend type", func(t *testing.T) {
-		t.Parallel()
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{capabilities.CapabilitySpendType(testUnitA)},
-		}, nil)
-
-		require.NoError(t, err)
-		require.Len(t, ratios, 1)
-
-		assert.Contains(t, ratios, capabilities.CapabilitySpendType(testUnitA))
-	})
-
-	t.Run("error when spend ratios key does not exist", func(t *testing.T) {
-		t.Parallel()
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{}, new(values.Map))
-		require.ErrorIs(t, err, ErrInvalidRatios)
-		assert.Empty(t, ratios)
-	})
-
-	t.Run("error when spend ratios fails to unwrap to map", func(t *testing.T) {
-		t.Parallel()
-
-		config := &values.Map{
-			Underlying: map[string]values.Value{
-				"spendRatios": &values.String{Underlying: "invalid"},
-			},
-		}
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{}, config)
-		require.ErrorIs(t, err, ErrInvalidRatios)
-		assert.Empty(t, ratios)
-	})
-
-	t.Run("error when spend type is not in ratios map", func(t *testing.T) {
-		t.Parallel()
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitA),
-				capabilities.CapabilitySpendType(testUnitC),
-			},
-		}, validConfig)
-
-		require.ErrorIs(t, err, ErrInvalidRatios)
-		assert.Empty(t, ratios)
-	})
-
-	t.Run("error when ratio contains invalid data type", func(t *testing.T) {
-		t.Parallel()
-
-		config, _ := values.NewMap(map[string]any{
-			RatiosKey: map[string]any{
-				testUnitA: "0.2",
-				testUnitB: 5,
-			},
-		})
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitA),
-				capabilities.CapabilitySpendType(testUnitB),
-			},
-		}, config)
-
-		require.ErrorIs(t, err, ErrInvalidRatios)
-		assert.Empty(t, ratios)
-	})
-
-	t.Run("error when ratio contains invalid decimal", func(t *testing.T) {
-		t.Parallel()
-
-		config, _ := values.NewMap(map[string]any{
-			RatiosKey: map[string]any{
-				testUnitA: "invalid",
-				testUnitB: "0.2",
-			},
-		})
-
-		ratios, err := ratiosFromConfig(capabilities.CapabilityInfo{
-			SpendTypes: []capabilities.CapabilitySpendType{
-				capabilities.CapabilitySpendType(testUnitA),
-				capabilities.CapabilitySpendType(testUnitB),
-			},
-		}, config)
-
-		require.ErrorIs(t, err, ErrInvalidRatios)
-		assert.Empty(t, ratios)
 	})
 }
 
@@ -1481,12 +1081,12 @@ func Test_Report_ConcurrentSettleAndFormatReport(t *testing.T) {
 	t.Parallel()
 
 	report := newTestReport(t, logger.Nop())
-	require.NoError(t, report.Reserve())
+	report.Reserve()
 
 	numRefs := 10
 	for i := range numRefs {
 		ref := fmt.Sprintf("ref%d", i)
-		_, err := report.Deduct(ref, ByResource(testUnitA, "capID", decimal.NewFromInt(1)))
+		_, err := report.Deduct(ref, "capID")
 		require.NoError(t, err)
 	}
 
