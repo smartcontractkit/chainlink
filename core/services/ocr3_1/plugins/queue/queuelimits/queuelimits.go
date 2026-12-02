@@ -25,6 +25,16 @@ const (
 	BlobReapingSlack = time.Minute
 )
 
+// Inline event sizing.
+const (
+	// QueuedEventOverheadBytes is more than a queued event takes in KV, apart from any inline event.
+	QueuedEventOverheadBytes = 256
+	// MaxInlineBytes is the most that an observation carries inline, whatever a blob handle is: the queue's value must
+	// still hold two full rounds of events (2*MaxObservedEvents) if every one of them carries that much. A handle grows
+	// with F (385 bytes at F=1, 8KB at F=33), and the queue should not shrink with it.
+	MaxInlineBytes = ocr3_1types.MaxMaxKeyValueValueBytes/(2*MaxObservedEvents) - QueuedEventOverheadBytes
+)
+
 // The KV keys StateTransition writes every round.
 const (
 	ObservedEventsKey  = "observed_events::index"

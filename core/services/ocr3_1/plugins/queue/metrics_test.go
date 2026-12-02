@@ -105,6 +105,20 @@ func TestPluginMetrics_Observation(t *testing.T) {
 	assert.Equal(t, int64(10), hist.DataPoints[0].Sum)
 }
 
+func TestPluginMetrics_Inlined(t *testing.T) {
+	t.Parallel()
+	m, reader := readerMetrics(t)
+
+	m.recordInlined(t.Context(), 2, 300)
+
+	assert.Equal(t, int64(2), total(t, reader, "inlined_events_total", map[string]string{"configDigest": "digest-1"}))
+	hist, ok := collectMetric(t, reader, "inline_bytes").(metricdata.Histogram[int64])
+	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 1)
+	assert.Equal(t, uint64(1), hist.DataPoints[0].Count)
+	assert.Equal(t, int64(300), hist.DataPoints[0].Sum)
+}
+
 func TestPluginMetrics_Transition(t *testing.T) {
 	t.Parallel()
 	m, reader := readerMetrics(t)
