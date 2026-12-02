@@ -92,7 +92,7 @@ plugins:
 
   capability-evm:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/evm"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "d9988a75ee88dfebc2ffb578a245f8304cc44b1b"
       installPath: "."
 
   capability-solana:
