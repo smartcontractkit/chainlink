@@ -2728,19 +2728,20 @@ DurableCacheEnabled turns on durable Postgres-backed caching of owner->orgID map
 URL = "localhost:4319" # Default
 TLSEnabled = true # Default
 ```
-Billing holds settings for connecting to the billing service.
+Billing is deprecated and unused; the node no longer connects to a billing service.
+The section is still parsed so existing TOML files that set [Billing] keep loading.
 
 ### URL
 ```toml
 URL = "localhost:4319" # Default
 ```
-URL is the locator for the Chainlink billing service.
+URL is the locator for the Chainlink billing service. Deprecated and ignored.
 
 ### TLSEnabled
 ```toml
 TLSEnabled = true # Default
 ```
-TLSEnabled enables TLS to be used to secure communication with the billing service. This is enabled by default.
+TLSEnabled enables TLS to be used to secure communication with the billing service. Deprecated and ignored.
 
 ## BridgeStatusReporter
 ```toml

@@ -984,8 +984,10 @@ DurableCacheEnabled = true # Default
 # Billing is deprecated and unused; the node no longer connects to a billing service.
 # The section is still parsed so existing TOML files that set [Billing] keep loading.
 [Billing]
-URL = "localhost:4319" # Ignored
-TLSEnabled = true # Ignored
+# URL is the locator for the Chainlink billing service. Deprecated and ignored.
+URL = "localhost:4319" # Default
+# TLSEnabled enables TLS to be used to secure communication with the billing service. Deprecated and ignored.
+TLSEnabled = true # Default
 
 # BridgeStatusReporter holds settings for the Bridge Status Reporter service.
 [BridgeStatusReporter]
