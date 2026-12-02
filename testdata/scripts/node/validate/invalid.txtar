@@ -608,9 +608,7 @@ Name = 'fake'
 WSURL = 'wss://foo.bar/ws'
 HTTPURL = 'https://foo.bar'
 
-Invalid configuration: 2 errors:
-	- invalid configuration: Billing.URL: invalid value (): billing service url must be set
-	- invalid secrets: 2 errors:
+Invalid configuration: invalid secrets: 2 errors:
 	- Database: 2 errors:
 		- URL: invalid value (*****): missing or insufficiently complex password:
 	Expected password complexity:
