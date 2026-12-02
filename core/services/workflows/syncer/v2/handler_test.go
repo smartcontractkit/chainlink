@@ -2721,7 +2721,7 @@ func Test_handler_SourceParity_PauseActivateCycle(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, source, entry.Source)
 
-			require.NoError(t, h.workflowPausedEvent(t.Context(), WorkflowPausedEvent{WorkflowID: wfID, Source: source}))
+			require.NoError(t, h.workflowPausedEvent(t.Context(), WorkflowPausedEvent{WorkflowID: wfID, WorkflowOwner: owner, CreatedAt: createdAt, Source: source}))
 			assertStubState(t, store, true, job.WorkflowSpecStatusPaused, true, createdAtI64)
 
 			require.NoError(t, h.workflowActivatedEvent(t.Context(), WorkflowActivatedEvent(payload)))
@@ -2734,15 +2734,19 @@ func Test_handler_SourceParity_PauseActivateCycle(t *testing.T) {
 			assertStubState(t, store, false, "", true, 0)
 
 			// Both sources produce identical metering: one +pair at register,
-			// one -pair at delete, same ids per billing unit.
+			// a count -1 at pause, a count +1 at activate, and one -pair at
+			// delete, same ids per billing unit.
 			records := emitter.Records()
-			require.Len(t, records, 4)
-			wantRegisterID := resourcemanager.EventID("workflow-spec-register", wfID.Hex(), strconv.FormatUint(createdAt, 10))
+			require.Len(t, records, 6)
+			createdAtStr := strconv.FormatUint(createdAt, 10)
+			wantRegisterID := resourcemanager.EventID("workflow-spec-register", wfID.Hex(), createdAtStr)
 			requireSpecDelta(t, records[0], "1", wfID.Hex(), wantRegisterID)
 			requireSpecBytesDelta(t, records[1], "12", wfID.Hex(), meteringBytesEventID(wantRegisterID))
-			wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), strconv.FormatUint(createdAt, 10))
-			requireSpecDelta(t, records[2], "-1", wfID.Hex(), wantDeleteID)
-			requireSpecBytesDelta(t, records[3], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
+			requireSpecDelta(t, records[2], "-1", wfID.Hex(), resourcemanager.EventID("workflow-spec-pause", wfID.Hex(), createdAtStr))
+			requireSpecDelta(t, records[3], "1", wfID.Hex(), resourcemanager.EventID("workflow-spec-activate", wfID.Hex(), createdAtStr))
+			wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), createdAtStr)
+			requireSpecDelta(t, records[4], "-1", wfID.Hex(), wantDeleteID)
+			requireSpecBytesDelta(t, records[5], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
 		})
 	}
 }

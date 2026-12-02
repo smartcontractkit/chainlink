@@ -173,7 +173,7 @@ func (orm *orm) GetWorkflowSpec(ctx context.Context, id string) (*job.WorkflowSp
 // metering snapshot path.
 func (orm *orm) ListWorkflowSpecs(ctx context.Context) ([]*job.WorkflowSpec, error) {
 	query := `
-		SELECT workflow_id, workflow_owner, registered_at, source, storage_bytes
+		SELECT workflow_id, workflow_owner, registered_at, source, storage_bytes, status
 		FROM workflow_specs_v2
 	`
 

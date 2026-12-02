@@ -138,6 +138,37 @@ func (sm *SpecMeter) EmitSpecDelta(ctx context.Context, delta, storageBytes int6
 	if sm == nil {
 		return
 	}
+	orgID := sm.resolveOrgID(ctx, owner)
+	sm.emitCountDelta(ctx, delta, workflowID, orgID, eventID)
+	sm.rm.EmitDelta(ctx, sm.baseIdentity(), resourcemanager.EventID(meterBytesEventNamespace, eventID), delta*storageBytes, resourcemanager.UtilizationFields{
+		ResourceType: meterResourceTypeBytes,
+		ResourceID:   workflowID,
+		OrgID:        orgID,
+	})
+}
+
+// EmitCountDelta emits one metering.v1.MeterRecord (METER_ACTION_UPDATE) on
+// the workflow-count billing unit only. Used for pause/activate, which leave
+// the stored spec's storage level unchanged.
+func (sm *SpecMeter) EmitCountDelta(ctx context.Context, delta int64, workflowID, owner, eventID string) {
+	if sm == nil {
+		return
+	}
+	sm.emitCountDelta(ctx, delta, workflowID, sm.resolveOrgID(ctx, owner), eventID)
+}
+
+// emitCountDelta emits a workflow-count delta; resource_id = workflow_id (the
+// syncer meters one durable spec per workflow).
+func (sm *SpecMeter) emitCountDelta(ctx context.Context, delta int64, workflowID, orgID, eventID string) {
+	sm.rm.EmitDelta(ctx, sm.baseIdentity(), eventID, delta, resourcemanager.UtilizationFields{
+		ResourceType: meterResourceType,
+		ResourceID:   workflowID,
+		OrgID:        orgID,
+	})
+}
+
+// resolveOrgID returns the org from ctx, else resolves it from owner. Fails open.
+func (sm *SpecMeter) resolveOrgID(ctx context.Context, owner string) string {
 	orgID := contexts.CREValue(ctx).Org
 	if orgID == "" && sm.orgResolver != nil && owner != "" {
 		if resolved, err := sm.orgResolver.Get(ctx, owner); err != nil {
@@ -146,17 +177,7 @@ func (sm *SpecMeter) EmitSpecDelta(ctx context.Context, delta, storageBytes int6
 			orgID = resolved
 		}
 	}
-	// resource_id = workflow_id (the syncer meters one durable spec per workflow).
-	sm.rm.EmitDelta(ctx, sm.baseIdentity(), eventID, delta, resourcemanager.UtilizationFields{
-		ResourceType: meterResourceType,
-		ResourceID:   workflowID,
-		OrgID:        orgID,
-	})
-	sm.rm.EmitDelta(ctx, sm.baseIdentity(), resourcemanager.EventID(meterBytesEventNamespace, eventID), delta*storageBytes, resourcemanager.UtilizationFields{
-		ResourceType: meterResourceTypeBytes,
-		ResourceID:   workflowID,
-		OrgID:        orgID,
-	})
+	return orgID
 }
 
 // baseIdentity returns the meter's identity with the workflow DON id folded in
@@ -181,7 +202,7 @@ func (sm *SpecMeter) baseIdentity() resourcemanager.ResourceIdentity {
 // the stored spec, NOT the running engine.
 //
 // Each entry carries two billed dimensions: the workflow-count level (value 1,
-// resource_type "operations") and the storage level (value storage_bytes,
+// or 0 while paused, resource_type "operations") and the storage level (value storage_bytes,
 // resource_type "storage_bytes"
 
 // resource_id is the workflow_id; the organization is resolved fail-open from
@@ -210,10 +231,14 @@ func (sm *SpecMeter) GetUtilization(ctx context.Context) []resourcemanager.Snaps
 				orgID = resolved
 			}
 		}
+		count := int64(1)
+		if spec.Status == job.WorkflowSpecStatusPaused {
+			count = 0
+		}
 		entries = append(entries, resourcemanager.SnapshotEntry{
 			Identity: base,
 			Utilizations: []*meteringpb.Utilization{
-				resourcemanager.NewUtilizationInt(1, resourcemanager.UtilizationFields{
+				resourcemanager.NewUtilizationInt(count, resourcemanager.UtilizationFields{
 					ResourceType: meterResourceType,
 					ResourceID:   spec.WorkflowID,
 					OrgID:        orgID,

@@ -384,6 +384,7 @@ func Test_ListWorkflowSpecs(t *testing.T) {
 		assert.Equal(t, w.registeredAt, spec.RegisteredAt)
 		assert.Equal(t, w.source, spec.Source)
 		assert.Equal(t, w.storageBytes, spec.StorageBytes, "the metering snapshot projection must include storage_bytes")
+		assert.Equal(t, job.WorkflowSpecStatusActive, spec.Status, "the metering snapshot projection must include status")
 		// The projection deliberately omits the heavy artifact columns.
 		assert.Empty(t, spec.Workflow)
 		assert.Empty(t, spec.Config)

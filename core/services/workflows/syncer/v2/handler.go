@@ -762,12 +762,14 @@ func (h *eventHandler) workflowRegisteredEvent(
 		spec = newSpec
 	case status == job.WorkflowSpecStatusActive && spec.Workflow == "":
 		// Activating a paused tombstone: the artifact payload was cleared at
-		// pause time, so refetch and re-persist it. Level-neutral for metering
-		// (the registration generation was never released), so no delta.
+		// pause time, so refetch and re-persist it, and restore the workflow
+		// count released at pause.
 		newSpec, innerErr := h.createWorkflowSpec(ctx, payload)
 		if innerErr != nil {
 			return innerErr
 		}
+		h.specMeter.EmitCountDelta(ctx, 1, payload.WorkflowID.Hex(), hex.EncodeToString(payload.WorkflowOwner),
+			resourcemanager.EventID("workflow-spec-activate", payload.WorkflowID.Hex(), strconv.FormatUint(payload.CreatedAt, 10)))
 		spec = newSpec
 	case spec.Status != status:
 		spec.Status = status
@@ -1220,17 +1222,12 @@ func (h *eventHandler) releaseSpecStorage(ctx context.Context, workflowID, owner
 
 // workflowPausedEvent handles WorkflowPaused. Idempotent.
 //
-// Pause is level-neutral for metering: the spec row survives as a tombstone
-// (status=paused, artifact payload cleared to free storage) so the
-// registration generation stays metered until deletion — mirroring the
-// on-chain registry, which retains the paused registration. This holds for
-// both billing units: the persisted storage_bytes is NOT cleared, so storage
-// is billed for the registration lifetime regardless of the freed payload.
-// Emitting per-cycle pause/activate deltas is impossible without drift: no
-// DON-consistent per-occurrence discriminator exists, so a -1 here would
-// force the re-activation +1 to reuse the register event_id and be dropped by
-// consumer dedup. Deltas therefore fire only at generation boundaries
-// (register/delete).
+// The spec row survives as a tombstone (status=paused, artifact payload
+// cleared). Pausing an active spec releases its workflow count with a -1;
+// activation restores it. The pause/activate event_ids are the same on every
+// cycle, and the billing consumer keys each report to the transition it
+// applies to. The persisted storage_bytes is NOT cleared, so storage stays
+// billed until deletion.
 func (h *eventHandler) workflowPausedEvent(
 	ctx context.Context,
 	payload WorkflowPausedEvent,
@@ -1239,8 +1236,17 @@ func (h *eventHandler) workflowPausedEvent(
 	if _, err := h.stopEngine(ctx, payload.WorkflowID); err != nil {
 		return err
 	}
+	spec, err := h.workflowArtifactsStore.GetWorkflowSpec(ctx, workflowID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to get workflow spec: %w", err)
+	}
+	wasActive := spec != nil && spec.Status == job.WorkflowSpecStatusActive
 	if err := h.workflowArtifactsStore.PauseWorkflowArtifacts(ctx, workflowID); err != nil {
 		return fmt.Errorf("failed to pause workflow artifacts: %w", err)
+	}
+	if wasActive {
+		h.specMeter.EmitCountDelta(ctx, -1, workflowID, hex.EncodeToString(payload.WorkflowOwner),
+			resourcemanager.EventID("workflow-spec-pause", workflowID, strconv.FormatUint(payload.CreatedAt, 10)))
 	}
 	h.cleanupModuleCache(workflowID)
 	if _, err := h.engineRegistry.Pop(payload.WorkflowID); err != nil && !errors.Is(err, ErrNotFound) {
