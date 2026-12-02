@@ -477,7 +477,7 @@ func addWorkerNodeConfig(
 		}
 	}
 
-	// EVM, Aptos and Stellar chain capabilities are launched from their registry spec_config, not job specs.
+	// EVM, Aptos, Stellar and Solana chain capabilities are launched from their registry spec_config, not job specs.
 	for _, id := range chainCapabilityAllowlistEntries(donMetadata, commonInputs) {
 		if !slices.Contains(existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist, id) {
 			existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist = append(existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist, id)
@@ -774,9 +774,10 @@ func findEVMChains(input cre.GenerateConfigsInput) []*evmChain {
 }
 
 type solanaChain struct {
-	Name    string
-	ChainID string
-	NodeURL string
+	Name          string
+	ChainID       string
+	ChainSelector uint64
+	NodeURL       string
 }
 
 func findOneSolanaChain(input cre.GenerateConfigsInput) (*solanaChain, error) {
@@ -796,9 +797,10 @@ func findOneSolanaChain(input cre.GenerateConfigsInput) (*solanaChain, error) {
 		solBc := bcOut.(*solana.Blockchain)
 
 		solChain = &solanaChain{
-			Name:    fmt.Sprintf("node-%d", solBc.ChainSelector()),
-			ChainID: solBc.SolanaChainID, // use configured chainID instead of chain selector to ensure chainSelector - chainID mapping is valid
-			NodeURL: bcOut.CtfOutput().Nodes[0].InternalHTTPUrl,
+			Name:          fmt.Sprintf("node-%d", solBc.ChainSelector()),
+			ChainID:       solBc.SolanaChainID, // use configured chainID instead of chain selector to ensure chainSelector - chainID mapping is valid
+			ChainSelector: solBc.ChainSelector(),
+			NodeURL:       bcOut.CtfOutput().Nodes[0].InternalHTTPUrl,
 		}
 	}
 
@@ -852,8 +854,7 @@ func findOneStellarChain(input cre.GenerateConfigsInput) (*stellarChain, error) 
 }
 
 // chainCapabilityAllowlistEntries returns the RegistryBasedLaunchAllowlist patterns for the chain
-// capabilities enabled on the DON. EVM is allowlisted by family; Aptos and Stellar per chain.
-// Solana stays on job specs.
+// capabilities enabled on the DON. EVM is allowlisted by family; Aptos, Stellar and Solana per chain.
 func chainCapabilityAllowlistEntries(donMetadata *cre.DonMetadata, inputs *commonInputs) []string {
 	entries := make([]string, 0)
 
@@ -874,6 +875,10 @@ func chainCapabilityAllowlistEntries(donMetadata *cre.DonMetadata, inputs *commo
 
 	if donMetadata.HasFlag(cre.StellarCapability) && inputs.stellarChain != nil {
 		entries = append(entries, exactCapabilityIDPattern("stellar:ChainSelector:"+strconv.FormatUint(inputs.stellarChain.ChainSelector, 10)+"@1.0.0"))
+	}
+
+	if donMetadata.HasFlag(cre.SolanaCapability) && inputs.solanaChain != nil {
+		entries = append(entries, exactCapabilityIDPattern("solana:ChainSelector:"+strconv.FormatUint(inputs.solanaChain.ChainSelector, 10)+"@1.0.0"))
 	}
 
 	return entries
