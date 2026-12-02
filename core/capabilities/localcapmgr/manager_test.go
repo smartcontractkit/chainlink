@@ -430,3 +430,22 @@ func TestBuildConfigJSON(t *testing.T) {
 		require.ErrorContains(t, err, "failed to unmarshal cap registry config")
 	})
 }
+
+func TestCountRunningByFamily(t *testing.T) {
+	t.Parallel()
+
+	none := countRunningByFamily(nil)
+	for _, family := range []string{"evm", "aptos", "stellar", "solana", "other"} {
+		assert.Contains(t, none, family, "every family is reported")
+		assert.Zero(t, none[family])
+	}
+
+	got := countRunningByFamily(map[string]*runningCapability{
+		"a": {capID: "evm:ChainSelector:1@1.0.0", donID: 1},
+		"b": {capID: "evm:ChainSelector:2@1.0.0", donID: 1},
+		"c": {capID: "solana:ChainSelector:3@1.0.0", donID: 1},
+		"d": {capID: "cron-trigger@1.0.0", donID: 1},
+		"e": {capID: "other:thing@1.0.0", donID: 1},
+	})
+	assert.Equal(t, map[string]int64{"evm": 2, "aptos": 0, "stellar": 0, "solana": 1, "other": 2}, got)
+}
