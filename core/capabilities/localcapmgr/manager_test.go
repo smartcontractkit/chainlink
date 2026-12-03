@@ -149,7 +149,7 @@ func failingServiceBuilder(_ context.Context, _ string, _ uint32, _ string, _ st
 func TestReconcile_StartsNewCapabilities(t *testing.T) {
 	ctx := context.Background()
 	lggr := testLogger(t)
-	metrics, err := newMetrics()
+	metrics, err := newMetrics(nil)
 	require.NoError(t, err)
 
 	mgr := &localCapabilityManager{
@@ -182,7 +182,7 @@ func TestReconcile_StartsNewCapabilities(t *testing.T) {
 func TestReconcile_StopsRemovedCapabilities(t *testing.T) {
 	ctx := context.Background()
 	lggr := testLogger(t)
-	metrics, err := newMetrics()
+	metrics, err := newMetrics(nil)
 	require.NoError(t, err)
 
 	emptyCfg := mustMarshalCapConfig(t, nil)
@@ -231,7 +231,7 @@ func TestReconcile_StopsRemovedCapabilities(t *testing.T) {
 func TestReconcile_DetectsConfigChange(t *testing.T) {
 	ctx := context.Background()
 	lggr := testLogger(t)
-	metrics, err := newMetrics()
+	metrics, err := newMetrics(nil)
 	require.NoError(t, err)
 
 	oldCfg := mustMarshalCapConfig(t, map[string]string{"version": "1"})
@@ -280,7 +280,7 @@ func TestReconcile_DetectsConfigChange(t *testing.T) {
 func TestReconcile_ContinuesOnStartFailure(t *testing.T) {
 	ctx := context.Background()
 	lggr := testLogger(t)
-	metrics, err := newMetrics()
+	metrics, err := newMetrics(nil)
 	require.NoError(t, err)
 
 	emptyCfg := mustMarshalCapConfig(t, nil)
@@ -313,7 +313,7 @@ func TestReconcile_ContinuesOnStartFailure(t *testing.T) {
 
 func TestClose_StopsAllRunningCapabilities(t *testing.T) {
 	lggr := testLogger(t)
-	metrics, err := newMetrics()
+	metrics, err := newMetrics(nil)
 	require.NoError(t, err)
 
 	svc1 := &mockService{}

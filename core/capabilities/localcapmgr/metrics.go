@@ -8,8 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-
-	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
+	"go.opentelemetry.io/otel/metric/noop"
 )
 
 const (
@@ -37,8 +36,11 @@ type metrics struct {
 	reconcileSkipped metric.Int64Counter
 }
 
-func newMetrics() (*metrics, error) {
-	meter := beholder.GetMeter()
+// newMetrics creates the instruments on meter. A nil meter records nothing.
+func newMetrics(meter metric.Meter) (*metrics, error) {
+	if meter == nil {
+		meter = noop.NewMeterProvider().Meter("")
+	}
 
 	launchesTotal, err := meter.Int64Counter("platform_capability_launches_total",
 		metric.WithDescription("Total capabilities started via registry"))
