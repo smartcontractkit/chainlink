@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
@@ -119,6 +120,7 @@ func TestCoreRelayerChainInteroperators(t *testing.T) {
 						FeatureConfig:  cfg.Feature(),
 						MailMon:        &mailbox.Monitor{},
 						DS:             db,
+						Meter:          noop.NewMeterProvider().Meter("test"),
 					},
 					EthKeystore: keyStore.Eth(),
 					CSAKeystore: &keystore.CSASigner{CSA: keyStore.CSA()},
@@ -145,6 +147,7 @@ func TestCoreRelayerChainInteroperators(t *testing.T) {
 
 						MailMon: &mailbox.Monitor{},
 						DS:      db,
+						Meter:   noop.NewMeterProvider().Meter("test"),
 					},
 					EthKeystore: keyStore.Eth(),
 					CSAKeystore: &keystore.CSASigner{CSA: keyStore.CSA()},
