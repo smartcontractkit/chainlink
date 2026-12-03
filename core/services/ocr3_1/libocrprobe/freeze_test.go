@@ -217,7 +217,7 @@ func TestFollowerFreezesAfterLosingToStateSync(t *testing.T) { //nolint:parallel
 	d.rec.waitFor(t, "the victim to commit a later round itself", func(e event) bool {
 		return e.oracle == victim && e.kind == "call" && e.method == "Committed" && e.seqNr > target
 	})
-	assertFrozenUntilNextEpoch(t, d.rec, target, "")
+	assertFrozenUntilNextEpoch(t, d, target, "")
 }
 
 // TestFollowerFreezesAfterStateTransitionError: the victim's StateTransition(S) returns an error. Expect the same
@@ -230,7 +230,7 @@ func TestFollowerFreezesAfterStateTransitionError(t *testing.T) { //nolint:paral
 	d.rec.waitFor(t, "the victim to commit a later round itself", func(e event) bool {
 		return e.oracle == victim && e.kind == "call" && e.method == "Committed" && e.seqNr > target
 	})
-	assertFrozenUntilNextEpoch(t, d.rec, target, "StateTransition")
+	assertFrozenUntilNextEpoch(t, d, target, "StateTransition")
 }
 
 // TestFollowerFreezesAfterObservationError: the victim's Observation(S) returns an error. Expect the same freeze.
@@ -242,7 +242,7 @@ func TestFollowerFreezesAfterObservationError(t *testing.T) { //nolint:parallelt
 	d.rec.waitFor(t, "the victim to commit a later round itself", func(e event) bool {
 		return e.oracle == victim && e.kind == "call" && e.method == "Committed" && e.seqNr > target
 	})
-	assertFrozenUntilNextEpoch(t, d.rec, target, "")
+	assertFrozenUntilNextEpoch(t, d, target, "")
 }
 
 // TestSlowObservationAloneDoesNotFreeze is the control: the victim is just as stuck in Observation(S), but the other
@@ -276,60 +276,60 @@ func TestSlowObservationAloneDoesNotFreeze(t *testing.T) { //nolint:paralleltest
 	assert.False(t, has(events, logAt(victim, "could not create kv read/write transaction", target)))
 }
 
-// assertFrozenUntilNextEpoch checks what the victim did after the fault in round S. allowedAtS names a method the
-// victim legitimately called in S before failing (StateTransition when that is the fault).
-func assertFrozenUntilNextEpoch(t *testing.T, rec *recorder, target uint64, allowedAtS string) {
+// assertFrozenUntilNextEpoch checks that, after its fault in round S, the victim sat out every remaining round of S's
+// epoch while each peer committed all of them, and was called again only in a later epoch. allowedAtS names a method
+// the victim legitimately called in S before failing (StateTransition when that is the fault).
+func assertFrozenUntilNextEpoch(t *testing.T, d *don, target uint64, allowedAtS string) {
 	t.Helper()
-	events := rec.snapshot()
+	events := d.rec.snapshot()
 
-	faultIdx := -1
-	for _, e := range events {
-		if e.oracle == victim && e.kind == "call" && e.seqNr == target {
-			faultIdx = e.idx
-			break
-		}
-	}
+	// S is the second round of its epoch, and libocr ends an epoch after rMax rounds, so the epoch's last round is
+	// S-1+rMax-1.
+	last := target - 1 + d.tm.rMax - 1
+
+	faultIdx := slices.IndexFunc(events, func(e event) bool {
+		return e.oracle == victim && e.kind == "call" && e.seqNr == target
+	})
 	require.GreaterOrEqual(t, faultIdx, 0, "no victim call in S")
+	epochS, ok := lastEpochStart(events[:faultIdx], victim)
+	require.True(t, ok, "the victim started no epoch before S")
 
-	// E is the first round after S in which the victim's plugin is called again.
-	var resume event
-	for _, e := range events[faultIdx:] {
-		if e.oracle == victim && e.kind == "call" && e.seqNr > target {
-			resume = e
-			break
+	// The epoch ran its full rMax rounds, so "the rest of the epoch" is S+1 through last.
+	assert.True(t, has(events, func(e event) bool {
+		ep, epOK := fieldUint(e.fields, "e")
+		return e.oracle != victim && e.kind == "log" && e.msg == "✅ committed" && e.seqNr == last && epOK && ep == epochS
+	}), "a peer should have committed the epoch's last round %d in epoch %d", last, epochS)
+
+	for n := target; n <= last; n++ {
+		for i := range nOracles {
+			if i != victim {
+				assert.True(t, has(events, callAt(i, "Committed", n)), "oracle %d should have committed %d", i, n)
+			}
 		}
+		assert.True(t, has(events, logAt(victim, "StateBlockReplay: 🐌✅ committed", n)),
+			"the victim's KV should have reached %d by replay", n)
 	}
-	require.NotZero(t, resume.seqNr, "victim never resumed")
-	resumeAt := resume.seqNr
-	t.Logf("fault at S=%d, victim resumed at %d (%s)", target, resumeAt, resume.method)
-
-	assert.GreaterOrEqual(t, resumeAt, target+2, "the victim should miss more than the round it failed in")
 
 	for _, e := range events {
-		if e.oracle != victim || e.kind != "call" || e.seqNr < target || e.seqNr >= resumeAt {
+		if e.oracle != victim || e.kind != "call" || e.seqNr < target || e.seqNr > last {
 			continue
 		}
 		if e.seqNr == target && (e.method == "Observation" || e.method == allowedAtS) {
 			continue
 		}
-		t.Errorf("victim called %s(%d) while it should be frozen", e.method, e.seqNr)
+		t.Errorf("victim called %s(%d) in the rest of S's epoch", e.method, e.seqNr)
 	}
 
-	epochStart := false
-	for _, e := range events[faultIdx:resume.idx] {
-		if e.oracle == victim && e.kind == "log" && e.msg == "starting new epoch" {
-			epochStart = true
-		}
-	}
-	assert.True(t, epochStart, "the victim should resume only after starting a new epoch")
+	resumeIdx := slices.IndexFunc(events, func(e event) bool {
+		return e.oracle == victim && e.kind == "call" && e.seqNr > target
+	})
+	require.GreaterOrEqual(t, resumeIdx, 0, "the victim never resumed")
+	resume := events[resumeIdx]
+	t.Logf("fault at S=%d in epoch %d (last round %d), victim resumed at %d (%s)", target, epochS, last, resume.seqNr, resume.method)
 
-	for n := target; n < resumeAt; n++ {
-		assert.True(t, has(events, func(e event) bool {
-			return e.oracle != victim && e.kind == "call" && e.method == "Committed" && e.seqNr == n
-		}), "some peer should have committed %d", n)
-		assert.True(t, has(events, logAt(victim, "StateBlockReplay: 🐌✅ committed", n)),
-			"the victim's KV should have reached %d by replay", n)
-	}
+	epochR, ok := lastEpochStart(events[:resumeIdx], victim)
+	require.True(t, ok, "the victim started no epoch before resuming")
+	assert.Greater(t, epochR, epochS, "the victim should resume only in a later epoch")
 }
 
 // requirePrecondition fails the test, with a clear message, if state sync replayed S only after the victim had already
@@ -356,4 +356,14 @@ func requirePrecondition(t *testing.T, rec *recorder, target uint64) {
 
 func has(events []event, pred func(event) bool) bool {
 	return slices.ContainsFunc(events, pred)
+}
+
+// lastEpochStart returns the epoch of the oracle's last "starting new epoch" log in events.
+func lastEpochStart(events []event, oracle int) (uint64, bool) {
+	for _, e := range slices.Backward(events) {
+		if e.oracle == oracle && e.kind == "log" && e.msg == "starting new epoch" {
+			return fieldUint(e.fields, "epoch")
+		}
+	}
+	return 0, false
 }

@@ -52,6 +52,7 @@ var defaultTiming = timing{deltaRound: 100 * time.Millisecond, deltaGrace: 50 * 
 // don is four running oracles sharing one recorder.
 type don struct {
 	rec       *recorder
+	tm        timing
 	factories []*toyFactory
 	oracles   []ocr.Oracle
 	peers     []interface{ Close() error }
@@ -61,7 +62,7 @@ type don struct {
 func startDON(t *testing.T, tm timing, h hook) *don {
 	t.Helper()
 	rec := newRecorder()
-	d := &don{rec: rec}
+	d := &don{rec: rec, tm: tm}
 
 	type node struct {
 		offchain *offchainKeyring
