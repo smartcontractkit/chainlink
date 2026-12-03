@@ -12,6 +12,16 @@ import (
 	"github.com/smartcontractkit/libocr/commontypes"
 )
 
+// The libocr log messages the tests match on. A libocr bump that rewords any of these breaks the tests.
+const (
+	msgEpochStart    = "starting new epoch"
+	msgFollowerRound = "starting new follower round"
+	msgSummary       = "received messageStateSyncSummary"
+	msgReplayed      = "StateBlockReplay: 🐌✅ committed"
+	msgCommitted     = "✅ committed"
+	msgKVTxnFailed   = "could not create kv read/write transaction"
+)
+
 // event is one thing an oracle did: a call into the plugin or a libocr log line. Events from one oracle are recorded
 // in the order that oracle produced them, because libocr logs synchronously from the goroutine doing the work and the
 // plugin records a call before doing anything else.
@@ -28,9 +38,44 @@ type event struct {
 
 func (e event) String() string {
 	if e.kind == "call" {
-		return fmt.Sprintf("#%d o%d call %s(%d)", e.idx, e.oracle, e.method, e.seqNr)
+		return fmt.Sprintf("#%d o%d call %s", e.idx, e.oracle, e.callString())
 	}
 	return fmt.Sprintf("#%d o%d %s %q %v", e.idx, e.oracle, e.level, e.msg, e.fields)
+}
+
+// callString formats a call as "Method(seqNr)".
+func (e event) callString() string { return fmt.Sprintf("%s(%d)", e.method, e.seqNr) }
+
+func callOf(oracle int, method string) func(event) bool {
+	return func(e event) bool { return e.oracle == oracle && e.kind == "call" && e.method == method }
+}
+
+func callAt(oracle int, method string, seqNr uint64) func(event) bool {
+	return func(e event) bool { return callOf(oracle, method)(e) && e.seqNr == seqNr }
+}
+
+func logOf(oracle int, msg string) func(event) bool {
+	return func(e event) bool { return e.oracle == oracle && e.kind == "log" && e.msg == msg }
+}
+
+func logAt(oracle int, msg string, seqNr uint64) func(event) bool {
+	return func(e event) bool { return logOf(oracle, msg)(e) && e.seqNr == seqNr }
+}
+
+func has(events []event, pred func(event) bool) bool {
+	return slices.ContainsFunc(events, pred)
+}
+
+// lastEpochStart finds the oracle's last "starting new epoch" log in events and returns its index (-1 if none) and
+// epoch.
+func lastEpochStart(events []event, oracle int) (int, uint64) {
+	for i, e := range slices.Backward(events) {
+		if logOf(oracle, msgEpochStart)(e) {
+			epoch, _ := fieldUint(e.fields, "epoch")
+			return i, epoch
+		}
+	}
+	return -1, 0
 }
 
 // recorder keeps every event of every oracle and lets the test wait for one. Waiting is the only place the test uses
@@ -70,11 +115,8 @@ func (r *recorder) waitFor(t *testing.T, desc string, pred func(event) bool) eve
 				return e
 			}
 		}
-		if time.Now().After(deadline) {
-			r.mu.Unlock()
-			r.dump(t)
-			r.mu.Lock()
-			t.Fatalf("timed out waiting for %s", desc)
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out waiting for %s", desc) // the DON's cleanup dumps the events
 		}
 		r.cond.Wait()
 	}
@@ -97,7 +139,7 @@ func (r *recorder) dump(t *testing.T) {
 }
 
 func interestingLog(e event) bool {
-	for _, s := range []string{"starting new epoch", "could not create kv", "StateBlockReplay: 🐌✅", "wrong phase", "failed"} {
+	for _, s := range []string{msgEpochStart, msgKVTxnFailed, msgReplayed, "wrong phase", "failed"} {
 		if strings.Contains(e.msg, s) {
 			return true
 		}
@@ -117,21 +159,11 @@ type epochState struct {
 
 // epochOf works out an oracle's current epoch state. Call with r.mu held.
 func (r *recorder) epochOf(oracle int) (epochState, bool) {
-	start := -1
-	var st epochState
-	for i, e := range slices.Backward(r.events) {
-		if e.oracle == oracle && e.kind == "log" && e.msg == "starting new epoch" {
-			ep, ok := fieldUint(e.fields, "epoch")
-			if !ok {
-				return st, false
-			}
-			st.epoch, start = ep, i
-			break
-		}
-	}
+	start, epoch := lastEpochStart(r.events, oracle)
 	if start < 0 {
-		return st, false
+		return epochState{}, false
 	}
+	st := epochState{epoch: epoch}
 	for _, e := range r.events[start+1:] {
 		if e.oracle != oracle || e.kind != "log" {
 			continue
@@ -142,7 +174,7 @@ func (r *recorder) epochOf(oracle int) (epochState, bool) {
 		if l, ok := fieldUint(e.fields, "l"); ok && !st.leaderOK {
 			st.leader, st.leaderOK = l, true
 		}
-		if e.msg == "starting new follower round" && !st.firstOK {
+		if e.msg == msgFollowerRound && !st.firstOK {
 			if s, ok := fieldUint(e.fields, "seqNr"); ok {
 				st.firstSeqNr, st.firstOK = s, true
 			}

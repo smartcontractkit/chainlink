@@ -25,7 +25,6 @@ import (
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/chains/evmutil"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/confighelper"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3_1confighelper"
-	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3_1types"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3types"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocrintegrationtesthelpers"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/types"
@@ -141,7 +140,7 @@ func startDON(t *testing.T, tm timing, h hook) *don {
 				bootstrappers = append(bootstrappers, commontypes.BootstrapperLocator{PeerID: m.peerID, Addrs: []string{m.addr}})
 			}
 		}
-		factory := &toyFactory{oracle: i, rec: rec, hook: h, kv: make(chan ocr3_1types.ReadOnlyKeyValueState, 1)}
+		factory := &toyFactory{oracle: i, rec: rec, hook: h}
 		d.factories = append(d.factories, factory)
 		oracle, err := ocr.NewOracle(ocr.OCR3_1OracleArgs3[struct{}]{
 			BinaryNetworkEndpointFactory: n.factory,
@@ -187,7 +186,7 @@ func startDON(t *testing.T, tm timing, h hook) *don {
 
 	for i := range nOracles {
 		rec.waitFor(t, fmt.Sprintf("oracle %d to commit a round itself", i), func(e event) bool {
-			return e.oracle == i && e.kind == "call" && e.method == "Committed" && e.seqNr >= 3
+			return callOf(i, "Committed")(e) && e.seqNr >= 3
 		})
 	}
 	return d
@@ -197,9 +196,7 @@ func startDON(t *testing.T, tm timing, h hook) *don {
 // would with ReadOnlyKeyValueState.
 func (d *don) committedSeqNr(t *testing.T, oracle int) uint64 {
 	t.Helper()
-	kv := <-d.factories[oracle].kv
-	d.factories[oracle].kv <- kv
-	txn, err := kv.NewReadTransaction(context.Background())
+	txn, err := d.factories[oracle].latestKV().NewReadTransaction(context.Background())
 	require.NoError(t, err)
 	defer txn.Discard()
 	return txn.SeqNr()

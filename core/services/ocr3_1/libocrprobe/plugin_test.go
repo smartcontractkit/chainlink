@@ -3,6 +3,7 @@ package libocrprobe
 import (
 	"context"
 	"encoding/binary"
+	"sync"
 
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3_1types"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3types"
@@ -19,17 +20,24 @@ type toyFactory struct {
 	oracle int
 	rec    *recorder
 	hook   hook
-	kv     chan ocr3_1types.ReadOnlyKeyValueState // buffered(1): the latest instance's state
+
+	mu sync.Mutex
+	kv ocr3_1types.ReadOnlyKeyValueState // the latest plugin instance's state
 }
 
 var _ ocr3_1types.ReportingPluginFactory2[struct{}] = (*toyFactory)(nil)
 
+// latestKV returns the state given to the latest plugin instance.
+func (f *toyFactory) latestKV() ocr3_1types.ReadOnlyKeyValueState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.kv
+}
+
 func (f *toyFactory) NewReportingPlugin(_ context.Context, _ ocr3types.ReportingPluginConfig, _ ocr3_1types.BlobBroadcastFetcher, kv ocr3_1types.ReadOnlyKeyValueState) (ocr3_1types.ReportingPlugin[struct{}], ocr3_1types.ReportingPluginInfo, error) {
-	select {
-	case <-f.kv:
-	default:
-	}
-	f.kv <- kv
+	f.mu.Lock()
+	f.kv = kv
+	f.mu.Unlock()
 	return &toyPlugin{oracle: f.oracle, rec: f.rec, hook: f.hook}, ocr3_1types.ReportingPluginInfo1{
 		Name: "libocrprobe",
 		Limits: ocr3_1types.ReportingPluginLimits{
