@@ -191,7 +191,7 @@ func (of *oracleFactory) NewOracle(ctx context.Context, args core.OracleArgs) (c
 		OffchainConfigDigester:       configDigester,
 		LocalConfig:                  AdjustLocalConfigForRegistryBasedConfig(args.LocalConfig),
 		ContractTransmitter:          NewContractTransmitter(of.config.TransmitterID, args.ContractTransmitter),
-		ReportingPluginFactory:       args.ReportingPluginFactoryService,
+		ReportingPluginFactory:       newSignableReportsPluginFactory(args.ReportingPluginFactoryService, onchainKeyringAdapter, of.lggr),
 		BinaryNetworkEndpointFactory: of.peerWrapper.Peer2,
 		V2Bootstrappers:              bootstrapPeers,
 		Database:                     of.database,
@@ -222,4 +222,48 @@ func (a *adaptedOracle) Start(ctx context.Context) error {
 
 func (a *adaptedOracle) Close(ctx context.Context) error {
 	return a.oracle.Close()
+}
+
+type reportSigner interface {
+	CanSign(ri ocr3types.ReportWithInfo[[]byte]) error
+}
+
+type signableReportsPluginFactory struct {
+	ocr3types.ReportingPluginFactory[[]byte]
+	signer reportSigner
+	lggr   logger.Logger
+}
+
+func newSignableReportsPluginFactory(f ocr3types.ReportingPluginFactory[[]byte], signer reportSigner, lggr logger.Logger) *signableReportsPluginFactory {
+	return &signableReportsPluginFactory{ReportingPluginFactory: f, signer: signer, lggr: lggr}
+}
+
+func (f *signableReportsPluginFactory) NewReportingPlugin(ctx context.Context, cfg ocr3types.ReportingPluginConfig) (ocr3types.ReportingPlugin[[]byte], ocr3types.ReportingPluginInfo, error) {
+	p, info, err := f.ReportingPluginFactory.NewReportingPlugin(ctx, cfg)
+	if err != nil {
+		return nil, info, err
+	}
+	return &signableReportsPlugin{ReportingPlugin: p, signer: f.signer, lggr: f.lggr}, info, nil
+}
+
+type signableReportsPlugin struct {
+	ocr3types.ReportingPlugin[[]byte]
+	signer reportSigner
+	lggr   logger.Logger
+}
+
+func (p *signableReportsPlugin) Reports(ctx context.Context, seqNr uint64, outcome ocr3types.Outcome) ([]ocr3types.ReportPlus[[]byte], error) {
+	reports, err := p.ReportingPlugin.Reports(ctx, seqNr, outcome)
+	if err != nil {
+		return nil, err
+	}
+	signable := make([]ocr3types.ReportPlus[[]byte], 0, len(reports))
+	for i, r := range reports {
+		if err := p.signer.CanSign(r.ReportWithInfo); err != nil {
+			p.lggr.Errorw("Dropping report that can't be signed", "seqNr", seqNr, "index", i, "err", err)
+			continue
+		}
+		signable = append(signable, r)
+	}
+	return signable, nil
 }

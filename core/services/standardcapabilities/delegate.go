@@ -3,13 +3,18 @@ package standardcapabilities
 import (
 	"context"
 	"crypto"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml"
 	"github.com/pkg/errors"
 
+	capkeystore "github.com/smartcontractkit/capabilities/libs/capability/keystore"
 	ocrcommontypes "github.com/smartcontractkit/libocr/commontypes"
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
@@ -18,9 +23,13 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
+	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/loop"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/orgresolver"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
 	"github.com/smartcontractkit/chainlink-common/pkg/types"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
@@ -56,12 +65,14 @@ type Delegate struct {
 	ocrPeerWrapper          *ocrcommon.SingletonPeerWrapper
 	newOracleFactoryFn      NewOracleFactoryFn
 	orgResolver             orgresolver.OrgResolver
-	creSettings             core.SettingsBroadcaster
+	creSettings             settings.Broadcaster
 	ocrConfigService        capregconfig.OCRConfigService
 	localCfg                coreconfig.LocalCapabilities
 	defaultBootstrappers    []ocrcommontypes.BootstrapperLocator
 	capRegistryAddress      string
 	capRegistryChainID      string
+	shardIndex              uint32
+	limitsFactory           limits.Factory
 
 	isNewlyCreatedJob bool
 }
@@ -81,13 +92,21 @@ func NewDelegate(
 	ocrPeerWrapper *ocrcommon.SingletonPeerWrapper,
 	newOracleFactoryFn NewOracleFactoryFn,
 	orgResolver orgresolver.OrgResolver,
-	creSettings core.SettingsBroadcaster,
+	creSettings settings.Broadcaster,
 	ocrConfigService capregconfig.OCRConfigService,
 	localCfg coreconfig.LocalCapabilities,
 	defaultBootstrappers []ocrcommontypes.BootstrapperLocator,
 	capRegistryAddress string,
 	capRegistryChainID string,
-) *Delegate {
+	shardIndex uint32,
+	limitsFactory limits.Factory,
+) (*Delegate, error) {
+	if registry == nil {
+		return nil, errors.New("capabilities registry must not be nil")
+	}
+	if getPeerID == nil {
+		return nil, errors.New("getPeerID must not be nil")
+	}
 	return &Delegate{
 		logger:                  logger,
 		ds:                      ds,
@@ -108,7 +127,9 @@ func NewDelegate(
 		defaultBootstrappers:    defaultBootstrappers,
 		capRegistryAddress:      capRegistryAddress,
 		capRegistryChainID:      capRegistryChainID,
-	}
+		shardIndex:              shardIndex,
+		limitsFactory:           limitsFactory,
+	}, nil
 }
 
 func (d *Delegate) JobType() job.Type {
@@ -167,6 +188,11 @@ func (d *Delegate) NewServices(
 	registryOCRConfig *ocrtypes.ContractConfig,
 ) ([]job.ServiceCtx, error) {
 	log := logger.Sugared(logger.Named(d.logger, "StandardCapabilities")).Named(strconv.Itoa(int(jobID))).Named(jobName)
+
+	if filepath.Base(command) == conversions.CronCmd && d.cronV2Active(ctx) {
+		v2cmd := filepath.Join(filepath.Dir(command), conversions.CronV2Cmd)
+		return d.newServicesV2(ctx, log, v2cmd, conversions.CronCmd, configJSON, capabilityDonID)
+	}
 
 	// Warn when neither the job spec nor the TOML config provide bootstrap peers.
 	// The oracle factory will fail at startup if it can't find peers, so the error
@@ -274,17 +300,6 @@ func (d *Delegate) NewServices(
 		ocrKeyBundles = map[string]ocr2key.KeyBundle{string(corekeys.EVM): offchainKB}
 	}
 
-	// Best-effort resolve the authoritative capability DON ID for this plugin
-	// process when the caller did not provide one (job-spec boot path). The LOOP
-	// uses this to label emitted events with the sending DON ID rather than the
-	// consumer workflow's DON. Resolution can return 0 (e.g. on a node that
-	// belongs to multiple DONs for this capability); in that case the plugin
-	// falls back to the workflow DON ID. See CRE-4409.
-	if capabilityDonID == 0 && capabilityID != "" {
-		capabilityDonID = resolveCapabilityDonID(ctx, log, d.registry, d.getPeerID, capabilityID)
-		log.Debugw("Resolved capability DON ID from registry", "capabilityID", capabilityID, "donID", capabilityDonID)
-	}
-
 	// Extract the transmitter paired with this node's signer from the on-chain OCR config.
 	// The caller passes it to ResolveOracleFactoryConfig so the node uses exactly the
 	// transmitter the OCR config expects. Empty when no registry config is available.
@@ -296,6 +311,13 @@ func (d *Delegate) NewServices(
 			log.Warnw("node signer not found in on-chain OCR config; falling back to round-robin transmitter",
 				"ocrKeyBundleID", offchainKB.ID())
 		}
+	}
+
+	// Registry-launched EVM capabilities share one spec_config across the DON, so the per-node
+	// nodeAddress monitoring label is filled in here from this node's OCR3 transmitter.
+	configJSON, err = withEVMNodeAddress(configJSON, capabilityID, transmitter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set EVM nodeAddress: %w", err)
 	}
 
 	// Always resolve the oracle factory config to fill in any missing fields
@@ -392,60 +414,97 @@ func (d *Delegate) NewServices(
 		CRESettings:        d.creSettings,
 		TriggerEventStore:  triggercap.NewTriggerEventStore(d.ds),
 		CapabilityDonID:    capabilityDonID,
+		ShardIndex:         d.shardIndex,
 	}
-	standardCapability := NewStandardCapabilities(log, command, configJSON, d.cfg, dependencies)
+	idResolver := d.newCapDonIDResolver(log, capabilityID, capabilityDonID)
+	standardCapability := NewStandardCapabilities(log, command, configJSON, d.cfg, idResolver, dependencies)
 
 	return []job.ServiceCtx{standardCapability}, nil
 }
 
-// resolveCapabilityDonID best-effort resolves the on-chain DON ID this node is
-// running the given capability for, by looking up DONsForCapability and filtering
-// by the local node's PeerID.
-//
-// This is always best-effort: it never returns an error. Any failure — including
-// infrastructure issues like getPeerID failing or the registry being unavailable —
-// results in returning 0 with a warning logged. The caller then falls back to
-// labeling events with the consumer workflow's DON ID. See CRE-4409.
-func resolveCapabilityDonID(ctx context.Context, lggr logger.Logger, registry registry.CapabilitiesRegistry, getPeerID func() (p2ptypes.PeerID, error), capabilityID string) uint32 {
-	if registry == nil {
-		lggr.Warnw("Capabilities registry is nil; falling back to workflow DON ID for event labeling", "capabilityID", capabilityID)
-		return 0
+// withEVMNodeAddress sets "nodeAddress" in an EVM capability's config JSON to transmitter when the
+// config does not already provide one. It is a no-op for other capabilities, an empty transmitter,
+// empty config, or an explicitly configured nodeAddress. Other keys are preserved untouched.
+func withEVMNodeAddress(configJSON, capabilityID, transmitter string) (string, error) {
+	const key = "nodeAddress"
+	if !strings.HasPrefix(capabilityID, "evm:") || transmitter == "" {
+		return configJSON, nil
 	}
-	if getPeerID == nil {
-		lggr.Warnw("getPeerID is nil; falling back to workflow DON ID for event labeling", "capabilityID", capabilityID)
-		return 0
-	}
-	peerID, err := getPeerID()
-	if err != nil {
-		lggr.Warnw("Failed to get local peer ID; falling back to workflow DON ID for event labeling", "capabilityID", capabilityID, "err", err)
-		return 0
-	}
-	dwns, err := registry.DONsForCapability(ctx, capabilityID)
-	if err != nil {
-		lggr.Warnw("DONsForCapability failed; falling back to workflow DON ID for event labeling", "capabilityID", capabilityID, "err", err)
-		return 0
-	}
-	var matched []uint32
-	for _, d := range dwns {
-		for _, n := range d.Nodes {
-			if n.PeerID != nil && *n.PeerID == peerID {
-				matched = append(matched, d.DON.ID)
-				break
-			}
+
+	cfg := map[string]json.RawMessage{}
+	if strings.TrimSpace(configJSON) != "" {
+		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+			return "", fmt.Errorf("config is not a JSON object: %w", err)
 		}
 	}
-	switch len(matched) {
-	case 1:
-		return matched[0]
-	case 0:
-		lggr.Warnw("No DON found for local peer on capability; falling back to workflow DON ID for event labeling",
-			"peerID", peerID, "capabilityID", capabilityID)
-		return 0
-	default:
-		lggr.Warnw("Local peer belongs to multiple DONs for capability; cannot disambiguate, falling back to workflow DON ID for event labeling",
-			"peerID", peerID, "capabilityID", capabilityID, "matched", matched)
-		return 0
+	var existing string
+	if raw, ok := cfg[key]; ok && json.Unmarshal(raw, &existing) == nil && existing != "" {
+		return configJSON, nil
 	}
+
+	addr, err := json.Marshal(transmitter)
+	if err != nil {
+		return "", err
+	}
+	cfg[key] = addr
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command, app, configJSON string, capabilityDonID uint32) ([]job.ServiceCtx, error) {
+	// The capability ID depends on the capability, not on how it runs, so look it up by app name.
+	capabilityID := conversions.GetCapabilityIDFromCommand(app, configJSON)
+
+	idResolver := d.newCapDonIDResolver(log, capabilityID, capabilityDonID)
+
+	s, err := NewV2(V2Params{
+		Log:              log,
+		Command:          command,
+		App:              app,
+		ConfigJSON:       configJSON,
+		CapDonIDResolver: idResolver,
+		PluginRegistrar:  d.cfg,
+		Registry:         d.registry,
+		CRESettings:      d.creSettings,
+		Keystores:        d.keystoresForV2(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []job.ServiceCtx{s}, nil
+}
+
+func (d *Delegate) keystoresForV2() capkeystore.Keystores {
+	if d.ks == nil {
+		return capkeystore.Keystores{}
+	}
+
+	return capkeystore.Keystores{OCR: ocrKeystore{ks: d.ks.OCR2()}}
+}
+
+// newCapDonIDResolver picks how the capability DON ID is obtained. On the job-spec
+// boot path it is resolved at Start rather than here, since the registry may not
+// have synced yet right after node start. Resolution is skipped without an
+// external registry, which would never sync, or without a known capability ID.
+// See CRE-4409.
+func (d *Delegate) newCapDonIDResolver(log logger.Logger, capabilityID string, capabilityDonID uint32) CapDonIDResolver {
+	if capabilityDonID != 0 || capabilityID == "" || d.capRegistryAddress == "" {
+		return &staticCapDonIDResolver{donID: capabilityDonID}
+	}
+	return newDynamicCapDonIDResolver(capabilityID, d.registry, d.getPeerID, log)
+}
+
+func (d *Delegate) cronV2Active(ctx context.Context) bool {
+	flag, err := limits.MakeRangeLimiter(d.limitsFactory, cresettings.Default.CRONV2ActivePeriod)
+	if err != nil {
+		d.logger.Errorw("Failed to create cron v2 flag; using cron v1", "err", err)
+		return false
+	}
+	defer flag.Close()
+	return flag.Check(ctx, commonconfig.Timestamp(time.Now().Unix())) == nil
 }
 
 func (d *Delegate) AfterJobCreated(job job.Job) {}

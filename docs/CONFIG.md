@@ -281,6 +281,7 @@ SendInterval = '500ms' # Default
 SendTimeout = '10s' # Default
 UseBatchSend = true # Default
 ChipIngressEnabled = false # Default
+BeholderEnabled = false # Default
 ```
 
 
@@ -331,6 +332,19 @@ UseBatchSend toggles sending telemetry to the ingress server using the batch cli
 ChipIngressEnabled = false # Default
 ```
 ChipIngressEnabled enables sending telemetry to CHIP Ingress.
+
+### BeholderEnabled
+```toml
+BeholderEnabled = false # Default
+```
+BeholderEnabled sends telemetry through Beholder, one emitter per product domain, instead of the Endpoints below.
+When set, Endpoints and the settings above (BufferSize, MaxBatchSize, SendInterval, SendTimeout, UseBatchSend, UniConn, Logging)
+are ignored: the Telemetry.ChipIngress* settings size one buffer per domain, shared by all of that domain's jobs.
+Requires Telemetry.Enabled and Telemetry.ChipIngressEndpoint, and chip ingress that serves PublishBatchNoAck for every domain
+(there is no fallback). Cannot be combined with ChipIngressEnabled.
+Telemetry is sent for every chain the node's jobs run on: Endpoints no longer select chains. Supported types are ocr,
+ocr2-median, ocr3-data-feeds, enhanced-ea, ocr3-mercury, ocr3_1-mercury, enhanced-ea-mercury, llo-observation, llo-outcome,
+pipeline-bridge, ocr2-ccip-commit, ocr2-ccip-exec, ocr3-ccip-commit, ocr3-ccip-exec and head-report; other types are dropped.
 
 ## TelemetryIngress.Endpoints
 ```toml
@@ -1428,6 +1442,8 @@ MaxConfigSize = '50.00kb' # Default
 SyncStrategy = 'event' # Default
 MaxConcurrency = 12 # Default
 MaxActivationRetries = 100 # Default
+FetchMode = 'gateway' # Default
+FetchAllowedHosts = [] # Default
 ```
 
 
@@ -1485,6 +1501,20 @@ MaxConcurrency controls the maximum number of concurrent event handlers in the w
 MaxActivationRetries = 100 # Default
 ```
 MaxActivationRetries is the number of failed load/initialization attempts before the syncer stops retrying an active workflow. 0 disables the limit.
+
+### FetchMode
+```toml
+FetchMode = 'gateway' # Default
+```
+FetchMode selects how the node downloads workflow binaries and configs. 'gateway' fetches through the Gateway.
+'direct' fetches over HTTPS straight from the node, bypassing the Gateway.
+
+### FetchAllowedHosts
+```toml
+FetchAllowedHosts = [] # Default
+```
+FetchAllowedHosts restricts the hosts the node may fetch workflow artifacts from when FetchMode is 'direct'.
+Hosts are matched exactly and case-insensitively, and must include the host of signed storage URLs. Empty allows any host.
 
 ## Capabilities.WorkflowRegistry.WorkflowStorage
 ```toml
@@ -1876,7 +1906,7 @@ This allows staged rollout: capabilities not matching any pattern continue launc
 while matching capabilities transition to registry-based launching.
 Examples (using single-quoted TOML strings where backslashes are literal):
 - '^cron@1\.0\.0$' matches exactly "cron@1.0.0"
-- '^http-action@.*$' matches any version of http-action
+- '^http-actions@.*$' matches any version of http-actions
 - '.*' matches all capabilities
 
 ### UseOffchainRegistry
@@ -2308,6 +2338,7 @@ LogExportInterval = '1s' # Default
 LogMaxQueueSize = 2048 # Default
 MetricViewsDenyAttributes = ['event_id'] # Default
 MetricCardinalityLimit = 100000 # Default
+MetricExportBatchSize = 0 # Default
 ```
 Telemetry holds OTEL settings.
 This data includes open telemetry metrics, traces, & logs.
@@ -2517,6 +2548,12 @@ Empty disables default Beholder metric attribute deny views.
 MetricCardinalityLimit = 100000 # Default
 ```
 MetricCardinalityLimit sets the OTel SDK per-instrument attribute-set limit (0 disables).
+
+### MetricExportBatchSize
+```toml
+MetricExportBatchSize = 0 # Default
+```
+MetricExportBatchSize limits metric data points per OTLP export request. 0 disables SDK-side batching.
 
 ## Telemetry.ResourceAttributes
 ```toml
@@ -16302,7 +16339,7 @@ If a transaction is mined in a block more than this many blocks ago, and is reor
 Therefore, this number represents a number of blocks we consider large enough that no re-org this deep will ever feasibly happen.
 
 Special cases:
-`FinalityDepth`=0 would imply that transactions can be final even before they were mined into a block. This is not supported.
+`FinalityDepth`=0 would imply the chain supports instant finality where latest block equals the finalized block. Do NOT use it for near-instant finality chains. It should only be used for true instant finality such as private Besu chains that use QBFT consensus.
 `FinalityDepth`=1 implies that transactions are final after we see them in one block.
 
 Examples:
@@ -16595,6 +16632,7 @@ ReadRequestsToMultipleNodes = false # Example
 Bundles = false # Example
 FastlaneAuctionRequestTimeout = '5s' # Example
 FeeBoost = false # Default
+FeeMultiplier = '1' # Example
 ```
 
 
@@ -16651,6 +16689,16 @@ FastlaneAuctionRequestTimeout configures the timeout for fastlane auction reques
 FeeBoost = false # Default
 ```
 FeeBoost enables node to immediately boost txs to the max gas price configured
+
+### FeeMultiplier
+```toml
+FeeMultiplier = '1' # Example
+```
+FeeMultiplier multiplies freshly estimated TxM v2 priority fees and legacy gas prices.
+For EIP-1559, the priority fee increase is added to the fee cap, preserving its existing base-fee buffer.
+Values must be at least 1. Results are rounded down to whole wei and capped by the sender's maximum gas price.
+With FeeBoost enabled, GasEstimator.PriceDefault is a floor for the multiplied priority fee or legacy gas price.
+Applies with or without FeeBoost. Replacement bumps use the multiplied fee without applying the multiplier again.
 
 ## EVM.BalanceMonitor
 ```toml

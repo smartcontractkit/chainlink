@@ -182,7 +182,7 @@ jobs:
       - name: Setup Postgres
         uses: smartcontractkit/.github/actions/setup-postgres@setup-postgres/v1
         with:
-          image-tag: "16-alpine"
+          image-tag: "16.15-alpine"
           postgres-options: "-c max_connections=1000 -c shared_buffers=2GB -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c client_min_messages=warning" # Turn off some prod-protections to make postgres go brrr. https://github.com/peterldowns/pgtestdb#how-do-i-make-it-go-faster
       - name: Setup DB
         run: |
@@ -219,6 +219,7 @@ jobs:
           trunk-previous-step-outcome: ${{ steps.run-tests.outcome }}
           trunk-upload-only: false
           artifact-name: "go_deployment_tests_logs_shard_${{ matrix.shard-id }}"
+          trunk-test-collection-id: "NNIoAFxX" # chainlink-unit
       - name: Print postgres logs
         if: ${{ always() }}
         uses: smartcontractkit/.github/actions/setup-postgres@setup-postgres/v1
