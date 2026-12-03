@@ -48,6 +48,9 @@ type StandardCapabilities struct {
 	capabilityDonID uint32
 
 	capabilitiesLoop *loop.StandardCapabilitiesService
+	// pluginReady asks the plugin process whether it is ready. Start sets it before the
+	// startup goroutine runs, so it is safe to read once readyChan is closed.
+	pluginReady func() error
 	// loopID is the ID this service holds in the plugin registrar. It is set
 	// once RegisterLOOP succeeds and cleared by unregisterLOOP, so the same ID can be
 	// registered again when the capability is restarted (e.g. on a config change).
@@ -142,6 +145,7 @@ func (s *StandardCapabilities) Start(ctx context.Context) error {
 		s.loopID = loopID
 
 		s.capabilitiesLoop = loop.NewStandardCapabilitiesService(s.log, opts, cmdFn)
+		s.pluginReady = s.capabilitiesLoop.Ready
 		if err = s.capabilitiesLoop.Start(ctx); err != nil {
 			s.unregisterLOOP()
 			return fmt.Errorf("error starting standard capabilities service: %w", err)
@@ -213,8 +217,24 @@ func (s *StandardCapabilities) Name() string {
 // StateMachine's default (which reports healthy as soon as Start returns), this
 // reflects the asynchronous startup outcome so a capability that failed to
 // initialise is reported unhealthy instead of falsely ready.
+//
+// After a good start it also asks the plugin process whether it is ready, so a
+// plugin that crashes or hangs later is reported unhealthy while it does not answer.
+// The report has one entry: the health checker keeps one status for each service.
 func (s *StandardCapabilities) HealthReport() map[string]error {
-	return map[string]error{s.Name(): s.Ready()}
+	return map[string]error{s.Name(): s.healthErr(s.Ready())}
+}
+
+// healthErr returns startErr when the start has not succeeded. Otherwise it returns
+// the answer of the plugin process.
+func (s *StandardCapabilities) healthErr(startErr error) error {
+	if startErr != nil || s.pluginReady == nil {
+		return startErr
+	}
+	if err := s.pluginReady(); err != nil {
+		return fmt.Errorf("plugin does not answer: %w", err)
+	}
+	return nil
 }
 
 // Await waits for the service to be ready or for the context to be cancelled.
