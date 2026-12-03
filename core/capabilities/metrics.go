@@ -2,6 +2,7 @@ package capabilities
 
 import (
 	"context"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -30,6 +31,9 @@ type launcherMetrics struct {
 	capabilityHostingDONs metric.Int64Gauge
 
 	completedUpdates metric.Int64Counter
+	// lastCompletedUpdate is the unix time of the latest completed update. A value that stops moving
+	// means the launcher is not being run, so the gauges above are stale.
+	lastCompletedUpdate metric.Int64Gauge
 }
 
 func resultToInt(result string, expectedResult string) int64 {
@@ -61,6 +65,7 @@ func (m *launcherMetrics) recordLocalCapabilityExposed(ctx context.Context, capa
 func (m *launcherMetrics) incrementCompletedUpdates(ctx context.Context) {
 	attrs := metric.WithAttributes()
 	m.completedUpdates.Add(ctx, 1, attrs)
+	m.lastCompletedUpdate.Record(ctx, time.Now().Unix(), attrs)
 }
 
 // recordCapabilityHostingDONs reports the number of in-family capability DONs
@@ -114,7 +119,13 @@ func newLauncherMetrics() (*launcherMetrics, error) {
 		return nil, err
 	}
 
+	lastCompletedUpdate, err := beholder.GetMeter().Int64Gauge("platform_launcher_last_completed_update_timestamp_seconds")
+	if err != nil {
+		return nil, err
+	}
+
 	return &launcherMetrics{
+		lastCompletedUpdate:   lastCompletedUpdate,
 		remoteAddedSuccess:    remoteAddedSuccess,
 		remoteAddedFailure:    remoteAddedFailure,
 		remoteSkipped:         remoteSkipped,

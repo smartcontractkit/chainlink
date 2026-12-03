@@ -1689,3 +1689,83 @@ func TestLauncher_OnNewRegistry_PrefersLocalCapabilityOverDuplicateInFamily(t *t
 	assert.True(t, info.IsLocal, "the locally hosted capability must stay registered")
 	assert.Nil(t, info.DON)
 }
+
+type hungInfoTrigger struct {
+	*mockTrigger
+	infoErr error
+	hang    bool
+}
+
+func (h *hungInfoTrigger) Info(ctx context.Context) (capabilities.CapabilityInfo, error) {
+	if h.hang {
+		<-ctx.Done()
+		return capabilities.CapabilityInfo{}, ctx.Err()
+	}
+	if h.infoErr != nil {
+		return capabilities.CapabilityInfo{}, h.infoErr
+	}
+	return h.mockTrigger.Info(ctx)
+}
+
+func TestLauncher_ExposedResult_ReflectsPluginAnswering(t *testing.T) {
+	t.Parallel()
+	l := &launcher{lggr: logger.Sugared(logger.Test(t))}
+	now := time.Now()
+
+	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", nil, now))
+
+	// A first failure and a short outage stay within the grace period.
+	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", assert.AnError, now))
+	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace-time.Second)))
+
+	// A failure that lasts is reported.
+	assert.Equal(t, resultFailure, l.exposedResult("cap@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace)))
+
+	// One good answer resets the clock.
+	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", nil, now.Add(capabilityUnansweredGrace+time.Second)))
+	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace+2*time.Second)))
+
+	// Capabilities are tracked separately.
+	assert.Equal(t, resultSuccess, l.exposedResult("other@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace)))
+}
+
+func TestLauncher_ProbeCapability(t *testing.T) {
+	t.Parallel()
+	lggr := logger.Test(t)
+	reg := regpkg.NewRegistry(lggr)
+	info := capabilities.MustNewCapabilityInfo("healthy@1.0.0", capabilities.CapabilityTypeTrigger, "healthy")
+	require.NoError(t, reg.Add(t.Context(), newMockTrigger(info)))
+	l := &launcher{lggr: logger.Sugared(lggr), registry: reg}
+
+	t.Run("answering capability", func(t *testing.T) {
+		require.NoError(t, l.probeCapability(t.Context(), "healthy@1.0.0"))
+	})
+	t.Run("missing capability", func(t *testing.T) {
+		require.Error(t, l.probeCapability(t.Context(), "missing@1.0.0"))
+	})
+	t.Run("removed capability", func(t *testing.T) {
+		require.NoError(t, reg.Remove(t.Context(), "healthy@1.0.0"))
+		require.Error(t, l.probeCapability(t.Context(), "healthy@1.0.0"))
+	})
+	t.Run("capability returning an error", func(t *testing.T) {
+		bad := &hungInfoTrigger{
+			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo("broken@1.0.0", capabilities.CapabilityTypeTrigger, "broken")),
+			infoErr:     assert.AnError,
+		}
+		bad.infoErr = nil // Add needs a working Info
+		require.NoError(t, reg.Add(t.Context(), bad))
+		bad.infoErr = assert.AnError
+		require.ErrorIs(t, l.probeCapability(t.Context(), "broken@1.0.0"), assert.AnError)
+	})
+	t.Run("hung capability is bounded by the timeout", func(t *testing.T) {
+		hung := &hungInfoTrigger{
+			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo("hung@1.0.0", capabilities.CapabilityTypeTrigger, "hung")),
+		}
+		require.NoError(t, reg.Add(t.Context(), hung))
+		hung.hang = true
+		start := time.Now()
+		err := l.probeCapability(t.Context(), "hung@1.0.0")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), capabilityProbeTimeout+2*time.Second)
+	})
+}
