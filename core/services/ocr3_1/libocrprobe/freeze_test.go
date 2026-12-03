@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -151,14 +152,17 @@ func (s *scenario) hook(ctx context.Context, oracle int, method string, seqNr ui
 
 func (s *scenario) release(oracle int) { close(s.gates[oracle]) }
 
-// waitFired waits until the fault for key has fired on n oracles.
+// waitFired waits until the fault for key has fired on n oracles, failing after waitBound like recorder.waitFor.
+// t.Context is not a bound here: it is cancelled only after the test function returns.
 func (s *scenario) waitFired(t *testing.T, key faultKey, n int) {
 	t.Helper()
-	for range n {
+	timer := time.NewTimer(waitBound)
+	defer timer.Stop()
+	for i := range n {
 		select {
 		case <-s.firedCh[key]:
-		case <-t.Context().Done():
-			t.Fatalf("%v never fired", key)
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %v to fire: fired on %d of %d oracles", key, i, n)
 		}
 	}
 }
