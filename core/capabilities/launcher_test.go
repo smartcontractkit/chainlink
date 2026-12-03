@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	regpkg "github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/globalconfig"
@@ -1894,43 +1896,138 @@ func TestLauncher_OnNewRegistry_PrefersLocalCapabilityOverDuplicateInFamily(t *t
 	assert.Nil(t, info.DON)
 }
 
-type hungInfoTrigger struct {
-	*mockTrigger
-	infoErr error
-	hang    bool
-}
-
-func (h *hungInfoTrigger) Info(ctx context.Context) (capabilities.CapabilityInfo, error) {
-	if h.hang {
-		<-ctx.Done()
-		return capabilities.CapabilityInfo{}, ctx.Err()
-	}
-	if h.infoErr != nil {
-		return capabilities.CapabilityInfo{}, h.infoErr
-	}
-	return h.mockTrigger.Info(ctx)
-}
-
-func TestLauncher_ExposedResult_ReflectsPluginAnswering(t *testing.T) {
+func TestCapabilityProbe_ExposedResult(t *testing.T) {
 	t.Parallel()
-	l := &launcher{lggr: logger.Sugared(logger.Test(t))}
 	now := time.Now()
 
-	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", nil, now))
+	t.Run("a capability that answers is exposed", func(t *testing.T) {
+		assert.Equal(t, resultSuccess, (&capabilityProbe{}).exposedResult(now))
+		assert.Equal(t, resultSuccess, (&capabilityProbe{startedAt: now.Add(-time.Second)}).exposedResult(now))
+	})
+	t.Run("a short failure stays within the grace period", func(t *testing.T) {
+		p := &capabilityProbe{failingSince: now.Add(-capabilityUnansweredGrace + time.Second)}
+		assert.Equal(t, resultSuccess, p.exposedResult(now))
+	})
+	t.Run("a failure that lasts is reported", func(t *testing.T) {
+		p := &capabilityProbe{failingSince: now.Add(-capabilityUnansweredGrace)}
+		assert.Equal(t, resultFailure, p.exposedResult(now))
+	})
+	t.Run("a call that never returns is reported", func(t *testing.T) {
+		p := &capabilityProbe{startedAt: now.Add(-capabilityUnansweredGrace)}
+		assert.Equal(t, resultFailure, p.exposedResult(now))
+	})
+}
 
-	// A first failure and a short outage stay within the grace period.
-	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", assert.AnError, now))
-	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace-time.Second)))
+// blockedInfoTrigger does not answer Info until release is closed, whatever the context is.
+// A call into a hung plugin can wait like this behind other calls on the same capability.
+type blockedInfoTrigger struct {
+	*mockTrigger
+	blocked atomic.Bool
+	release chan struct{}
+	infoErr atomic.Pointer[error]
+}
 
-	// A failure that lasts is reported.
-	assert.Equal(t, resultFailure, l.exposedResult("cap@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace)))
+func (b *blockedInfoTrigger) Info(ctx context.Context) (capabilities.CapabilityInfo, error) {
+	if b.blocked.Load() {
+		<-b.release
+	}
+	if err := b.infoErr.Load(); err != nil {
+		return capabilities.CapabilityInfo{}, *err
+	}
+	return b.mockTrigger.Info(ctx)
+}
 
-	// One good answer resets the clock.
-	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", nil, now.Add(capabilityUnansweredGrace+time.Second)))
-	assert.Equal(t, resultSuccess, l.exposedResult("cap@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace+2*time.Second)))
+func TestLauncher_CheckProbe(t *testing.T) {
+	t.Parallel()
+	const capID = "probed@1.0.0"
+	newLauncher := func(t *testing.T) (*launcher, *blockedInfoTrigger) {
+		lggr := logger.Test(t)
+		reg := regpkg.NewRegistry(lggr)
+		trigger := &blockedInfoTrigger{
+			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo(capID, capabilities.CapabilityTypeTrigger, "probed")),
+			release:     make(chan struct{}),
+		}
+		require.NoError(t, reg.Add(t.Context(), trigger))
+		l := &launcher{lggr: logger.Sugared(lggr), registry: reg, stopCh: make(services.StopChan)}
+		t.Cleanup(func() {
+			close(l.stopCh)
+			l.wg.Wait()
+		})
+		return l, trigger
+	}
+	// settled waits until no liveness call is in flight.
+	settled := func(t *testing.T, l *launcher) {
+		require.Eventually(t, func() bool {
+			l.probeMu.Lock()
+			defer l.probeMu.Unlock()
+			return l.probes[capID].startedAt.IsZero()
+		}, 5*time.Second, 5*time.Millisecond)
+	}
 
-	// Capabilities are tracked separately.
-	assert.Equal(t, resultSuccess, l.exposedResult("other@1.0.0", assert.AnError, now.Add(capabilityUnansweredGrace)))
+	t.Run("a capability that answers stays exposed", func(t *testing.T) {
+		t.Parallel()
+		l, _ := newLauncher(t)
+		now := time.Now()
+		for i := range 3 {
+			result, _ := l.checkProbe(capID, now.Add(time.Duration(i)*capabilityUnansweredGrace))
+			assert.Equal(t, resultSuccess, result)
+			settled(t, l)
+		}
+	})
+
+	t.Run("a capability that fails is not exposed after the grace period, and is exposed again when it answers", func(t *testing.T) {
+		t.Parallel()
+		l, trigger := newLauncher(t)
+		failure := error(assert.AnError)
+		trigger.infoErr.Store(&failure)
+
+		start := time.Now()
+		result, _ := l.checkProbe(capID, start)
+		assert.Equal(t, resultSuccess, result, "nothing is known before the first call returns")
+		settled(t, l)
+
+		result, _ = l.checkProbe(capID, start.Add(capabilityUnansweredGrace-time.Second))
+		assert.Equal(t, resultSuccess, result, "within the grace period")
+		settled(t, l)
+
+		result, err := l.checkProbe(capID, start.Add(capabilityUnansweredGrace))
+		assert.Equal(t, resultFailure, result)
+		require.ErrorIs(t, err, assert.AnError)
+		settled(t, l)
+
+		trigger.infoErr.Store(nil)
+		_, _ = l.checkProbe(capID, start.Add(capabilityUnansweredGrace+time.Second))
+		settled(t, l)
+		result, _ = l.checkProbe(capID, start.Add(capabilityUnansweredGrace+2*time.Second))
+		assert.Equal(t, resultSuccess, result)
+	})
+
+	t.Run("a call that does not return never blocks the check, and counts as a failure after the grace period", func(t *testing.T) {
+		t.Parallel()
+		l, trigger := newLauncher(t)
+		trigger.blocked.Store(true)
+		t.Cleanup(func() { close(trigger.release) })
+
+		start := time.Now()
+		done := make(chan string, 2)
+		go func() {
+			result, _ := l.checkProbe(capID, start)
+			done <- result
+			result, _ = l.checkProbe(capID, start.Add(capabilityUnansweredGrace))
+			done <- result
+		}()
+		for _, want := range []string{resultSuccess, resultFailure} {
+			select {
+			case got := <-done:
+				assert.Equal(t, want, got)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the check waited for a call that does not return")
+			}
+		}
+		l.probeMu.Lock()
+		defer l.probeMu.Unlock()
+		assert.False(t, l.probes[capID].startedAt.IsZero(), "only one call is in flight")
+	})
 }
 
 func TestLauncher_ProbeCapability(t *testing.T) {
@@ -1947,29 +2044,17 @@ func TestLauncher_ProbeCapability(t *testing.T) {
 	t.Run("missing capability", func(t *testing.T) {
 		require.Error(t, l.probeCapability(t.Context(), "missing@1.0.0"))
 	})
+	t.Run("capability returning an error", func(t *testing.T) {
+		bad := &blockedInfoTrigger{
+			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo("broken@1.0.0", capabilities.CapabilityTypeTrigger, "broken")),
+		}
+		require.NoError(t, reg.Add(t.Context(), bad)) // Add needs a working Info
+		failure := error(assert.AnError)
+		bad.infoErr.Store(&failure)
+		require.ErrorIs(t, l.probeCapability(t.Context(), "broken@1.0.0"), assert.AnError)
+	})
 	t.Run("removed capability", func(t *testing.T) {
 		require.NoError(t, reg.Remove(t.Context(), "healthy@1.0.0"))
 		require.Error(t, l.probeCapability(t.Context(), "healthy@1.0.0"))
-	})
-	t.Run("capability returning an error", func(t *testing.T) {
-		bad := &hungInfoTrigger{
-			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo("broken@1.0.0", capabilities.CapabilityTypeTrigger, "broken")),
-			infoErr:     assert.AnError,
-		}
-		bad.infoErr = nil // Add needs a working Info
-		require.NoError(t, reg.Add(t.Context(), bad))
-		bad.infoErr = assert.AnError
-		require.ErrorIs(t, l.probeCapability(t.Context(), "broken@1.0.0"), assert.AnError)
-	})
-	t.Run("hung capability is bounded by the timeout", func(t *testing.T) {
-		hung := &hungInfoTrigger{
-			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo("hung@1.0.0", capabilities.CapabilityTypeTrigger, "hung")),
-		}
-		require.NoError(t, reg.Add(t.Context(), hung))
-		hung.hang = true
-		start := time.Now()
-		err := l.probeCapability(t.Context(), "hung@1.0.0")
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Less(t, time.Since(start), capabilityProbeTimeout+2*time.Second)
 	})
 }

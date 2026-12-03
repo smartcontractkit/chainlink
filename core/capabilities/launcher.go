@@ -96,9 +96,9 @@ type launcher struct {
 	reconcileMu sync.Mutex
 	// lastRegistry is the registry from the most recent sync. Guarded by reconcileMu.
 	lastRegistry *registry.RegistryMetadata
-	// unansweredSince holds, per capability ID, when its registry entry first stopped answering.
-	// An entry is removed once the capability answers again. Guarded by reconcileMu.
-	unansweredSince map[string]time.Time
+	// probes holds, per served capability ID, the state of its liveness calls. Guarded by probeMu.
+	probeMu sync.Mutex
+	probes  map[string]*capabilityProbe
 
 	stopCh services.StopChan
 	wg     sync.WaitGroup
@@ -675,63 +675,95 @@ func (w *launcher) serveCapabilities(ctx context.Context, myPeerID p2ptypes.Peer
 }
 
 const (
-	// capabilityProbeTimeout bounds the liveness call to one capability. A hung plugin must not stall the sync.
+	// capabilityProbeTimeout bounds the liveness call to one capability.
 	capabilityProbeTimeout = 2 * time.Second
 	// capabilityUnansweredGrace is how long a capability may fail the liveness call before it counts as not exposed.
 	// It rides out a plugin relaunch and a single slow reply.
 	capabilityUnansweredGrace = 15 * time.Second
 )
 
-// recordServedCapabilities reports the capabilities that were served without error.
-// A capability counts as exposed only while the registry entry still answers.
-func (w *launcher) recordServedCapabilities(ctx context.Context, served []string) {
-	if len(served) == 0 {
-		return
-	}
-	// Probe all capabilities at once, so the whole pass costs at most one timeout.
-	errs := make([]error, len(served))
-	var wg sync.WaitGroup
-	for i, cid := range served {
-		wg.Go(func() {
-			errs[i] = w.probeCapability(ctx, cid)
-		})
-	}
-	wg.Wait()
+// capabilityProbe is the state of the liveness calls to one served capability.
+type capabilityProbe struct {
+	// startedAt is when the call in flight started. It is zero when no call is in flight.
+	startedAt time.Time
+	// failingSince is when the capability first failed to answer. It is zero while it answers.
+	failingSince time.Time
+	// lastErr is the error of the last call that failed.
+	lastErr error
+}
 
+// exposedResult returns the exposed result of the capability at now. The capability counts as not
+// exposed when it has failed to answer, or has kept one call waiting, for [capabilityUnansweredGrace].
+func (p *capabilityProbe) exposedResult(now time.Time) string {
+	if !p.failingSince.IsZero() && now.Sub(p.failingSince) >= capabilityUnansweredGrace {
+		return resultFailure
+	}
+	if !p.startedAt.IsZero() && now.Sub(p.startedAt) >= capabilityUnansweredGrace {
+		return resultFailure
+	}
+	return resultSuccess
+}
+
+// recordServedCapabilities reports the capabilities that were served without error.
+// A capability counts as exposed only while its registry entry still answers.
+//
+// The liveness calls run in the background, and a sync reports what the earlier calls found.
+// A sync never waits for a capability: a call into a hung plugin can wait behind other calls
+// on that capability, whatever its timeout is.
+func (w *launcher) recordServedCapabilities(ctx context.Context, served []string) {
 	now := time.Now()
-	for i, cid := range served {
-		w.metrics.recordLocalCapabilityExposed(ctx, cid, w.exposedResult(cid, errs[i], now))
+	for _, cid := range served {
+		result, lastErr := w.checkProbe(cid, now)
+		if result == resultFailure {
+			w.lggr.Errorw("capability does not answer, it is not exposed", "capabilityID", cid, "err", lastErr)
+		}
+		w.metrics.recordLocalCapabilityExposed(ctx, cid, result)
 	}
 }
 
-// exposedResult turns the outcome of a liveness call into the exposed result of the capability.
-// A failing capability keeps its success result until it has failed for [capabilityUnansweredGrace].
-func (w *launcher) exposedResult(capID string, probeErr error, now time.Time) string {
-	if probeErr == nil {
-		delete(w.unansweredSince, capID)
-		return resultSuccess
+// checkProbe returns the exposed result of the capability at now, and starts a liveness call
+// unless one is in flight.
+func (w *launcher) checkProbe(capID string, now time.Time) (string, error) {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+	if w.probes == nil {
+		w.probes = map[string]*capabilityProbe{}
 	}
-	if w.unansweredSince == nil {
-		w.unansweredSince = map[string]time.Time{}
-	}
-	since, ok := w.unansweredSince[capID]
+	p, ok := w.probes[capID]
 	if !ok {
-		since = now
-		w.unansweredSince[capID] = since
+		p = &capabilityProbe{}
+		w.probes[capID] = p
 	}
-	if now.Sub(since) < capabilityUnansweredGrace {
-		w.lggr.Warnw("capability did not answer, still within the grace period", "capabilityID", capID, "since", since, "err", probeErr)
-		return resultSuccess
+	result := p.exposedResult(now)
+	if p.startedAt.IsZero() {
+		p.startedAt = now
+		w.wg.Go(func() { w.runProbe(capID, p) })
 	}
-	w.lggr.Errorw("capability has not answered, it is not exposed", "capabilityID", capID, "since", since, "err", probeErr)
-	return resultFailure
+	return result, p.lastErr
+}
+
+// runProbe makes one liveness call and stores its outcome.
+func (w *launcher) runProbe(capID string, p *capabilityProbe) {
+	ctx, cancel := w.stopCh.CtxWithTimeout(capabilityProbeTimeout)
+	defer cancel()
+	err := w.probeCapability(ctx, capID)
+
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+	if err == nil {
+		p.failingSince, p.lastErr = time.Time{}, nil
+	} else {
+		if p.failingSince.IsZero() {
+			p.failingSince = p.startedAt
+		}
+		p.lastErr = err
+	}
+	p.startedAt = time.Time{}
 }
 
 // probeCapability asks the registry entry for its info. For a capability served by a LOOP plugin
 // this is a call into the plugin process, so it fails when the plugin is down, relaunching or hung.
 func (w *launcher) probeCapability(ctx context.Context, capID string) error {
-	ctx, cancel := context.WithTimeout(ctx, capabilityProbeTimeout)
-	defer cancel()
 	c, err := w.registry.Get(ctx, capID)
 	if err != nil {
 		return err
