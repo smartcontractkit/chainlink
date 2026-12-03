@@ -1901,18 +1901,22 @@ func TestCapabilityProbe_ExposedResult(t *testing.T) {
 	now := time.Now()
 
 	t.Run("a capability that answers is exposed", func(t *testing.T) {
+		t.Parallel()
 		assert.Equal(t, resultSuccess, (&capabilityProbe{}).exposedResult(now))
 		assert.Equal(t, resultSuccess, (&capabilityProbe{startedAt: now.Add(-time.Second)}).exposedResult(now))
 	})
 	t.Run("a short failure stays within the grace period", func(t *testing.T) {
+		t.Parallel()
 		p := &capabilityProbe{failingSince: now.Add(-capabilityUnansweredGrace + time.Second)}
 		assert.Equal(t, resultSuccess, p.exposedResult(now))
 	})
 	t.Run("a failure that lasts is reported", func(t *testing.T) {
+		t.Parallel()
 		p := &capabilityProbe{failingSince: now.Add(-capabilityUnansweredGrace)}
 		assert.Equal(t, resultFailure, p.exposedResult(now))
 	})
 	t.Run("a call that never returns is reported", func(t *testing.T) {
+		t.Parallel()
 		p := &capabilityProbe{startedAt: now.Add(-capabilityUnansweredGrace)}
 		assert.Equal(t, resultFailure, p.exposedResult(now))
 	})
@@ -1978,7 +1982,7 @@ func TestLauncher_CheckProbe(t *testing.T) {
 	t.Run("a capability that fails is not exposed after the grace period, and is exposed again when it answers", func(t *testing.T) {
 		t.Parallel()
 		l, trigger := newLauncher(t)
-		failure := error(assert.AnError)
+		failure := assert.AnError
 		trigger.infoErr.Store(&failure)
 
 		start := time.Now()
@@ -2032,29 +2036,38 @@ func TestLauncher_CheckProbe(t *testing.T) {
 
 func TestLauncher_ProbeCapability(t *testing.T) {
 	t.Parallel()
-	lggr := logger.Test(t)
-	reg := regpkg.NewRegistry(lggr)
-	info := capabilities.MustNewCapabilityInfo("healthy@1.0.0", capabilities.CapabilityTypeTrigger, "healthy")
-	require.NoError(t, reg.Add(t.Context(), newMockTrigger(info)))
-	l := &launcher{lggr: logger.Sugared(lggr), registry: reg}
+	const capID = "probed@1.0.0"
+	newLauncher := func(t *testing.T) (*launcher, *blockedInfoTrigger, *regpkg.Registry) {
+		lggr := logger.Test(t)
+		reg := regpkg.NewRegistry(lggr)
+		trigger := &blockedInfoTrigger{
+			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo(capID, capabilities.CapabilityTypeTrigger, "probed")),
+		}
+		require.NoError(t, reg.Add(t.Context(), trigger))
+		return &launcher{lggr: logger.Sugared(lggr), registry: reg}, trigger, reg
+	}
 
 	t.Run("answering capability", func(t *testing.T) {
-		require.NoError(t, l.probeCapability(t.Context(), "healthy@1.0.0"))
+		t.Parallel()
+		l, _, _ := newLauncher(t)
+		require.NoError(t, l.probeCapability(t.Context(), capID))
 	})
 	t.Run("missing capability", func(t *testing.T) {
+		t.Parallel()
+		l, _, _ := newLauncher(t)
 		require.Error(t, l.probeCapability(t.Context(), "missing@1.0.0"))
 	})
 	t.Run("capability returning an error", func(t *testing.T) {
-		bad := &blockedInfoTrigger{
-			mockTrigger: newMockTrigger(capabilities.MustNewCapabilityInfo("broken@1.0.0", capabilities.CapabilityTypeTrigger, "broken")),
-		}
-		require.NoError(t, reg.Add(t.Context(), bad)) // Add needs a working Info
-		failure := error(assert.AnError)
-		bad.infoErr.Store(&failure)
-		require.ErrorIs(t, l.probeCapability(t.Context(), "broken@1.0.0"), assert.AnError)
+		t.Parallel()
+		l, trigger, _ := newLauncher(t)
+		failure := assert.AnError
+		trigger.infoErr.Store(&failure)
+		require.ErrorIs(t, l.probeCapability(t.Context(), capID), assert.AnError)
 	})
 	t.Run("removed capability", func(t *testing.T) {
-		require.NoError(t, reg.Remove(t.Context(), "healthy@1.0.0"))
-		require.Error(t, l.probeCapability(t.Context(), "healthy@1.0.0"))
+		t.Parallel()
+		l, _, reg := newLauncher(t)
+		require.NoError(t, reg.Remove(t.Context(), capID))
+		require.Error(t, l.probeCapability(t.Context(), capID))
 	})
 }
