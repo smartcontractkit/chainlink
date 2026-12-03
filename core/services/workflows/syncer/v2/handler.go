@@ -109,6 +109,11 @@ type eventHandler struct {
 	// disabled: its handler-facing methods are nil-receiver safe no-ops.
 	specMeter *SpecMeter
 
+	// meterRecordsEnabled gates the engines' compute usage records; meteringIdentity is the node's [Metering] dimensions.
+	meterRecordsEnabled bool
+	meteringIdentity    resourcemanager.DeploymentIdentity
+	usageEmitter        resourcemanager.Emitter
+
 	orgResolver    orgresolver.OrgResolver
 	secretsFetcher v2.SecretsFetcher
 	// localSecretOverrides is keyed by owner address; values are secret id -> secret value
@@ -199,6 +204,16 @@ func WithTriggerCoordinator(tc triggers.Coordinator) func(*eventHandler) {
 func WithBillingClient(client metering.BillingClient) func(*eventHandler) {
 	return func(e *eventHandler) {
 		e.billingClient = client
+	}
+}
+
+// WithUsageMetering enables compute usage records on the engines, delivered
+// through emitter; dep is the node's [Metering] dimensions.
+func WithUsageMetering(dep resourcemanager.DeploymentIdentity, emitter resourcemanager.Emitter) func(*eventHandler) {
+	return func(e *eventHandler) {
+		e.meterRecordsEnabled = true
+		e.meteringIdentity = dep
+		e.usageEmitter = emitter
 	}
 }
 
@@ -340,7 +355,7 @@ func WithModuleEngineVersion(v string) func(*eventHandler) {
 }
 
 type WorkflowArtifactsStore interface {
-	FetchWorkflowArtifacts(ctx context.Context, workflowID, binaryIdentifier, configIdentifier string, existingSpec *job.WorkflowSpec) ([]byte, []byte, error)
+	FetchWorkflowArtifacts(ctx context.Context, workflowID, binaryIdentifier, configIdentifier string) ([]byte, []byte, error)
 	GetWorkflowSpec(ctx context.Context, workflowID string) (*job.WorkflowSpec, error)
 	ListWorkflowSpecs(ctx context.Context) ([]*job.WorkflowSpec, error)
 	UpsertWorkflowSpec(ctx context.Context, spec *job.WorkflowSpec) (int64, error)
@@ -454,6 +469,10 @@ func (h *eventHandler) SetWorkflowDon(don commoncap.DON) {
 	h.specMeter.SetWorkflowDon(don)
 }
 
+func (h *eventHandler) myDonIDLabel() string {
+	return strconv.FormatUint(uint64(h.myDonID), 10)
+}
+
 func (h *eventHandler) close() error {
 	if h.moduleLRU != nil {
 		h.moduleLRU.Close()
@@ -521,11 +540,17 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 			platform.WorkflowRegistryAddress, h.workflowRegistryAddress,
 			platform.WorkflowRegistryChainSelector, h.workflowRegistryChainSelector,
 			platform.KeyWorkflowSource, payload.Source,
+			platform.KeyDonID, h.myDonIDLabel(),
+			platform.KeyWorkflowDonID, h.myDonIDLabel(),
+			platform.KeyShardIndex, strconv.FormatUint(uint64(h.myShardIndex), 10),
 		)
 		h.emitterMu.RUnlock()
 
 		var err error
 		defer func() {
+			if event.ShardTransition {
+				return
+			}
 			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(event.Name), payload.BinaryURL, payload.ConfigURL, customerFacingError(err)); err2 != nil {
 				h.lggr.Errorf("failed to emit status changed event: %+v", err2)
 			}
@@ -533,7 +558,9 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		err = h.workflowActivatedEvent(ctx, payload)
 		if err != nil {
 			h.lggr.Errorw("failed to handle workflow activated event", "error", err, "workflowID", wfID)
-			logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow activated event: %v", customerFacingError(err)), h.lggr)
+			if !event.ShardTransition {
+				logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow activated event: %v", customerFacingError(err)), h.lggr)
+			}
 			return err
 		}
 
@@ -564,11 +591,17 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 			platform.WorkflowRegistryAddress, h.workflowRegistryAddress,
 			platform.WorkflowRegistryChainSelector, h.workflowRegistryChainSelector,
 			platform.KeyWorkflowSource, payload.Source,
+			platform.KeyDonID, h.myDonIDLabel(),
+			platform.KeyWorkflowDonID, h.myDonIDLabel(),
+			platform.KeyShardIndex, strconv.FormatUint(uint64(h.myShardIndex), 10),
 		)
 		h.emitterMu.RUnlock()
 
 		var err error
 		defer func() {
+			if event.ShardTransition {
+				return
+			}
 			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(event.Name), payload.BinaryURL, payload.ConfigURL, customerFacingError(err)); err2 != nil {
 				h.lggr.Errorf("failed to emit status changed event: %+v", err2)
 			}
@@ -621,20 +654,29 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 			platform.WorkflowRegistryAddress, h.workflowRegistryAddress,
 			platform.WorkflowRegistryChainSelector, h.workflowRegistryChainSelector,
 			platform.KeyWorkflowSource, payload.Source,
+			platform.KeyDonID, h.myDonIDLabel(),
+			platform.KeyWorkflowDonID, h.myDonIDLabel(),
+			platform.KeyShardIndex, strconv.FormatUint(uint64(h.myShardIndex), 10),
 		)
 		h.emitterMu.RUnlock()
 
 		var herr error
 		defer func() {
+			if event.ShardTransition {
+				return
+			}
 			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(event.Name), "", "", herr); err2 != nil {
 				h.lggr.Errorf("failed to emit status changed event: %+v", err2)
 			}
 		}()
 
 		if herr = h.workflowDeletedEvent(ctx, payload, wfOwner); herr != nil {
-			if errors.Is(herr, ErrDrainInProgress) {
+			switch {
+			case event.ShardTransition:
+				// Shard moves are invisible to customers; the sync loop logs the failure.
+			case errors.Is(herr, ErrDrainInProgress):
 				logCustMsg(ctx, cma, fmt.Sprintf("workflow deletion deferred: %v", herr), h.lggr)
-			} else {
+			default:
 				logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow deleted event: %v", herr), h.lggr)
 			}
 			return herr
@@ -695,7 +737,7 @@ func (h *eventHandler) workflowRegisteredEvent(
 	spec, err := h.workflowArtifactsStore.GetWorkflowSpec(ctx, payload.WorkflowID.Hex())
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		newSpec, innerErr := h.createWorkflowSpec(ctx, payload, spec)
+		newSpec, innerErr := h.createWorkflowSpec(ctx, payload)
 		if innerErr != nil {
 			return innerErr
 		}
@@ -706,10 +748,9 @@ func (h *eventHandler) workflowRegisteredEvent(
 		spec = newSpec
 	case err != nil:
 		return fmt.Errorf("failed to get workflow spec: %w", err)
-	case spec.WorkflowID != payload.WorkflowID.Hex() ||
-		spec.WorkflowOwner != hex.EncodeToString(payload.WorkflowOwner) ||
+	case spec.WorkflowOwner != hex.EncodeToString(payload.WorkflowOwner) ||
 		spec.WorkflowName != payload.WorkflowName:
-		newSpec, innerErr := h.createWorkflowSpec(ctx, payload, spec)
+		newSpec, innerErr := h.createWorkflowSpec(ctx, payload)
 		if innerErr != nil {
 			return innerErr
 		}
@@ -723,7 +764,7 @@ func (h *eventHandler) workflowRegisteredEvent(
 		// Activating a paused tombstone: the artifact payload was cleared at
 		// pause time, so refetch and re-persist it. Level-neutral for metering
 		// (the registration generation was never released), so no delta.
-		newSpec, innerErr := h.createWorkflowSpec(ctx, payload, spec)
+		newSpec, innerErr := h.createWorkflowSpec(ctx, payload)
 		if innerErr != nil {
 			return innerErr
 		}
@@ -834,9 +875,7 @@ func toSpecStatus(s uint8) job.WorkflowSpecStatus {
 	}
 }
 
-// existingSpec is the workflow_specs_v2 row the caller already looked up for payload.WorkflowID
-// (nil if it's known not to exist).
-func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowRegisteredEvent, existingSpec *job.WorkflowSpec) (*job.WorkflowSpec, error) {
+func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowRegisteredEvent) (*job.WorkflowSpec, error) {
 	ctx, span := h.tracer.Start(ctx, "fetch_artifacts",
 		trace.WithAttributes(
 			attribute.String("component", "workflow_syncer"),
@@ -853,8 +892,15 @@ func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowR
 	ctx = contexts.WithCRE(ctx, contexts.CRE{Org: orgID, Owner: owner, Workflow: wfID})
 
 	// With Workflow Registry contract v2 the BinaryURL and ConfigURL are expected to be identifiers that put through the Storage Service.
-	decodedBinary, config, err := h.workflowArtifactsStore.FetchWorkflowArtifacts(ctx, wfID, payload.BinaryURL, payload.ConfigURL, existingSpec)
+	decodedBinary, config, err := h.workflowArtifactsStore.FetchWorkflowArtifacts(ctx, wfID, payload.BinaryURL, payload.ConfigURL)
 	if err != nil {
+		return nil, err
+	}
+
+	// The row is keyed by workflow ID alone and shared across sources, so artifacts
+	// that don't hash to the claimed ID must never be persisted: another source
+	// legitimately owning this ID would otherwise reuse them.
+	if _, err = verifyWorkflowID(payload.WorkflowOwner, payload.WorkflowName, decodedBinary, config, wfID); err != nil {
 		return nil, err
 	}
 
@@ -906,21 +952,40 @@ func (h *eventHandler) fetchOrganizationID(ctx context.Context, workflowOwner st
 	return organizationID, nil
 }
 
-// useCoordinatedEngine reads the CoordinatedEngine flag. A node without a
+// useCoordinatedEngine reads the CoordinatedEngine flags. A node without a
 // TriggerCoordinator always takes the legacy path. On a sharded node the
 // coordinated engine is wrapped in a ShardFailoverManager, which the
 // coordinator delivers through, so shard admission still applies.
+//
+// The deprecated node-wide flag, when open, selects the coordinated engine for
+// every workflow. Otherwise the per-workflow flag decides, resolved from ctx's
+// workflow, owner and org. A flag that cannot be evaluated counts as closed.
 func (h *eventHandler) useCoordinatedEngine(ctx context.Context, workflowID string) bool {
-	if h.triggerCoordinator == nil || h.featureFlags == nil || h.featureFlags.CoordinatedEngine == nil {
+	if h.triggerCoordinator == nil || h.featureFlags == nil {
 		return false
 	}
-	open, err := h.featureFlags.CoordinatedEngine.IsOpen(ctx)
+	return h.coordinatedEngineFlagOpen(ctx, workflowID, "CoordinatedEngineEnabled", h.featureFlags.CoordinatedEngineGlobal) ||
+		h.coordinatedEngineFlagOpen(ctx, workflowID, "PerWorkflow.CoordinatedEngineEnabled", h.featureFlags.CoordinatedEngine)
+}
+
+func (h *eventHandler) coordinatedEngineFlagOpen(ctx context.Context, workflowID, key string, flag limits.GateLimiter) bool {
+	if flag == nil {
+		return false
+	}
+	open, err := flag.IsOpen(ctx)
 	if err != nil {
-		h.lggr.Warnw("Could not evaluate CoordinatedEngine flag, falling back to the legacy engine",
-			"workflowID", workflowID, "err", err)
+		h.lggr.Warnw("Could not evaluate coordinated engine flag, treating it as closed",
+			"workflowID", workflowID, "key", key, "err", err)
 		return false
 	}
 	return open
+}
+
+// evictFeatureFlags drops the per-workflow flag state kept for a closed engine.
+func (h *eventHandler) evictFeatureFlags(workflowID string) {
+	if err := h.featureFlags.EvictWorkflow(workflowID); err != nil {
+		h.lggr.Errorw("Failed to evict workflow from feature flags", "workflowID", workflowID, "err", err)
+	}
 }
 
 // buildEngineConfig builds the module stack (local WASM module plus the
@@ -937,7 +1002,8 @@ func (h *eventHandler) buildEngineConfig(ctx context.Context, workflowID, owner 
 		MaxCompressedBinaryLimiter:           h.engineLimiters.WASMCompressedBinarySize,
 		MaxDecompressedBinaryLimiter:         h.engineLimiters.WASMBinarySize,
 		MaxResponseSizeLimiter:               h.engineLimiters.ExecutionResponse,
-		PendingCallsLimiter:                  h.engineLimiters.CapabilityConcurrency,
+		EnforceResponseSizeLimiter:           h.engineLimiters.ExecutionResponseSizeEnforced,
+		PendingCallsLimiter:                  h.engineLimiters.WASMModulePendingCalls,
 		EnableUserMetricsLimiter:             h.engineLimiters.UserMetricEnabled,
 		MaxUserMetricPayloadLimiter:          h.engineLimiters.UserMetricPayload,
 		MaxUserMetricNameLengthLimiter:       h.engineLimiters.UserMetricNameLength,
@@ -1014,21 +1080,23 @@ func (h *eventHandler) newEngine(ctx context.Context, workflowID, owner string, 
 	var manager *ShardFailoverManager
 	if h.shardingEnabled && h.dispatcher != nil {
 		manager = NewShardFailoverManager(ShardFailoverManagerConfig{
-			ShardingEnabled:         h.shardingEnabled,
-			MyDONID:                 h.myDonID,
-			MyShardIndex:            h.myShardIndex,
-			WorkflowID:              workflowID,
-			WorkflowOwner:           owner,
-			ShardResolver:           h.shardResolver,
-			ShardOrchestratorClient: h.shardOrchestratorClient,
-			ShardRoutingSteady:      h.shardRoutingSteady,
-			ShardDonLookup:          h.shardDonLookup,
-			DonSubscriber:           h.workflowDonSubscriber,
+			ShardingEnabled:            h.shardingEnabled,
+			MyDONID:                    h.myDonID,
+			MyShardIndex:               h.myShardIndex,
+			WorkflowID:                 workflowID,
+			WorkflowOwner:              owner,
+			ShardResolver:              h.shardResolver,
+			ShardOrchestratorClient:    h.shardOrchestratorClient,
+			ShardRoutingSteady:         h.shardRoutingSteady,
+			ShardOwnershipCheckTimeout: h.engineLimiters.ShardOwnershipCheckTimeout,
+			ShardDonLookup:             h.shardDonLookup,
+			DonSubscriber:              h.workflowDonSubscriber,
 			Failover: FailoverConfig{
 				ShardingFailoverGate:       h.engineLimiters.ShardingFailoverEnabled,
 				TimeoutBasedFailoverGate:   h.engineLimiters.TimeoutBasedFailover,
 				TimeoutBasedFailoverWindow: h.engineLimiters.TimeoutBasedFailoverWindow,
 				Communicator:               h.getShardFailoverComm(),
+				ExecutionConcurrency:       h.engineLimiters.ExecutionConcurrency,
 			},
 			Logger: h.lggr,
 		})
@@ -1121,6 +1189,7 @@ func (h *eventHandler) stopEngine(ctx context.Context, workflowID types.Workflow
 		if innerErr := e.Close(); innerErr != nil && !errors.Is(innerErr, services.ErrAlreadyStopped) {
 			return nil, fmt.Errorf("failed to close workflow engine: %w", innerErr)
 		}
+		h.evictFeatureFlags(workflowID.Hex())
 	}
 	return drainable, nil
 }
@@ -1241,6 +1310,7 @@ func (h *eventHandler) tryEngineCleanup(ctx context.Context, workflowID types.Wo
 	if err := e.Close(); err != nil && !errors.Is(err, services.ErrAlreadyStopped) {
 		return fmt.Errorf("failed to close workflow engine: %w", err)
 	}
+	h.evictFeatureFlags(workflowID.Hex())
 
 	h.cleanupModuleCache(workflowID.Hex())
 
@@ -1381,26 +1451,14 @@ func (h *eventHandler) prepareEngineInputs(ctx context.Context, spec *job.Workfl
 	// Free the hex-encoded binary string as it is not needed beyond this decode
 	spec.Workflow = ""
 
-	// Workflow Registry version >2 no longer handles secrets
-	secretsURL := ""
-
-	// Before running the engine, handle validations
-	// Workflow ID should match what is generated from the stored artifacts
 	ownerBytes, err := hex.DecodeString(spec.WorkflowOwner)
 	if err != nil {
 		return nil, nonRetryable(fmt.Errorf("failed to decode owner: %w", err))
 	}
 	configBytes := []byte(spec.Config)
-	hash, err := pkgworkflows.GenerateWorkflowID(ownerBytes, spec.WorkflowName, decodedBinary, configBytes, secretsURL)
+	wid, err := verifyWorkflowID(ownerBytes, spec.WorkflowName, decodedBinary, configBytes, spec.WorkflowID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate workflow id: %w", err)
-	}
-	wid, err := types.WorkflowIDFromHex(spec.WorkflowID)
-	if err != nil {
-		return nil, nonRetryable(fmt.Errorf("invalid workflow id: %w", err))
-	}
-	if !types.WorkflowID(hash).Equal(wid) {
-		return nil, nonRetryable(fmt.Errorf("workflowID mismatch: %s != %s", types.WorkflowID(hash).Hex(), wid.Hex()))
+		return nil, err
 	}
 
 	workflowName, err := types.NewWorkflowName(spec.WorkflowName)
@@ -1421,6 +1479,22 @@ func (h *eventHandler) prepareEngineInputs(ctx context.Context, spec *job.Workfl
 		config:       configBytes,
 		reconcileKey: reconcileKey,
 	}, nil
+}
+
+func verifyWorkflowID(owner []byte, name string, binary, config []byte, workflowID string) (types.WorkflowID, error) {
+	// Workflow Registry version >2 no longer handles secrets
+	hash, err := pkgworkflows.GenerateWorkflowID(owner, name, binary, config, "")
+	if err != nil {
+		return types.WorkflowID{}, fmt.Errorf("failed to generate workflow id: %w", err)
+	}
+	wid, err := types.WorkflowIDFromHex(workflowID)
+	if err != nil {
+		return types.WorkflowID{}, nonRetryable(fmt.Errorf("invalid workflow id: %w", err))
+	}
+	if !types.WorkflowID(hash).Equal(wid) {
+		return types.WorkflowID{}, nonRetryable(fmt.Errorf("workflowID mismatch: %s != %s", types.WorkflowID(hash).Hex(), wid.Hex()))
+	}
+	return wid, nil
 }
 
 // startEngine starts engine and waits for it to complete initialization
@@ -1531,6 +1605,9 @@ func (h *eventHandler) newV2EngineConfig(
 		WorkflowRegistryAddress:           h.workflowRegistryAddress,
 		WorkflowRegistryChainSelector:     h.workflowRegistryChainSelector,
 		OrgResolver:                       h.orgResolver,
+		MeterRecordsEnabled:               h.meterRecordsEnabled,
+		MeteringIdentity:                  h.meteringIdentity,
+		UsageEmitter:                      h.usageEmitter,
 		SecretsFetcher:                    h.secretsFetcher,
 		OverrideFetcher:                   h.overrideFetcherForOwner(owner),
 		DebugMode:                         h.debugMode,
@@ -1540,6 +1617,7 @@ func (h *eventHandler) newV2EngineConfig(
 		ShardOrchestratorClient: h.shardOrchestratorClient,
 		ShardingEnabled:         h.shardingEnabled,
 		MyDonID:                 h.myDonID,
+		ShardIndex:              h.myShardIndex,
 		ShardRoutingSteady:      h.shardRoutingSteady,
 		ShardResolver:           h.shardResolver,
 	}
@@ -1648,6 +1726,9 @@ func (h *eventHandler) EmitActivationAbandoned(
 		platform.WorkflowRegistryAddress, h.workflowRegistryAddress,
 		platform.WorkflowRegistryChainSelector, h.workflowRegistryChainSelector,
 		platform.KeyWorkflowSource, payload.Source,
+		platform.KeyDonID, h.myDonIDLabel(),
+		platform.KeyWorkflowDonID, h.myDonIDLabel(),
+		platform.KeyShardIndex, strconv.FormatUint(uint64(h.myShardIndex), 10),
 	)
 	h.emitterMu.RUnlock()
 

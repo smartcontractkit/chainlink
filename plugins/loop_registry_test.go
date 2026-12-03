@@ -46,6 +46,14 @@ func (m *mockCfgTracing) SamplingRatio() float64  { return 0.1 }
 func (m *mockCfgTracing) TLSCertPath() string     { return "/path/to/cert.pem" }
 func (m *mockCfgTracing) Mode() string            { return "tls" }
 
+type mockCfgApp struct {
+	coreconfig.AppConfig // nil; only ResourceAttributes is used
+}
+
+func (mockCfgApp) ResourceAttributes() map[string]string {
+	return map[string]string{"foo": "bar"}
+}
+
 type mockCfgTelemetry struct{}
 
 func (m mockCfgTelemetry) DurableEmitterMaxQueuePayloadBytes() int64 { return 1024 * 1024 }
@@ -116,6 +124,7 @@ func (m mockCfgTelemetry) MetricViewsDenyAttributes() []string {
 	return []string{"event_id"}
 }
 func (m mockCfgTelemetry) MetricCardinalityLimit() int { return 100000 }
+func (m mockCfgTelemetry) MetricExportBatchSize() int  { return 0 }
 
 func (m mockCfgTelemetry) PrometheusBridge() coreconfig.PrometheusBridge {
 	return mockPrometheusBridge{}
@@ -238,6 +247,7 @@ func TestLoopRegistry_Register(t *testing.T) {
 		cfgMercury:       mockCfgMercury,
 		cfgTracing:       mockCfgTracing,
 		cfgTelemetry:     mockCfgTelemetry,
+		cfgApp:           mockCfgApp{},
 		cfgMetering:      mockCfgMetering,
 	}
 
@@ -303,6 +313,7 @@ func TestLoopRegistry_Register(t *testing.T) {
 	require.Equal(t, []string{"event_id"}, envCfg.TelemetryMetricViewsDenyAttributes)
 	require.NotNil(t, envCfg.TelemetryMetricCardinalityLimit)
 	require.Equal(t, 100000, *envCfg.TelemetryMetricCardinalityLimit)
+	require.Equal(t, 0, envCfg.TelemetryMetricExportBatchSize)
 
 	require.Equal(t, "example.com/chip-ingress", envCfg.ChipIngressEndpoint)
 	require.False(t, envCfg.ChipIngressBatchEmitterEnabled)

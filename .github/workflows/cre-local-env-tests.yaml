@@ -26,6 +26,8 @@ on:
   pull_request:
     types: [labeled, synchronize]
 
+permissions: {}
+
 jobs:
   changes:
     runs-on:
@@ -42,6 +44,7 @@ jobs:
       deployment: false
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       should-run-tests: >-
         ${{
@@ -242,8 +245,6 @@ jobs:
 
       - name: Build capability binaries for swap
         shell: bash
-        env:
-          GOPRIVATE: "github.com/smartcontractkit/*"
         run: |
           mkdir -p core/scripts/cre/environment/binaries
           GOBIN=$(pwd)/core/scripts/cre/environment/binaries go tool loopinstall plugins/plugins.private.yaml
@@ -338,6 +339,8 @@ jobs:
     if: always() && github.event_name != 'pull_request' && (needs.test-cli.result == 'failure' || needs.test-cli.result == 'cancelled')
     needs: [test-cli]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
       - name: Check if job timed out or failed (not manually cancelled)
         id: check-timeout

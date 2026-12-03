@@ -62,6 +62,7 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/services/llo"
 	ocr3beholderwrapper "github.com/smartcontractkit/chainlink/v2/core/services/ocr3/beholderwrapper"
 	ocr3_1beholderwrapper "github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/beholderwrapper"
+	consensusqueue "github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue"
 	"github.com/smartcontractkit/chainlink/v2/core/services/periodicbackup"
 	"github.com/smartcontractkit/chainlink/v2/core/services/pg"
 	"github.com/smartcontractkit/chainlink/v2/core/services/versioning"
@@ -85,6 +86,7 @@ func metricViews() []sdkmetric.View {
 		ccvcommon.MetricViews(),
 		ocr3beholderwrapper.MetricViews(),
 		ocr3_1beholderwrapper.MetricViews(),
+		consensusqueue.MetricViews(),
 		gatewaynetwork.HTTPClientMetricViews(),
 		gatewaynetwork.WSConnectionMetricViews(),
 		gatewaymonitoring.MetricViews(),
@@ -135,12 +137,13 @@ func newBeholderClient(
 	lggr logger.Logger,
 	keyStore keystore.Master,
 	cfgTracing config.Tracing,
+	cfgApp config.AppConfig,
 	cfgTelemetry config.Telemetry,
 	csaPubKeyHex string,
 	beholderAuthHeaders map[string]string,
 ) (*beholder.Client, error) {
-	attributes := make([]attribute.KeyValue, 0, len(cfgTelemetry.ResourceAttributes()))
-	for k, v := range cfgTelemetry.ResourceAttributes() {
+	attributes := make([]attribute.KeyValue, 0, len(cfgApp.ResourceAttributes()))
+	for k, v := range cfgApp.ResourceAttributes() {
 		attributes = append(attributes, attribute.String(k, v))
 	}
 
@@ -159,26 +162,29 @@ func newBeholderClient(
 		ChipIngressEmitterGRPCEndpoint: cfgTelemetry.ChipIngressEndpoint(),
 		ChipIngressInsecureConnection:  cfgTelemetry.ChipIngressInsecureConnection(),
 		ChipIngressBatchEmitterEnabled: cfgTelemetry.ChipIngressBatchEmitterEnabled(),
-		ChipIngressBufferSize:          cfgTelemetry.ChipIngressBufferSize(),
-		ChipIngressMaxBatchSize:        cfgTelemetry.ChipIngressMaxBatchSize(),
-		ChipIngressMaxConcurrentSends:  cfgTelemetry.ChipIngressMaxConcurrentSends(),
-		ChipIngressSendInterval:        cfgTelemetry.ChipIngressSendInterval(),
-		ChipIngressSendTimeout:         cfgTelemetry.ChipIngressSendTimeout(),
-		ChipIngressDrainTimeout:        cfgTelemetry.ChipIngressDrainTimeout(),
-		ChipIngressMaxGRPCRequestSize:  cfgTelemetry.ChipIngressMaxGRPCRequestSize(),
-		ChipIngressLogger:              lggr,
-		LogStreamingEnabled:            cfgTelemetry.LogStreamingEnabled(),
-		LogLevel:                       cfgTelemetry.LogLevel(),
-		LogBatchProcessor:              cfgTelemetry.LogBatchProcessor(),
-		LogExportTimeout:               cfgTelemetry.LogExportTimeout(),
-		LogExportMaxBatchSize:          cfgTelemetry.LogExportMaxBatchSize(),
-		LogExportInterval:              cfgTelemetry.LogExportInterval(),
-		LogMaxQueueSize:                cfgTelemetry.LogMaxQueueSize(),
+		// TelemetryIngress.BeholderEnabled sends node telemetry through the per-domain emitters.
+		ChipDomainEmittersEnabled:     cfgApp.TelemetryIngress().BeholderEnabled(),
+		ChipIngressBufferSize:         cfgTelemetry.ChipIngressBufferSize(),
+		ChipIngressMaxBatchSize:       cfgTelemetry.ChipIngressMaxBatchSize(),
+		ChipIngressMaxConcurrentSends: cfgTelemetry.ChipIngressMaxConcurrentSends(),
+		ChipIngressSendInterval:       cfgTelemetry.ChipIngressSendInterval(),
+		ChipIngressSendTimeout:        cfgTelemetry.ChipIngressSendTimeout(),
+		ChipIngressDrainTimeout:       cfgTelemetry.ChipIngressDrainTimeout(),
+		ChipIngressMaxGRPCRequestSize: cfgTelemetry.ChipIngressMaxGRPCRequestSize(),
+		ChipIngressLogger:             lggr,
+		LogStreamingEnabled:           cfgTelemetry.LogStreamingEnabled(),
+		LogLevel:                      cfgTelemetry.LogLevel(),
+		LogBatchProcessor:             cfgTelemetry.LogBatchProcessor(),
+		LogExportTimeout:              cfgTelemetry.LogExportTimeout(),
+		LogExportMaxBatchSize:         cfgTelemetry.LogExportMaxBatchSize(),
+		LogExportInterval:             cfgTelemetry.LogExportInterval(),
+		LogMaxQueueSize:               cfgTelemetry.LogMaxQueueSize(),
 		// Due to OpenTelemetry semantics, histogram bucket boundaries must be set
 		// when the Beholder client is constructed.
 		MetricViews:               metricViews(),
 		MetricViewsDenyAttributes: cfgTelemetry.MetricViewsDenyAttributes(),
 		MetricCardinalityLimit:    cfgTelemetry.MetricCardinalityLimit(),
+		MetricExportBatchSize:     cfgTelemetry.MetricExportBatchSize(),
 	}
 
 	if cfgTracing.Enabled() {
@@ -268,14 +274,14 @@ func (s *Shell) configExitErr(validateFn func() error) cli.ExitCoder {
 
 // AppFactory implements the NewApplication method.
 type AppFactory interface {
-	NewApplication(ctx context.Context, cfg chainlink.GeneralConfig, appLggr logger.Logger, appRegisterer prometheus.Registerer, ds sqlutil.DataSource, keyStore keystore.Master) (chainlink.Application, error)
+	NewApplication(ctx context.Context, cfg chainlink.GeneralConfig, appLggr logger.Logger, appRegisterer prometheus.Registerer, ds sqlutil.DataSource, keyStore keystore.Master, beholderClient *beholder.Client) (chainlink.Application, error)
 }
 
 // ChainlinkAppFactory is used to create a new Application.
 type ChainlinkAppFactory struct{}
 
 // NewApplication returns a new instance of the node with the given config.
-func (n ChainlinkAppFactory) NewApplication(ctx context.Context, cfg chainlink.GeneralConfig, appLggr logger.Logger, appRegisterer prometheus.Registerer, ds sqlutil.DataSource, keyStore keystore.Master) (app chainlink.Application, err error) {
+func (n ChainlinkAppFactory) NewApplication(ctx context.Context, cfg chainlink.GeneralConfig, appLggr logger.Logger, appRegisterer prometheus.Registerer, ds sqlutil.DataSource, keyStore keystore.Master, beholderClient *beholder.Client) (app chainlink.Application, err error) {
 	err = migrate.SetMigrationENVVars(cfg.EVMConfigs())
 	if err != nil {
 		return nil, err
@@ -314,6 +320,7 @@ func (n ChainlinkAppFactory) NewApplication(ctx context.Context, cfg chainlink.G
 
 	return chainlink.NewApplication(ctx, chainlink.ApplicationOpts{
 		Opts:                   creOpts,
+		BeholderClient:         beholderClient,
 		Config:                 cfg,
 		DS:                     ds,
 		KeyStore:               keyStore,
