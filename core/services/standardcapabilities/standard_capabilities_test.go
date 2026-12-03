@@ -359,7 +359,7 @@ func TestStandardCapabilities_HealthFollowsPlugin(t *testing.T) {
 	t.Parallel()
 	newStd := func(pluginReady func() error) *StandardCapabilities {
 		std := NewStandardCapabilities(logger.TestLogger(t), "not/found/path/to/binary", "{}",
-			&capturingRegistrar{}, core.StandardCapabilitiesDependencies{})
+			&capturingRegistrar{}, &staticCapDonIDResolver{}, core.StandardCapabilitiesDependencies{})
 		std.pluginReady = pluginReady
 		return std
 	}
