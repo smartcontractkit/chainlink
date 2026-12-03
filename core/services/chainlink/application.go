@@ -634,7 +634,7 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 	case sessions.OIDCAuth:
 		var err2 error
 		authenticationProvider, err2 = oidcauth.NewOIDCAuthenticator(
-			opts.DS, cfg.WebServer().OIDC(), globalLogger, auditLogger,
+			opts.DS, cfg.WebServer().OIDC(), cfg.Insecure().DevWebServer(), globalLogger, auditLogger,
 		)
 		if err2 != nil {
 			return nil, errors.Wrap(err2, "NewApplication: failed to initialize OIDC Authentication module")
