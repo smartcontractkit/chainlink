@@ -431,21 +431,24 @@ func TestBuildConfigJSON(t *testing.T) {
 	})
 }
 
-func TestCountRunningByFamily(t *testing.T) {
+func TestCapabilityFamily(t *testing.T) {
 	t.Parallel()
 
-	none := countRunningByFamily(nil)
-	for _, family := range []string{"evm", "aptos", "stellar", "solana", "other"} {
-		assert.Contains(t, none, family, "every family is reported")
-		assert.Zero(t, none[family])
+	tests := []struct {
+		capID string
+		want  string
+	}{
+		{capID: "evm:ChainSelector:1@1.0.0", want: "evm"},
+		{capID: "aptos:ChainSelector:2@1.0.0", want: "aptos"},
+		{capID: "stellar:ChainSelector:3@1.0.0", want: "stellar"},
+		{capID: "solana:ChainSelector:4@1.0.0", want: "solana"},
+		{capID: "cron-trigger@1.0.0", want: "other"},
+		{capID: "other:thing@1.0.0", want: "other"},
+		{capID: "", want: "other"},
 	}
-
-	got := countRunningByFamily(map[string]*runningCapability{
-		"a": {capID: "evm:ChainSelector:1@1.0.0", donID: 1},
-		"b": {capID: "evm:ChainSelector:2@1.0.0", donID: 1},
-		"c": {capID: "solana:ChainSelector:3@1.0.0", donID: 1},
-		"d": {capID: "cron-trigger@1.0.0", donID: 1},
-		"e": {capID: "other:thing@1.0.0", donID: 1},
-	})
-	assert.Equal(t, map[string]int64{"evm": 2, "aptos": 0, "stellar": 0, "solana": 1, "other": 2}, got)
+	for _, tt := range tests {
+		if got := capabilityFamily(tt.capID); got != tt.want {
+			t.Errorf("capabilityFamily(%q) = %q, want %q", tt.capID, got, tt.want)
+		}
+	}
 }

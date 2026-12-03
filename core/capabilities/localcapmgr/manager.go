@@ -136,6 +136,7 @@ func (m *localCapabilityManager) Close() error {
 				m.lggr.Errorw("Failed to stop capability on shutdown", "key", key, "error", err)
 				errs = append(errs, err)
 			}
+			m.metrics.recordRunning(context.Background(), rc.capID, rc.donID, false)
 		}
 		m.runningCapabilities = make(map[string]*runningCapability)
 		m.lggr.Info("LocalCapabilityManager stopped")
@@ -187,6 +188,7 @@ func (m *localCapabilityManager) Reconcile(
 				m.lggr.Errorw("Failed to stop removed capability", "capID", rc.capID, "donID", rc.donID, "error", err)
 			}
 			m.metrics.recordStop(ctx, rc.capID)
+			m.metrics.recordRunning(ctx, rc.capID, rc.donID, false)
 			delete(m.runningCapabilities, key)
 		}
 	}
@@ -214,12 +216,13 @@ func (m *localCapabilityManager) Reconcile(
 		rc, err := m.startCapability(ctx, info)
 		if err != nil {
 			m.lggr.Errorw("Failed to start capability", "capID", info.capID, "donID", info.donID, "error", err)
+			// 0 covers a failed restart after a config change and makes a capability that never started visible.
+			m.metrics.recordRunning(ctx, info.capID, info.donID, false)
 			continue
 		}
 		m.runningCapabilities[key] = rc
 	}
 
-	m.metrics.recordRunning(ctx, countRunningByFamily(m.runningCapabilities))
 	var onchainCount, offchainCount int64
 	for _, rc := range m.runningCapabilities {
 		if rc.useOffchain {
@@ -308,6 +311,7 @@ func (m *localCapabilityManager) startCapability(ctx context.Context, info *capa
 
 	duration := time.Since(start)
 	m.metrics.recordLaunch(ctx, info.capID, duration)
+	m.metrics.recordRunning(ctx, info.capID, info.donID, true)
 	m.lggr.Infow("Started capability",
 		"capID", info.capID, "donID", info.donID,
 		"duration", duration, "configHash", info.configHash)
