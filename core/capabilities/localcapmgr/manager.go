@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
@@ -93,9 +95,9 @@ type localCapabilityManager struct {
 type NewServicesFn func(ctx context.Context, capID string, donID uint32, command string, configJSON string, ocr3Config *ocrtypes.ContractConfig) ([]job.ServiceCtx, error)
 
 // useOffchainRegistry is the cutover gate. When false (default), the offchain registry passed to
-// Reconcile is used for cross-validation telemetry only.
-func NewLocalCapabilityManager(lggr logger.Logger, localCfg config.LocalCapabilities, newServicesFn NewServicesFn, useOffchainRegistry bool) (LocalCapabilityManager, error) {
-	metrics, err := newMetrics()
+// Reconcile is used for cross-validation telemetry only. meter receives the manager's metrics; nil disables them.
+func NewLocalCapabilityManager(lggr logger.Logger, localCfg config.LocalCapabilities, newServicesFn NewServicesFn, useOffchainRegistry bool, meter metric.Meter) (LocalCapabilityManager, error) {
+	metrics, err := newMetrics(meter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create local capability manager metrics: %w", err)
 	}
@@ -134,6 +136,7 @@ func (m *localCapabilityManager) Close() error {
 				m.lggr.Errorw("Failed to stop capability on shutdown", "key", key, "error", err)
 				errs = append(errs, err)
 			}
+			m.metrics.recordRunning(context.Background(), rc.capID, rc.donID, false)
 		}
 		m.runningCapabilities = make(map[string]*runningCapability)
 		m.lggr.Info("LocalCapabilityManager stopped")
@@ -185,6 +188,7 @@ func (m *localCapabilityManager) Reconcile(
 				m.lggr.Errorw("Failed to stop removed capability", "capID", rc.capID, "donID", rc.donID, "error", err)
 			}
 			m.metrics.recordStop(ctx, rc.capID)
+			m.metrics.recordRunning(ctx, rc.capID, rc.donID, false)
 			delete(m.runningCapabilities, key)
 		}
 	}
@@ -212,12 +216,13 @@ func (m *localCapabilityManager) Reconcile(
 		rc, err := m.startCapability(ctx, info)
 		if err != nil {
 			m.lggr.Errorw("Failed to start capability", "capID", info.capID, "donID", info.donID, "error", err)
+			// 0 covers a failed restart after a config change and makes a capability that never started visible.
+			m.metrics.recordRunning(ctx, info.capID, info.donID, false)
 			continue
 		}
 		m.runningCapabilities[key] = rc
 	}
 
-	m.metrics.recordRunning(ctx, countRunningByFamily(m.runningCapabilities))
 	var onchainCount, offchainCount int64
 	for _, rc := range m.runningCapabilities {
 		if rc.useOffchain {
@@ -306,6 +311,7 @@ func (m *localCapabilityManager) startCapability(ctx context.Context, info *capa
 
 	duration := time.Since(start)
 	m.metrics.recordLaunch(ctx, info.capID, duration)
+	m.metrics.recordRunning(ctx, info.capID, info.donID, true)
 	m.lggr.Infow("Started capability",
 		"capID", info.capID, "donID", info.donID,
 		"duration", duration, "configHash", info.configHash)
