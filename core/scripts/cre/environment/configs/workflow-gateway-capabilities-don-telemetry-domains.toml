@@ -76,18 +76,16 @@
       BeholderEnabled = true
 
       # CRE requires a selector for every deployed blockchain, so the unsupported
-      # chain exists only in the node config. It reads the second Anvil through its
-      # host URL (distinct from the generated container URL) without checking its
-      # real chain ID. Telemetry lookup rejects 4337 and counts the head-report drop.
+      # chain exists only in the node config. The test starts a separate Anvil on
+      # host port 8548 with chain ID 4337; telemetry lookup rejects that chain and
+      # counts the head-report drop.
       [[EVM]]
       ChainID = "4337"
       AutoCreateKey = true
-      [EVM.NodePool]
-      VerifyChainID = false
       [[EVM.Nodes]]
       Name = "unsupported-telemetry"
-      WSURL = "ws://host.docker.internal:8546"
-      HTTPURL = "http://host.docker.internal:8546"
+      WSURL = "ws://host.docker.internal:8548"
+      HTTPURL = "http://host.docker.internal:8548"
       """
 
 [[nodesets]]

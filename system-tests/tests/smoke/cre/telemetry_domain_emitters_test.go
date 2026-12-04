@@ -7,8 +7,12 @@ import (
 	"time"
 
 	"github.com/cloudevents/sdk-go/binding/format/protobuf/v2/pb"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	tc "github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
 	"google.golang.org/grpc/metadata"
 
 	chainselectors "github.com/smartcontractkit/chain-selectors"
@@ -26,9 +30,32 @@ type noAckEvent struct {
 
 //nolint:paralleltest // uses the shared environment
 func Test_CRE_TelemetryManagerDomainEmitters(t *testing.T) {
+	startUnsupportedTelemetryAnvil(t)
 	testEnv := t_helpers.SetupTestEnvironmentWithConfig(t,
 		t_helpers.GetTestConfig(t, "/configs/workflow-gateway-capabilities-don-telemetry-domains.toml"))
 	ExecuteTelemetryDomainEmittersTest(t, testEnv)
+}
+
+// startUnsupportedTelemetryAnvil provides a real RPC endpoint whose chain ID is
+// absent from chain-selectors. It must start before the CRE nodes load their config.
+func startUnsupportedTelemetryAnvil(t *testing.T) {
+	t.Helper()
+	container, err := tc.GenericContainer(context.Background(), tc.GenericContainerRequest{
+		ContainerRequest: tc.ContainerRequest{
+			Image:        "ghcr.io/foundry-rs/foundry:stable",
+			Entrypoint:   []string{"anvil", "--host", "0.0.0.0", "--chain-id", "4337", "-b", "0.5", "--mixed-mining"},
+			ExposedPorts: []string{"8545/tcp"},
+			HostConfigModifier: func(hc *container.HostConfig) {
+				hc.PortBindings = network.PortMap{
+					network.MustParsePort("8545/tcp"): []network.PortBinding{{HostPort: "8548"}},
+				}
+			},
+			WaitingFor: wait.ForListeningPort("8545/tcp"),
+		},
+		Started: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 }
 
 // ExecuteTelemetryDomainEmittersTest proves the node side of the new telemetry
@@ -101,8 +128,9 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, _ *ttypes.TestEnvironment)
 
 	// The per-event contract (INFOPLAT-19715 acceptance criteria).
 	wantExtensions := []string{
-		"legacytelemetry", "telemetrytype", "chainselector", "networkname",
-		"contractid", "csapublickey", "partitionkey", "sentat", "recordedtime",
+		"datacontenttype", "seqnum", "time", "legacytelemetry", "telemetrytype",
+		"chainselector", "networkname", "contractid", "csapublickey", "partitionkey",
+		"sentat", "recordedtime",
 	}
 	for _, e := range events {
 		assert.Equal(t, "ccip", e.domain, "chainlink-domain header must match the job's domain")
