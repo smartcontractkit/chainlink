@@ -30,7 +30,7 @@ func fullSpec() map[string]any {
 }
 
 func solanaSpec() map[string]any {
-	return map[string]any{"chainId": "genesis", "network": "solana", "creForwarderAddress": "Prog1", "creForwarderState": "State1"}
+	return map[string]any{"creForwarderAddress": "Prog1", "creForwarderState": "State1"}
 }
 
 // payload marshals with EmitDefaultValues, so localOnly: false is stated.
@@ -49,10 +49,11 @@ func TestValidateChainCapabilityEntries_AcceptsChainEntries(t *testing.T) {
 	t.Parallel()
 	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
 		"workflow": {
-			testEVMCap:   chainSpec(t, fullSpec()),
-			testAptosCap: chainSpec(t, map[string]any{"chainId": "4", "network": "aptos", "creForwarderAddress": "0xa", "isLocal": false}),
-			testStellar:  chainSpec(t, map[string]any{"chainId": "net", "network": "stellar", "creForwarderAddress": "C1"}),
-			"cron@1.0.0": {}, // other capabilities are not checked
+			testEVMCap:    chainSpec(t, fullSpec()),
+			testAptosCap:  chainSpec(t, map[string]any{"chainId": "4", "network": "aptos", "creForwarderAddress": "0xa", "isLocal": false}),
+			testStellar:   chainSpec(t, map[string]any{"chainId": "net", "network": "stellar", "creForwarderAddress": "C1"}),
+			testSolanaCap: chainSpec(t, solanaSpec()),
+			"cron@1.0.0":  {}, // other capabilities are not checked
 		},
 	})
 	require.NoError(t, ValidateChainCapabilityEntries(raw))
@@ -80,16 +81,48 @@ func TestValidateChainCapabilityEntries_LocalOnlyMustNotBeTrue(t *testing.T) {
 	assert.Contains(t, err.Error(), "localOnly must be false")
 }
 
-func TestValidateChainCapabilityEntries_RequiresSpecConfigKeys(t *testing.T) {
+func TestValidateChainCapabilityEntries_RequiresForwarder(t *testing.T) {
 	t.Parallel()
 	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
 		"workflow": {testEVMCap: chainSpec(t, map[string]any{"chainId": "1337"})},
 	})
 	err := ValidateChainCapabilityEntries(raw)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `missing "network"`)
 	assert.Contains(t, err.Error(), `missing "creForwarderAddress"`)
-	assert.NotContains(t, err.Error(), `missing "chainId"`)
+	assert.NotContains(t, err.Error(), `missing "chainId"`, "chainId is derived from the ID by the node")
+	assert.NotContains(t, err.Error(), `missing "network"`, "network is derived from the ID by the node")
+}
+
+func TestValidateChainCapabilityEntries_ChainIDAndNetworkAreOptional(t *testing.T) {
+	t.Parallel()
+	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		"workflow": {
+			testEVMCap:   chainSpec(t, map[string]any{"creForwarderAddress": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"}),
+			testAptosCap: chainSpec(t, map[string]any{"creForwarderAddress": "0xa"}),
+		},
+	})
+	require.NoError(t, ValidateChainCapabilityEntries(raw))
+}
+
+func TestValidateChainCapabilityEntries_ChainIDAndNetworkMustMatchTheID(t *testing.T) {
+	t.Parallel()
+	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		"workflow": {
+			testEVMCap:   chainSpec(t, map[string]any{"chainId": "1", "network": "evm", "creForwarderAddress": "0xa"}),
+			testAptosCap: chainSpec(t, map[string]any{"chainId": "4", "network": "evm", "creForwarderAddress": "0xa"}),
+		},
+	})
+	err := ValidateChainCapabilityEntries(raw)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `chainId "1" does not match the capability ID (want "1337")`)
+	assert.Contains(t, err.Error(), `network "evm" does not match the capability ID (want "aptos")`)
+	assert.NotContains(t, err.Error(), `chainId "4"`, "the aptos chain ID matches")
+
+	// An integral chainId, as the EVM entry helper writes it, is compared as a number.
+	m, err := values.WrapMap(map[string]any{"chainId": int64(1337), "creForwarderAddress": "0xa"})
+	require.NoError(t, err)
+	cfg := &capabilitiespb.CapabilityConfig{SpecConfig: values.ProtoMap(m)}
+	require.NoError(t, ValidateChainCapabilityEntries(payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{"workflow": {testEVMCap: cfg}})))
 }
 
 func TestValidateChainCapabilityEntries_SolanaRules(t *testing.T) {
@@ -105,6 +138,15 @@ func TestValidateChainCapabilityEntries_SolanaRules(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `missing "creForwarderState"`)
 	assert.Contains(t, err.Error(), `must not set "transmitter"`)
+
+	// a chainId that contradicts the capability ID is refused; chainId may be omitted
+	wrong := solanaSpec()
+	wrong["chainId"] = "not-this-chain"
+	err = ValidateChainCapabilityEntries(payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		"workflow": {testSolanaCap: chainSpec(t, wrong)},
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match the capability ID")
 }
 
 func TestValidateChainCapabilityEntries_RejectsMalformedIDs(t *testing.T) {

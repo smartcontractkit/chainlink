@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	chainselectors "github.com/smartcontractkit/chain-selectors"
+
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
+	valuespb "github.com/smartcontractkit/chainlink-protos/cre/go/values/pb"
 )
 
 // Chain capabilities (EVM, Aptos, Stellar, Solana) launch from the offchain capabilities registry payload
@@ -22,12 +26,16 @@ import (
 const solanaFamily = "solana"
 
 // chainCapabilityIDPattern matches the registry launch chain capability IDs, for example
-// "evm:ChainSelector:3379446385462418246@1.0.0".
-var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar|solana):ChainSelector:[0-9]+@[^@\s]+$`)
+// "evm:ChainSelector:3379446385462418246@1.0.0". The groups are the family and the chain selector.
+var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar|solana):ChainSelector:([0-9]+)@[^@\s]+$`)
+
+// chainFamilyPrefixes are the families whose entries are checked. Entries of other capabilities are not.
+var chainFamilyPrefixes = []string{"evm:", "aptos:", "stellar:", "solana:"}
 
 // requiredChainSpecConfigKeys are the spec_config keys every chain capability needs to launch from
-// the registry alone: the chain, the network and the CRE forwarder it writes reports to.
-var requiredChainSpecConfigKeys = []string{"chainId", "network", "creForwarderAddress"}
+// the registry alone: the CRE forwarder it writes reports to. chainId and network are not required:
+// the node derives them from the capability ID when they are missing.
+var requiredChainSpecConfigKeys = []string{"creForwarderAddress"}
 
 // solanaRequiredSpecConfigKey is the CRE forwarder state account, which Solana needs besides the program
 // address (creForwarderAddress). solanaPerNodeSpecConfigKey is per node: the node fills it from its own
@@ -38,8 +46,8 @@ const (
 )
 
 func isChainFamilyID(capID string) bool {
-	for _, family := range []string{"evm", "aptos", "stellar", solanaFamily} {
-		if strings.HasPrefix(capID, family+":") {
+	for _, prefix := range chainFamilyPrefixes {
+		if strings.HasPrefix(capID, prefix) {
 			return true
 		}
 	}
@@ -53,8 +61,10 @@ func isChainFamilyID(capID string) bool {
 //   - localOnly not true: the onchain value is false, and the payload must match it. Omitted means
 //     false (protojson drops false when it marshals), so an explicit "localOnly": false is not
 //     required,
-//   - a spec_config with chainId, network and creForwarderAddress; for solana: also creForwarderState,
-//     and no transmitter (per node).
+//   - a spec_config with creForwarderAddress; for solana: also creForwarderState, and no transmitter
+//     (per node),
+//   - chainId and network, when present, matching the capability ID. They may be omitted: the node
+//     derives them from the ID.
 //
 // Entries of other capabilities are not checked. All problems are reported together.
 func ValidateChainCapabilityEntries(raw string) error {
@@ -71,7 +81,8 @@ func ValidateChainCapabilityEntries(raw string) error {
 				continue
 			}
 			where := fmt.Sprintf("dons[%q].capabilities[%q]", donName, capID)
-			if !chainCapabilityIDPattern.MatchString(capID) {
+			match := chainCapabilityIDPattern.FindStringSubmatch(capID)
+			if match == nil {
 				problems = append(problems, fmt.Errorf("%s: malformed chain capability ID, want <evm|aptos|stellar|solana>:ChainSelector:<n>@<version>", where))
 				continue
 			}
@@ -85,7 +96,7 @@ func ValidateChainCapabilityEntries(raw string) error {
 					problems = append(problems, fmt.Errorf("%s: spec_config is missing %q", where, key))
 				}
 			}
-			if strings.HasPrefix(capID, solanaFamily+":") {
+			if match[1] == solanaFamily {
 				if _, ok := fields[solanaRequiredSpecConfigKey]; !ok {
 					problems = append(problems, fmt.Errorf("%s: spec_config is missing %q", where, solanaRequiredSpecConfigKey))
 				}
@@ -93,9 +104,73 @@ func ValidateChainCapabilityEntries(raw string) error {
 					problems = append(problems, fmt.Errorf("%s: spec_config must not set %q: it is per node and the node fills it from its Solana key", where, solanaPerNodeSpecConfigKey))
 				}
 			}
+			problems = append(problems, checkChainIdentity(where, match[1], match[2], fields)...)
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// checkChainIdentity checks the chainId and network of a spec_config, when set, against the capability ID.
+// A chain selector the chain-selectors library does not know is not checked.
+func checkChainIdentity(where, family, selector string, fields map[string]*valuespb.Value) []error {
+	var problems []error
+	if v, ok := fields["network"]; ok {
+		if got := specScalar(v); got != family {
+			problems = append(problems, fmt.Errorf("%s: spec_config network %q does not match the capability ID (want %q)", where, got, family))
+		}
+	}
+	if v, ok := fields["chainId"]; ok {
+		sel, err := strconv.ParseUint(selector, 10, 64)
+		if err != nil {
+			return problems
+		}
+		want, known := chainIDForSelector(family, sel)
+		if got := specScalar(v); known && got != want {
+			problems = append(problems, fmt.Errorf("%s: spec_config chainId %q does not match the capability ID (want %q)", where, got, want))
+		}
+	}
+	return problems
+}
+
+// chainIDForSelector returns the chain ID of a chain selector of the given family.
+func chainIDForSelector(family string, selector uint64) (string, bool) {
+	switch family {
+	case "evm":
+		id, err := chainselectors.GetChainIDFromSelector(selector)
+		return id, err == nil
+	case "aptos":
+		for id, sel := range chainselectors.AptosChainIdToChainSelector() {
+			if sel == selector {
+				return strconv.FormatUint(id, 10), true
+			}
+		}
+	case "stellar":
+		for id, sel := range chainselectors.StellarChainIdToChainSelector() {
+			if sel == selector {
+				return id, true
+			}
+		}
+	case solanaFamily:
+		for id, sel := range chainselectors.SolanaChainIdToChainSelector() {
+			if sel == selector {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+// specScalar renders a string or integer spec_config value, so a numeric chainId compares with the
+// string the selector tables hold. Other kinds render empty.
+func specScalar(v *valuespb.Value) string {
+	switch v.GetValue().(type) {
+	case *valuespb.Value_StringValue:
+		return v.GetStringValue()
+	case *valuespb.Value_Int64Value:
+		return strconv.FormatInt(v.GetInt64Value(), 10)
+	default:
+		return ""
+	}
 }
 
 // parsePayload strictly decodes a payload: an unknown field is an error, as on the node.
@@ -117,4 +192,31 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// BuildCapabilitiesRegistryPayload assembles the proto-JSON offchain capabilities registry payload
+// (what CapabilitiesRegistryJob.OffchainConfig carries) from DON name -> capability ID -> config. DON
+// names are the onchain DON names. Versions must strictly increase for an environment; the caller owns
+// that. Chain capability entries are checked with ValidateChainCapabilityEntries, so a malformed one
+// fails here rather than on the nodes. The payload is marshalled with the same plain protojson the CLD
+// compiler uses.
+func BuildCapabilitiesRegistryPayload(domain, env string, version uint64, dons map[string]map[string]*capabilitiespb.CapabilityConfig) (string, error) {
+	reg := &capabilitiespb.OffchainCapabilitiesRegistry{
+		Domain:  domain,
+		Env:     env,
+		Version: version,
+		Dons:    make(map[string]*capabilitiespb.DONConfig, len(dons)),
+	}
+	for donName, caps := range dons {
+		reg.Dons[donName] = &capabilitiespb.DONConfig{Capabilities: caps}
+	}
+
+	out, err := protojson.Marshal(reg)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal offchain capabilities registry: %w", err)
+	}
+	if err = ValidateChainCapabilityEntries(string(out)); err != nil {
+		return "", err
+	}
+	return string(out), nil
 }

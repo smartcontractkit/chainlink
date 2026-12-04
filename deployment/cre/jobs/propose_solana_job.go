@@ -151,6 +151,29 @@ func validateSolanaJobCommonFields(environment, domain, zone, donName string, ch
 	return nil
 }
 
+// validateSolanaOverride checks one Solana capability override against what the chain, the network and the
+// forwarder accounts resolve to. label names the node or chain in error messages. The job-spec changeset
+// and the registry payload entry share it, so both accept the same inputs.
+func validateSolanaOverride(ov SolanaOverrideDefaultCfg, chainIDStr, programAddr, stateAddr, label string) error {
+	if ov.ChainID != "" && ov.ChainID != chainIDStr {
+		return fmt.Errorf(
+			"chainID in override config (%s) does not match chainID from chain selector (%s) for node %s; "+
+				"this field is auto-populated and can be omitted",
+			ov.ChainID, chainIDStr, label,
+		)
+	}
+	if err := validateOverrideNetwork(ov.Network, solanaNetwork, label); err != nil {
+		return err
+	}
+	if err := validateOverrideForwarder(ov.CREForwarderAddress, programAddr, label); err != nil {
+		return err
+	}
+	if err := validateOverrideForwarder(ov.CREForwarderState, stateAddr, label); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (u ProposeSolanaJobSpec) VerifyPreconditions(e cldf.Environment, input ProposeSolanaJobSpecInput) error {
 	if len(input.SolanaCapabilityInputs) == 0 {
 		return errors.New("at least one solana capability input is required")
@@ -215,21 +238,7 @@ func (u ProposeSolanaJobSpec) VerifyPreconditions(e cldf.Environment, input Prop
 	}
 
 	for _, solIn := range input.SolanaCapabilityInputs {
-		ov := solIn.OverrideDefaultCfg
-		if ov.ChainID != "" && ov.ChainID != chainIDStr {
-			return fmt.Errorf(
-				"chainID in override config (%s) does not match chainID from chain selector (%s) for node %s; "+
-					"this field is auto-populated and can be omitted",
-				ov.ChainID, chainIDStr, solIn.NodeID,
-			)
-		}
-		if err := validateOverrideNetwork(ov.Network, solanaNetwork, solIn.NodeID); err != nil {
-			return err
-		}
-		if err := validateOverrideForwarder(ov.CREForwarderAddress, programAddr, solIn.NodeID); err != nil {
-			return err
-		}
-		if err := validateOverrideForwarder(ov.CREForwarderState, stateAddr, solIn.NodeID); err != nil {
+		if err := validateSolanaOverride(solIn.OverrideDefaultCfg, chainIDStr, programAddr, stateAddr, solIn.NodeID); err != nil {
 			return err
 		}
 	}
