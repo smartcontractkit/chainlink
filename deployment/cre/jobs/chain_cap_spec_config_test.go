@@ -37,8 +37,8 @@ func TestEVMCapabilityEntry(t *testing.T) {
 	assert.False(t, entry.Config.GetLocalOnly())
 
 	fields := entry.Config.GetSpecConfig().GetFields()
-	assert.NotContains(t, fields, "chainId", "the node derives it from the capability ID")
-	assert.NotContains(t, fields, "network", "the node derives it from the capability ID")
+	assert.Equal(t, int64(11155111), fields["chainId"].GetInt64Value(), "chainId from the selector, kept integral")
+	assert.Equal(t, "evm", fields["network"].GetStringValue())
 	assert.Equal(t, testForwarder, fields["creForwarderAddress"].GetStringValue())
 	assert.Equal(t, int64(15*time.Second), fields["deltaStage"].GetInt64Value())
 	assert.Equal(t, int64(200), fields["forwarderLookbackBlocks"].GetInt64Value())
@@ -69,7 +69,7 @@ func TestEVMCapabilityEntry_OverridesAndNodeAddress(t *testing.T) {
 }
 
 // The payload entry and the job-spec changeset build their config from the same function, so the shared
-// spec_config is the job-spec config minus the per-node fields and the ones the node derives.
+// spec_config is the job-spec config minus the per-node fields.
 func TestEVMCapabilityEntry_MatchesJobSpecConfig(t *testing.T) {
 	t.Parallel()
 	sel := chainselectors.ETHEREUM_TESTNET_SEPOLIA.Selector
@@ -85,8 +85,6 @@ func TestEVMCapabilityEntry_MatchesJobSpecConfig(t *testing.T) {
 	require.NoError(t, err)
 	var want map[string]any
 	require.NoError(t, json.Unmarshal(raw, &want))
-	delete(want, "chainId") // the node derives these from the capability ID
-	delete(want, "network")
 
 	got := entry.Config.GetSpecConfig().GetFields()
 	require.Len(t, got, len(want))
