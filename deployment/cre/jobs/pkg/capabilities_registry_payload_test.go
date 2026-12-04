@@ -30,7 +30,8 @@ func fullSpec() map[string]any {
 }
 
 func solanaSpec() map[string]any {
-	return map[string]any{"creForwarderAddress": "Prog1", "creForwarderState": "State1"}
+	id, _ := chainIDForSelector("solana", 124615329519749607)
+	return map[string]any{"chainId": id, "network": "solana", "creForwarderAddress": "Prog1", "creForwarderState": "State1"}
 }
 
 // payload marshals with EmitDefaultValues, so localOnly: false is stated.
@@ -81,27 +82,16 @@ func TestValidateChainCapabilityEntries_LocalOnlyMustNotBeTrue(t *testing.T) {
 	assert.Contains(t, err.Error(), "localOnly must be false")
 }
 
-func TestValidateChainCapabilityEntries_RequiresForwarder(t *testing.T) {
+func TestValidateChainCapabilityEntries_RequiresSpecConfigKeys(t *testing.T) {
 	t.Parallel()
 	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
 		"workflow": {testEVMCap: chainSpec(t, map[string]any{"chainId": "1337"})},
 	})
 	err := ValidateChainCapabilityEntries(raw)
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), `missing "network"`)
 	assert.Contains(t, err.Error(), `missing "creForwarderAddress"`)
-	assert.NotContains(t, err.Error(), `missing "chainId"`, "chainId is derived from the ID by the node")
-	assert.NotContains(t, err.Error(), `missing "network"`, "network is derived from the ID by the node")
-}
-
-func TestValidateChainCapabilityEntries_ChainIDAndNetworkAreOptional(t *testing.T) {
-	t.Parallel()
-	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
-		"workflow": {
-			testEVMCap:   chainSpec(t, map[string]any{"creForwarderAddress": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"}),
-			testAptosCap: chainSpec(t, map[string]any{"creForwarderAddress": "0xa"}),
-		},
-	})
-	require.NoError(t, ValidateChainCapabilityEntries(raw))
+	assert.NotContains(t, err.Error(), `missing "chainId"`)
 }
 
 func TestValidateChainCapabilityEntries_ChainIDAndNetworkMustMatchTheID(t *testing.T) {
@@ -119,7 +109,7 @@ func TestValidateChainCapabilityEntries_ChainIDAndNetworkMustMatchTheID(t *testi
 	assert.NotContains(t, err.Error(), `chainId "4"`, "the aptos chain ID matches")
 
 	// An integral chainId, as the EVM entry helper writes it, is compared as a number.
-	m, err := values.WrapMap(map[string]any{"chainId": int64(1337), "creForwarderAddress": "0xa"})
+	m, err := values.WrapMap(map[string]any{"chainId": int64(1337), "network": "evm", "creForwarderAddress": "0xa"})
 	require.NoError(t, err)
 	cfg := &capabilitiespb.CapabilityConfig{SpecConfig: values.ProtoMap(m)}
 	require.NoError(t, ValidateChainCapabilityEntries(payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{"workflow": {testEVMCap: cfg}})))

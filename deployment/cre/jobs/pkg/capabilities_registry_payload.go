@@ -33,9 +33,8 @@ var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar|solana):C
 var chainFamilyPrefixes = []string{"evm:", "aptos:", "stellar:", "solana:"}
 
 // requiredChainSpecConfigKeys are the spec_config keys every chain capability needs to launch from
-// the registry alone: the CRE forwarder it writes reports to. chainId and network are not required:
-// the node derives them from the capability ID when they are missing.
-var requiredChainSpecConfigKeys = []string{"creForwarderAddress"}
+// the registry alone: the chain, the network and the CRE forwarder it writes reports to.
+var requiredChainSpecConfigKeys = []string{"chainId", "network", "creForwarderAddress"}
 
 // solanaRequiredSpecConfigKey is the CRE forwarder state account, which Solana needs besides the program
 // address (creForwarderAddress). solanaPerNodeSpecConfigKey is per node: the node fills it from its own
@@ -61,10 +60,9 @@ func isChainFamilyID(capID string) bool {
 //   - localOnly not true: the onchain value is false, and the payload must match it. Omitted means
 //     false (protojson drops false when it marshals), so an explicit "localOnly": false is not
 //     required,
-//   - a spec_config with creForwarderAddress; for solana: also creForwarderState, and no transmitter
-//     (per node),
-//   - chainId and network, when present, matching the capability ID. They may be omitted: the node
-//     derives them from the ID.
+//   - a spec_config with chainId, network and creForwarderAddress; for solana: also creForwarderState,
+//     and no transmitter (per node),
+//   - chainId and network matching the capability ID.
 //
 // Entries of other capabilities are not checked. All problems are reported together.
 func ValidateChainCapabilityEntries(raw string) error {
@@ -110,7 +108,7 @@ func ValidateChainCapabilityEntries(raw string) error {
 	return errors.Join(problems...)
 }
 
-// checkChainIdentity checks the chainId and network of a spec_config, when set, against the capability ID.
+// checkChainIdentity checks the chainId and network of a spec_config, when present, against the capability ID.
 // A chain selector the chain-selectors library does not know is not checked.
 func checkChainIdentity(where, family, selector string, fields map[string]*valuespb.Value) []error {
 	var problems []error

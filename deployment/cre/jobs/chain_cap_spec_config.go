@@ -44,8 +44,8 @@ type EVMCapabilityEntryInput struct {
 }
 
 // EVMCapabilityEntry builds the payload entry of an EVM chain, with the same derivation and defaults as
-// ProposeEVMCapJobSpec (both use evmCapConfig), except for the per-node nodeAddress and the chainId and
-// network, which the node derives at launch.
+// ProposeEVMCapJobSpec (both use evmCapConfig), except for the per-node nodeAddress, which the node
+// fills at launch.
 func EVMCapabilityEntry(in EVMCapabilityEntryInput) (ChainCapabilityEntry, error) {
 	chainID, err := chainselectors.GetChainIDFromSelector(in.ChainSelector)
 	if err != nil {
@@ -68,9 +68,6 @@ func EVMCapabilityEntry(in EVMCapabilityEntryInput) (ChainCapabilityEntry, error
 
 	cfg := evmCapConfig(in.Override, numericChainID, in.ForwarderAddress, in.DeltaStage, in.ForwarderLookbackBlocks)
 	cfg.NodeAddress = "" // per node; filled at launch
-	// The node derives the chain ID and the network from the capability ID, so the shared config omits them.
-	cfg.ChainID = 0
-	cfg.Network = ""
 	specConfig, err := specConfigFromStruct(cfg)
 	if err != nil {
 		return ChainCapabilityEntry{}, fmt.Errorf("evm chain selector %d: %w", in.ChainSelector, err)
@@ -114,9 +111,6 @@ func SolanaCapabilityEntry(in SolanaCapabilityEntryInput) (ChainCapabilityEntry,
 
 	cfg := solanaCapConfig(in.Override, chainID, in.ProgramAddress, in.StateAddress, in.DeltaStage, in.ReadsEnabled)
 	cfg.Transmitter = "" // per node; filled at launch
-	// The node derives the chain ID and the network from the capability ID, so the shared config omits them.
-	cfg.ChainID = ""
-	cfg.Network = ""
 	specConfig, err := specConfigFromStruct(cfg)
 	if err != nil {
 		return ChainCapabilityEntry{}, fmt.Errorf("solana chain selector %d: %w", in.ChainSelector, err)
