@@ -14,6 +14,7 @@ import (
 // a check, deferred to the end of this test, that fails if any goroutine started during
 // the test is still alive. If someone later adds a background flush/retry loop to the
 // manager and forgets to stop it in Close, this test fails with the leaked stack.
+//nolint:paralleltest // goleak inspects process-wide goroutines and must not race parallel tests.
 func TestDomainManager_CloseLeavesNoGoroutines(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

@@ -39,6 +39,7 @@ func (s gatedSource) ForDomain(beholder.Domain) (beholder.DomainEmitter, error) 
 // interleaving: a send parked inside the emitter while the manager closes.
 // Whatever wins the race, the in-flight event gets exactly one fate.
 func TestDomainManager_SendRacingCloseHasExactlyOneFate(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		em := &gatedEmitter{hold: make(chan struct{})}
 		m, reader := newTestDomainManager(t, gatedSource{em})
@@ -63,6 +64,7 @@ func TestDomainManager_SendRacingCloseHasExactlyOneFate(t *testing.T) {
 // many sends are parked inside the emitter while the manager closes. Every
 // offered event must still get exactly one fate — none lost or counted twice.
 func TestDomainManager_OfferedEventsAllGetFates(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		em := &gatedEmitter{hold: make(chan struct{})}
 		m, reader := newTestDomainManager(t, gatedSource{em})

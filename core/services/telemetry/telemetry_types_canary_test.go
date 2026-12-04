@@ -136,6 +136,7 @@ func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 }
 
 func TestTelemetryTypesFromSourceSkipsTestsAndLocalVars(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pkgDir := filepath.Join(dir, "synchronization")
 	writeTelemetryTypeSource(t, pkgDir, "common.go", `package synchronization
@@ -159,6 +160,7 @@ const TestOnly TelemetryType = "test-only"
 }
 
 func TestTelemetryTypesFromSourceRejectsNonLiteralConstants(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pkgDir := filepath.Join(dir, "synchronization")
 	writeTelemetryTypeSource(t, pkgDir, "common.go", `package synchronization

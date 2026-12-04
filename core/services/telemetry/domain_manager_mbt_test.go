@@ -32,6 +32,7 @@ import (
 // Run run_quint_mbt.sh to generate fresh traces and replay them. The committed traces keep this
 // test self-contained: Node and Quint are not required by the ordinary Go test suite.
 func TestDomainManager_ModelBasedTraces(t *testing.T) {
+	t.Parallel()
 	traces := loadModelBasedTraces(t)
 	coverage := make(map[string]int)
 	transitions := 0
@@ -63,6 +64,7 @@ func TestDomainManager_ModelBasedTraces(t *testing.T) {
 // Negative control: a duplicate callback must produce a readable counterexample. Without this,
 // a replay driver that accidentally checks nothing would look just as green as a useful one.
 func TestDomainManager_ModelBasedTraces_NegativeControl(t *testing.T) {
+	t.Parallel()
 	traces := loadModelBasedTraces(t)
 	for _, trace := range traces {
 		if !slices.ContainsFunc(trace.States, func(s quintState) bool { return s.Action == "publish" }) {
