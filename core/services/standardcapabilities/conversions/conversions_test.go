@@ -275,28 +275,3 @@ func Test_roundTrip(t *testing.T) {
 	stellarCapID := GetCapabilityIDFromCommand("/usr/local/bin/stellar", `{"chainId":"cee0302d59844d32bdca915c8203dd44b33fbb7edc19051ea37abedf28ecd472","network":"stellar"}`)
 	assert.Equal(t, "stellar", GetCommandFromCapabilityID(stellarCapID))
 }
-
-func Test_ChainIdentityFromCapabilityID(t *testing.T) {
-	t.Parallel()
-
-	chainID, network, ok := ChainIdentityFromCapabilityID("evm:ChainSelector:16015286601757825753@1.0.0")
-	assert.True(t, ok)
-	assert.Equal(t, uint64(11155111), chainID, "the EVM chain ID is a number")
-	assert.Equal(t, "evm", network)
-
-	chainID, network, ok = ChainIdentityFromCapabilityID("aptos:ChainSelector:4457093679053095497@1.0.0")
-	assert.True(t, ok)
-	assert.Equal(t, "4", chainID, "the Aptos chain ID is a string")
-	assert.Equal(t, "aptos", network)
-
-	for _, id := range []string{
-		"cron-trigger@1.0.0",
-		"consensus@1.0.0-alpha",
-		"evm:ChainSelector:1@1.0.0",          // unknown selector
-		"evm:ChainSelector:notanumber@1.0.0", // malformed
-		"",
-	} {
-		_, _, ok = ChainIdentityFromCapabilityID(id)
-		assert.False(t, ok, id)
-	}
-}

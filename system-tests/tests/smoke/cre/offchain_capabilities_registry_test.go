@@ -50,9 +50,8 @@ func Test_CRE_V2_OffchainCapabilitiesRegistry(t *testing.T) {
 
 // Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities runs on the same topology plus an EVM chain
 // (workflow-gateway-capabilities-don-offchain-registry-evm.toml) and proves the EVM chain capability launches from the offchain payload alone. With the gate on, the node ignores the
-// onchain spec_config, so an EVM read that succeeds shows the payload's creForwarderAddress reached the
-// capability, and that the node derived chainId and network from the capability ID (the entry omits
-// them). The entry is built with the production payload-entry helper (deployment/cre/jobs), not the
+// onchain spec_config, so an EVM read that succeeds shows the payload's chainId, network and
+// creForwarderAddress reached the capability. The entry is built with the production payload-entry helper (deployment/cre/jobs), not the
 // local feature's own config builder.
 //
 //nolint:paralleltest // the test owns the topology it runs on

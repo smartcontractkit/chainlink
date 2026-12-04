@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sync"
 	"time"
 
@@ -332,7 +331,6 @@ func (m *localCapabilityManager) buildConfigJSON(info *capabilityInfo) (string, 
 		}
 	}
 
-	specConfig = withChainIdentity(specConfig, info.capID)
 	if len(specConfig) == 0 {
 		return "{}", nil
 	}
@@ -342,30 +340,6 @@ func (m *localCapabilityManager) buildConfigJSON(info *capabilityInfo) (string, 
 		return "", fmt.Errorf("marshal spec config for %s: %w", info.capID, err)
 	}
 	return string(b), nil
-}
-
-// withChainIdentity returns specConfig with "chainId" and "network" set from a chain capability's ID,
-// when it does not carry them. The capability ID already names the chain, so the config need not repeat it.
-// A value in the config wins. Other capabilities are returned unchanged.
-func withChainIdentity(specConfig map[string]any, capID string) map[string]any {
-	chainID, network, ok := conversions.ChainIdentityFromCapabilityID(capID)
-	if !ok {
-		return specConfig
-	}
-	_, hasChainID := specConfig["chainId"]
-	_, hasNetwork := specConfig["network"]
-	if hasChainID && hasNetwork {
-		return specConfig
-	}
-	filled := make(map[string]any, len(specConfig)+2)
-	maps.Copy(filled, specConfig)
-	if !hasChainID {
-		filled["chainId"] = chainID
-	}
-	if !hasNetwork {
-		filled["network"] = network
-	}
-	return filled
 }
 
 func parseOnchainSpecConfig(info *capabilityInfo) (map[string]any, error) {

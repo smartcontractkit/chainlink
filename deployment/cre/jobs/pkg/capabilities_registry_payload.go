@@ -31,9 +31,8 @@ var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar):ChainSel
 var chainFamilyPrefixes = []string{"evm:", "aptos:", "stellar:"}
 
 // requiredChainSpecConfigKeys are the spec_config keys every chain capability needs to launch from
-// the registry alone: the CRE forwarder it writes reports to. chainId and network are not required:
-// the node derives them from the capability ID when they are missing.
-var requiredChainSpecConfigKeys = []string{"creForwarderAddress"}
+// the registry alone: the chain, the network and the CRE forwarder it writes reports to.
+var requiredChainSpecConfigKeys = []string{"chainId", "network", "creForwarderAddress"}
 
 func isChainFamilyID(capID string) bool {
 	for _, prefix := range chainFamilyPrefixes {
@@ -51,9 +50,8 @@ func isChainFamilyID(capID string) bool {
 //   - localOnly not true: the onchain value is false, and the payload must match it. Omitted means
 //     false (protojson drops false when it marshals), so an explicit "localOnly": false is not
 //     required,
-//   - a spec_config with creForwarderAddress,
-//   - chainId and network, when present, matching the capability ID. They may be omitted: the node
-//     derives them from the ID.
+//   - a spec_config with chainId, network and creForwarderAddress,
+//   - chainId and network matching the capability ID.
 //
 // Entries of other capabilities are not checked. All problems are reported together.
 func ValidateChainCapabilityEntries(raw string) error {
@@ -91,7 +89,7 @@ func ValidateChainCapabilityEntries(raw string) error {
 	return errors.Join(problems...)
 }
 
-// checkChainIdentity checks the chainId and network of a spec_config, when set, against the capability ID.
+// checkChainIdentity checks the chainId and network of a spec_config, when present, against the capability ID.
 // A chain selector the chain-selectors library does not know is not checked.
 func checkChainIdentity(where, family, selector string, fields map[string]*valuespb.Value) []error {
 	var problems []error

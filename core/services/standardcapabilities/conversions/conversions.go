@@ -3,7 +3,6 @@ package conversions
 import (
 	"encoding/json"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -117,49 +116,4 @@ func GetCommandFromCapabilityID(capabilityID string) string {
 	default:
 		return ""
 	}
-}
-
-// chainCapabilityIDPattern matches chain capability IDs, for example "evm:ChainSelector:3379446385462418246@1.0.0".
-// The groups are the family and the chain selector.
-var chainCapabilityIDPattern = regexp.MustCompile(`^(evm|aptos|stellar):ChainSelector:([0-9]+)@`)
-
-// ChainIdentityFromCapabilityID returns the "chainId" and "network" config values of a chain capability
-// from its ID: the chain ID of the selector and the family name. The EVM chain ID is a number and the
-// others are strings, as the capabilities read them. ok is false for other capabilities and for a
-// selector chain-selectors does not know.
-func ChainIdentityFromCapabilityID(capabilityID string) (chainID any, network string, ok bool) {
-	match := chainCapabilityIDPattern.FindStringSubmatch(capabilityID)
-	if match == nil {
-		return nil, "", false
-	}
-	selector, err := strconv.ParseUint(match[2], 10, 64)
-	if err != nil {
-		return nil, "", false
-	}
-	family := match[1]
-	switch family {
-	case "evm":
-		id, idErr := chainselectors.GetChainIDFromSelector(selector)
-		if idErr != nil {
-			return nil, "", false
-		}
-		n, parseErr := strconv.ParseUint(id, 10, 64)
-		if parseErr != nil {
-			return nil, "", false
-		}
-		return n, family, true
-	case "aptos":
-		for id, sel := range chainselectors.AptosChainIdToChainSelector() {
-			if sel == selector {
-				return strconv.FormatUint(id, 10), family, true
-			}
-		}
-	case "stellar":
-		for id, sel := range chainselectors.StellarChainIdToChainSelector() {
-			if sel == selector {
-				return id, family, true
-			}
-		}
-	}
-	return nil, "", false
 }
