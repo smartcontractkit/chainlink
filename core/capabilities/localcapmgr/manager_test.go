@@ -435,7 +435,7 @@ func TestCountRunningByFamily(t *testing.T) {
 	t.Parallel()
 
 	none := countRunningByFamily(nil)
-	for _, family := range []string{"evm", "aptos", "stellar", "solana", "other"} {
+	for _, family := range []string{"evm", "aptos", "stellar", "solana", ""} {
 		assert.Contains(t, none, family, "every family is reported")
 		assert.Zero(t, none[family])
 	}
@@ -447,5 +447,5 @@ func TestCountRunningByFamily(t *testing.T) {
 		"d": {capID: "cron-trigger@1.0.0", donID: 1},
 		"e": {capID: "other:thing@1.0.0", donID: 1},
 	})
-	assert.Equal(t, map[string]int64{"evm": 2, "aptos": 0, "stellar": 0, "solana": 1, "other": 2}, got)
+	assert.Equal(t, map[string]int64{"evm": 2, "aptos": 0, "stellar": 0, "solana": 1, "": 2}, got)
 }

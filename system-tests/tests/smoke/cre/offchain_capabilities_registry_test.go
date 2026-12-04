@@ -33,13 +33,11 @@ const (
 )
 
 // Test_CRE_V2_OffchainCapabilitiesRegistry runs on a topology where the workflow DON has
-// [Capabilities.Local] UseOffchainRegistry = true, so the locally launched cron and EVM capabilities take
-// their spec_config only from a capabilities_registry cresettings job delivered via JD.
+// [Capabilities.Local] UseOffchainRegistry = true, so the locally launched cron capability takes its
+// spec_config only from a capabilities_registry cresettings job delivered via JD.
 //
 // The offchain config lowers cron's fastestScheduleIntervalSeconds from the 30s default to 5s. A
-// workflow scheduled every 5s registers and executes only if that config reached the capability. It
-// also carries the EVM chain entries: the workflow DON allowlists its EVM chains for registry launch,
-// and an allowlisted capability missing from the payload would launch with an empty config.
+// workflow scheduled every 5s registers and executes only if that config reached the capability.
 //
 //nolint:paralleltest // the test owns the topology it runs on
 func Test_CRE_V2_OffchainCapabilitiesRegistry(t *testing.T) {
@@ -50,8 +48,8 @@ func Test_CRE_V2_OffchainCapabilitiesRegistry(t *testing.T) {
 	ExecuteOffchainCapabilitiesRegistryTest(t, testEnv)
 }
 
-// Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities runs the same topology and proves the EVM
-// chain capability launches from the offchain payload alone. With the gate on, the node ignores the
+// Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities runs on the same topology plus an EVM chain
+// (workflow-gateway-capabilities-don-offchain-registry-evm.toml) and proves the EVM chain capability launches from the offchain payload alone. With the gate on, the node ignores the
 // onchain spec_config, so an EVM read that succeeds shows the payload's creForwarderAddress reached the
 // capability, and that the node derived chainId and network from the capability ID (the entry omits
 // them). The entry is built with the production payload-entry helper (deployment/cre/jobs), not the
@@ -61,7 +59,7 @@ func Test_CRE_V2_OffchainCapabilitiesRegistry(t *testing.T) {
 func Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities(t *testing.T) {
 	testEnv := t_helpers.SetupTestEnvironmentWithConfig(
 		t,
-		t_helpers.GetTestConfig(t, "/configs/workflow-gateway-capabilities-don-offchain-registry.toml"),
+		t_helpers.GetTestConfig(t, "/configs/workflow-gateway-capabilities-don-offchain-registry-evm.toml"),
 	)
 	ExecuteOffchainChainCapabilitiesTest(t, testEnv)
 }
@@ -73,9 +71,6 @@ func ExecuteOffchainCapabilitiesRegistryTest(t *testing.T, testEnv *ttypes.TestE
 	cronConfig, err := jobs.SpecConfigCapability(map[string]any{"fastestScheduleIntervalSeconds": 5})
 	require.NoError(t, err)
 	donCapabilities := map[string]*capabilitiespb.CapabilityConfig{cronCapabilityID: cronConfig}
-	for _, entry := range evmChainCapabilityEntries(t, testEnv, workflowDON) {
-		donCapabilities[entry.CapabilityID] = entry.Config
-	}
 
 	// Versions must strictly increase across runs against the same environment.
 	version := uint64(time.Now().Unix()) //nolint:gosec // G115: positive
