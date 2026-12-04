@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cloudevents/sdk-go/binding/format/protobuf/v2/pb"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
 	chippb "github.com/smartcontractkit/chainlink-common/pkg/chipingress/pb"
@@ -102,6 +104,38 @@ func TestPublishBatchNoAckPerEventErrors(t *testing.T) {
 	}
 	if resp.Results[1].Error == nil || resp.Results[1].Error.GetReason() != "invalid event" {
 		t.Errorf("results[1].Error = %v, want the per-event rejection", resp.Results[1].Error)
+	}
+}
+
+type recordingNoAckClient struct {
+	chippb.ChipIngressClient
+	md     metadata.MD
+	called chan struct{}
+}
+
+func (c *recordingNoAckClient) PublishBatchNoAck(ctx context.Context, _ *chippb.CloudEventBatch, _ ...grpc.CallOption) (*chippb.PublishResponse, error) {
+	c.md, _ = metadata.FromOutgoingContext(ctx)
+	close(c.called)
+	return &chippb.PublishResponse{}, nil
+}
+
+func TestPublishBatchNoAckForwardsMetadataUpstream(t *testing.T) {
+	client := &recordingNoAckClient{called: make(chan struct{})}
+	s := &Server{cfg: Config{UpstreamEndpoint: "upstream"}, upstream: client}
+
+	if _, err := s.PublishBatchNoAck(domainContext(), batchOf("e1")); err != nil {
+		t.Fatalf("PublishBatchNoAck: %v", err)
+	}
+	select {
+	case <-client.called:
+	case <-time.After(time.Second):
+		t.Fatal("upstream PublishBatchNoAck was not called")
+	}
+	if got := client.md.Get("chainlink-domain"); len(got) != 1 || got[0] != "ccip" {
+		t.Errorf("upstream chainlink-domain = %v, want [ccip]", got)
+	}
+	if got := client.md.Get("x-include-nop-info"); len(got) != 1 || got[0] != "pubkey-1" {
+		t.Errorf("upstream x-include-nop-info = %v, want [pubkey-1]", got)
 	}
 }
 

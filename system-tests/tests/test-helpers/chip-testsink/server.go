@@ -167,19 +167,20 @@ func (s *Server) PublishBatchNoAck(ctx context.Context, batch *chippb.CloudEvent
 		return &chippb.PublishResponse{Results: []*chippb.PublishResult{}}, nil
 	}
 
+	md, _ := metadata.FromIncomingContext(ctx)
 	go func() {
 		if s.cfg.UpstreamEndpoint == "" {
 			return
 		}
 		forwardCtx, cancelFn := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancelFn()
+		forwardCtx = metadata.NewOutgoingContext(forwardCtx, md.Copy())
 		_, err := s.upstream.PublishBatchNoAck(forwardCtx, batch)
 		if err != nil {
 			log.Printf("failed to forward no-ack batch to upstream: %v", err)
 		}
 	}()
 
-	md, _ := metadata.FromIncomingContext(ctx)
 	results := make([]*chippb.PublishResult, len(batch.Events))
 	for i, event := range batch.Events {
 		results[i] = &chippb.PublishResult{EventId: event.GetId()}

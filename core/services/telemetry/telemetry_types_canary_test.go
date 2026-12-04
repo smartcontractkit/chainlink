@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,7 +44,8 @@ var droppedTelemetryTypes = []synchronization.TelemetryType{
 func TestTelemetryTypesHaveADeliberateFate(t *testing.T) {
 	t.Parallel()
 
-	registry := telemetryTypesFromSource(t, "..", "synchronization")
+	registry, err := telemetryTypesFromSource("..", "synchronization")
+	require.NoError(t, err)
 	require.NotEmpty(t, registry, "found no TelemetryType constants — if the synchronization package moved, update the path in this test")
 
 	supported := make([]string, 0, len(supportedTelemetryDomains))
@@ -54,9 +57,9 @@ func TestTelemetryTypesHaveADeliberateFate(t *testing.T) {
 		dropped = append(dropped, string(telemType))
 	}
 
-	for _, tt := range dropped {
-		require.NotContains(t, supportedTelemetryDomains, tt,
-			"%s is both routed and dropped — a contradiction; fix one of the two lists", tt)
+	for _, tt := range droppedTelemetryTypes {
+		_, routed := supportedTelemetryDomains[tt]
+		require.False(t, routed, "%s is both routed and dropped — a contradiction; fix one of the two lists", tt)
 	}
 
 	undecided := slices.Clone(registry)
@@ -76,47 +79,100 @@ func TestTelemetryTypesHaveADeliberateFate(t *testing.T) {
 
 // telemetryTypesFromSource parses every non-test Go file in <dir>/<pkg> and returns the
 // string values of all constants typed TelemetryType.
-func telemetryTypesFromSource(t *testing.T, dir, pkg string) []string {
-	t.Helper()
-
+func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 	files, err := filepath.Glob(filepath.Join(dir, pkg, "*.go"))
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 
 	fset := token.NewFileSet()
 	var found []string
 	for _, file := range files {
-		if filepath.Base(file) == "doc.go" {
+		base := filepath.Base(file)
+		if base == "doc.go" || strings.HasSuffix(base, "_test.go") {
 			continue
 		}
 		src, err := os.ReadFile(file)
-		require.NoError(t, err)
+		if err != nil {
+			return nil, err
+		}
 		parsed, err := parser.ParseFile(fset, file, src, 0)
-		require.NoError(t, err, "parsing %s — if the package moved, update the path in this test", file)
+		if err != nil {
+			return nil, fmt.Errorf("parsing %s: %w", file, err)
+		}
 
-		ast.Inspect(parsed, func(n ast.Node) bool {
-			spec, ok := n.(*ast.ValueSpec)
-			if !ok {
-				return true
+		for _, declaration := range parsed.Decls {
+			gen, ok := declaration.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
 			}
-			ident, ok := spec.Type.(*ast.Ident)
-			if !ok || ident.Name != "TelemetryType" {
-				return true
-			}
-			for i, name := range spec.Names {
-				if i < len(spec.Values) {
-					if lit, ok := spec.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-						if v, err := strconv.Unquote(lit.Value); err == nil {
-							found = append(found, v)
-						}
+			for _, rawSpec := range gen.Specs {
+				spec, ok := rawSpec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				ident, ok := spec.Type.(*ast.Ident)
+				if !ok || ident.Name != "TelemetryType" {
+					continue
+				}
+				if len(spec.Values) != len(spec.Names) {
+					return nil, fmt.Errorf("TelemetryType constants must have explicit string literal values: %v", spec.Names)
+				}
+				for i, name := range spec.Names {
+					lit, ok := spec.Values[i].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						return nil, fmt.Errorf("constant %s must have a string literal value so the canary cannot silently skip it", name.Name)
 					}
-				} else {
-					t.Logf("constant %s has no string literal value; add it manually to this test", name.Name)
+					value, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						return nil, fmt.Errorf("constant %s has an invalid string literal: %w", name.Name, err)
+					}
+					found = append(found, value)
 				}
 			}
-			return true
-		})
+		}
 	}
-	return found
+	return found, nil
+}
+
+func TestTelemetryTypesFromSourceSkipsTestsAndLocalVars(t *testing.T) {
+	dir := t.TempDir()
+	pkgDir := filepath.Join(dir, "synchronization")
+	writeTelemetryTypeSource(t, pkgDir, "common.go", `package synchronization
+type TelemetryType string
+const (
+	A TelemetryType = "a"
+	B TelemetryType = "b"
+)
+func f() {
+	var local TelemetryType = "local"
+	_ = local
+}
+`)
+	writeTelemetryTypeSource(t, pkgDir, "common_test.go", `package synchronization
+const TestOnly TelemetryType = "test-only"
+`)
+
+	got, err := telemetryTypesFromSource(dir, "synchronization")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"a", "b"}, got)
+}
+
+func TestTelemetryTypesFromSourceRejectsNonLiteralConstants(t *testing.T) {
+	dir := t.TempDir()
+	pkgDir := filepath.Join(dir, "synchronization")
+	writeTelemetryTypeSource(t, pkgDir, "common.go", `package synchronization
+const Alias TelemetryType = ExistingType
+`)
+
+	_, err := telemetryTypesFromSource(dir, "synchronization")
+	require.ErrorContains(t, err, "constant Alias must have a string literal value")
+}
+
+func writeTelemetryTypeSource(t *testing.T, dir, name, contents string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600))
 }
 
 func removeString(xs []string, x string) []string {

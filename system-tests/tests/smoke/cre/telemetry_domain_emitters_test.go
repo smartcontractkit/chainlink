@@ -2,6 +2,7 @@ package cre
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,9 +78,18 @@ func startUnsupportedTelemetryAnvil(t *testing.T) {
 // metric surface (atlas chip-e2e, INFOPLAT-19512), ALB header routing
 // (INFOPLAT-19697), and the head-report→ccip domain decision itself
 // (TODO INFOPLAT-19709 — if that changes, this test changes with it).
-func ExecuteTelemetryDomainEmittersTest(t *testing.T, _ *ttypes.TestEnvironment) {
+func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
 	_, err := chainselectors.GetChainDetailsByChainIDAndFamily("4337", chainselectors.FamilyEVM)
 	require.Error(t, err, "the unsupported test chain must not have a chain selector")
+
+	workflowNodes := testEnv.Dons.MustWorkflowDON().Nodes
+	workflowCSAKeys := make(map[string]struct{}, len(workflowNodes))
+	for _, node := range workflowNodes {
+		require.NotNil(t, node.Keys)
+		require.NotNil(t, node.Keys.CSAKey, "workflow node %s has no CSA key", node.Name)
+		workflowCSAKeys[strings.TrimPrefix(node.Keys.CSAKey.Key, "csa_")] = struct{}{}
+	}
+	require.Len(t, workflowCSAKeys, len(workflowNodes), "workflow nodes must have distinct CSA keys")
 
 	otlpSink := t_helpers.StartOTLPMetricsSink(t, "0.0.0.0:4317")
 
@@ -106,18 +116,22 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, _ *ttypes.TestEnvironment)
 	)
 	t.Cleanup(func() { sink.Shutdown(context.Background()) })
 
-	// One event per workflow-DON node is enough; more arrive continuously.
+	// Every workflow-DON node must publish, and at least one event must come from 1337.
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
+		seenKeys := make(map[string]struct{}, len(workflowCSAKeys))
 		seen1337 := false
 		for _, e := range noAckEvents {
+			key := ceAttr(e.event, "csapublickey")
+			if _, expected := workflowCSAKeys[key]; expected {
+				seenKeys[key] = struct{}{}
+			}
 			if ceAttr(e.event, "chainselector") == "3379446385462418246" {
 				seen1337 = true
-				break
 			}
 		}
-		return len(noAckEvents) >= 4 && seen1337
+		return len(seenKeys) == len(workflowCSAKeys) && seen1337
 	}, 3*time.Minute, 5*time.Second,
 		"no head-report telemetry via PublishBatchNoAck — is the chip-router image no-ack capable (see the env config's chip_router note)?")
 
@@ -144,7 +158,7 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, _ *ttypes.TestEnvironment)
 		assert.Equal(t, "evm", ceAttr(e.event, "networkname"))
 		assert.Empty(t, ceAttr(e.event, "contractid"), "head reports have no contract")
 		pubKey := ceAttr(e.event, "csapublickey")
-		assert.Regexp(t, `^[0-9a-f]+$`, pubKey, "the node's CSA public key, hex")
+		assert.Contains(t, workflowCSAKeys, pubKey, "only workflow-DON CSA keys may publish domain telemetry")
 		assert.Equal(t, "-"+pubKey, ceAttr(e.event, "partitionkey"), "OTI's head-report key: no contract, so '-<pubkey>'")
 		assert.Regexp(t, `^\d{10,}$`, ceAttr(e.event, "sentat"), "sent-at is unix-nanos digits")
 		assert.NotNil(t, e.event.GetAttributes()["recordedtime"].GetCeTimestamp())
@@ -166,7 +180,7 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, _ *ttypes.TestEnvironment)
 		return otlpSink.Counter("telemetry_messages_sent_total",
 			map[string]string{"domain": "ccip"}, map[string]string{"node.don": "workflow"}) > 0 &&
 			otlpSink.Counter("telemetry_messages_unsupported_total",
-				map[string]string{"reason": "chain", "telemetry_type": "head-report"}, nil) > 0
+				map[string]string{"reason": "chain", "telemetry_type": "head-report"}, map[string]string{"node.don": "workflow"}) > 0
 	}, 3*time.Minute, 5*time.Second,
 		"expected sent metrics from the workflow DON and chain-4337 drop metrics")
 

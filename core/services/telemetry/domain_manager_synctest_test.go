@@ -60,15 +60,12 @@ func TestDomainManager_SendRacingCloseHasExactlyOneFate(t *testing.T) {
 }
 
 // Mirrors the model's noVanish/fateCompleteAtClose invariants under concurrency:
-// sends racing a manager close, with async fate callbacks. Once everything
-// settles, every offered event has exactly one fate — none lost, none counted twice.
+// many sends are parked inside the emitter while the manager closes. Every
+// offered event must still get exactly one fate — none lost or counted twice.
 func TestDomainManager_OfferedEventsAllGetFates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		src := newFakeEmitterSource()
-		for _, em := range src {
-			em.async = true // fates reported from other goroutines, like the real emitter
-		}
-		m, reader := newTestDomainManager(t, src)
+		em := &gatedEmitter{hold: make(chan struct{})}
+		m, reader := newTestDomainManager(t, gatedSource{em})
 		require.NoError(t, m.Start(t.Context()))
 		ep := m.GenMonitoringEndpoint("EVM", ethMainnetChainID, "0xabc", synchronization.OCR2Median)
 
@@ -81,15 +78,17 @@ func TestDomainManager_OfferedEventsAllGetFates(t *testing.T) {
 				}
 			})
 		}
+		synctest.Wait() // all 100 sends are now parked inside the emitter
+
+		require.NoError(t, m.Close()) // close while every sender is in flight
+		close(em.hold)
 		wg.Wait()
-		require.NoError(t, m.Close())
-		synctest.Wait() // all async fate callbacks have run
+		synctest.Wait()
 
 		const total = workers * perWorker
-		sent := counterValue(t, reader, metricMessagesSent)
-		dropped := counterValue(t, reader, metricMessagesDropped)
-		assert.Equal(t, int64(total), sent+dropped, "every offered event is counted exactly once")
-		assert.Equal(t, sent, int64(len(src[beholder.DomainDataFeeds].sent())),
-			"the sent counter matches what the emitter actually accepted")
+		assert.Zero(t, counterValue(t, reader, metricMessagesSent))
+		assert.Equal(t, int64(total), counterValue(t, reader, metricMessagesDropped),
+			"every in-flight send is refused exactly once after close")
+		assert.Empty(t, em.sent(), "no event was accepted by the emitter")
 	})
 }
