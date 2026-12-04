@@ -151,7 +151,8 @@
 
 [[nodesets]]
   nodes = 4
-  name = "workflow-1-zone-a-shard-1"
+  # CapReg naming as in prod (<name>_shard-N): the enclave derives the gateway DON name and shard index from it.
+  name = "workflow-1-zone-a_shard-1"
   don_families = ["zone-a_workflows", "zone-a_shard-1"]
   don_types = ["workflow", "shard"]
   shard_index = 1
