@@ -32,6 +32,7 @@ func domainContext() context.Context {
 // the RPC's metadata through: domain emitters' fate accounting depends on the
 // former, domain-routing assertions on the latter.
 func TestPublishBatchNoAckPositionalResultsAndMetadata(t *testing.T) {
+	t.Parallel()
 	var gotMD metadata.MD
 	var gotIDs []string
 	s := &Server{cfg: Config{
@@ -69,6 +70,7 @@ func TestPublishBatchNoAckPositionalResultsAndMetadata(t *testing.T) {
 }
 
 func TestPublishBatchNoAckFallsBackToPublishFunc(t *testing.T) {
+	t.Parallel()
 	var gotIDs []string
 	s := &Server{cfg: Config{
 		PublishFunc: func(_ context.Context, event *pb.CloudEvent) (*chippb.PublishResponse, error) {
@@ -86,6 +88,7 @@ func TestPublishBatchNoAckFallsBackToPublishFunc(t *testing.T) {
 }
 
 func TestPublishBatchNoAckPerEventErrors(t *testing.T) {
+	t.Parallel()
 	s := &Server{cfg: Config{
 		NoAckFunc: func(_ context.Context, _ metadata.MD, event *pb.CloudEvent) error {
 			if event.GetId() == "e2" {
@@ -120,6 +123,7 @@ func (c *recordingNoAckClient) PublishBatchNoAck(ctx context.Context, _ *chippb.
 }
 
 func TestPublishBatchNoAckForwardsMetadataUpstream(t *testing.T) {
+	t.Parallel()
 	client := &recordingNoAckClient{called: make(chan struct{})}
 	s := &Server{cfg: Config{UpstreamEndpoint: "upstream"}, upstream: client}
 
@@ -140,6 +144,7 @@ func TestPublishBatchNoAckForwardsMetadataUpstream(t *testing.T) {
 }
 
 func TestPublishBatchNoAckEmptyBatch(t *testing.T) {
+	t.Parallel()
 	s := &Server{cfg: Config{}}
 
 	resp, err := s.PublishBatchNoAck(domainContext(), batchOf())

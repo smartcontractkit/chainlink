@@ -110,7 +110,7 @@ func loadModelBasedTraces(t *testing.T) []quintTrace {
 
 	traces := make([]quintTrace, 0, len(files))
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := os.ReadFile(file) //nolint:gosec // G703: test-only glob is explicitly supplied by the test caller.
 		require.NoError(t, err)
 		var trace quintTrace
 		require.NoError(t, json.Unmarshal(data, &trace), file)
