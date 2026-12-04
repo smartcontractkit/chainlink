@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -357,9 +358,7 @@ func withChainIdentity(specConfig map[string]any, capID string) map[string]any {
 		return specConfig
 	}
 	filled := make(map[string]any, len(specConfig)+2)
-	for k, v := range specConfig {
-		filled[k] = v
-	}
+	maps.Copy(filled, specConfig)
 	if !hasChainID {
 		filled["chainId"] = chainID
 	}
