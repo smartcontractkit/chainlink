@@ -305,6 +305,36 @@ func configureEnclaves(
 ) {
 	t.Helper()
 
+	configBytes, err := json.Marshal(enclaveConfigForDON(t, don, vaultPublicKey))
+	require.NoError(t, err, "failed to marshal enclave config")
+	setEnclaveConfig(t, testLogger, configURLs, cctypes.ConfigRequest{Config: configBytes})
+}
+
+// configureEnclavesForDONs sets the config of every DON in one request, keyed by
+// CapReg DON name, as the config tracker does for an enclave pool shared by
+// several DONs. The legacy Config field carries the first DON's config.
+func configureEnclavesForDONs(
+	t *testing.T,
+	testLogger zerolog.Logger,
+	configURLs []string,
+	dons []*crelib.Don,
+	vaultPublicKey string,
+) {
+	t.Helper()
+	require.NotEmpty(t, dons, "no DONs to configure")
+
+	configs := make(map[string]cctypes.EnclaveConfig, len(dons))
+	for _, don := range dons {
+		configs[don.Name] = enclaveConfigForDON(t, don, vaultPublicKey)
+	}
+	legacyConfig, err := json.Marshal(configs[dons[0].Name])
+	require.NoError(t, err, "failed to marshal enclave config")
+	setEnclaveConfig(t, testLogger, configURLs, cctypes.ConfigRequest{Config: legacyConfig, Configs: configs})
+}
+
+func enclaveConfigForDON(t *testing.T, don *crelib.Don, vaultPublicKey string) cctypes.EnclaveConfig {
+	t.Helper()
+
 	workers, err := don.Workers()
 	require.NoError(t, err, "failed to get worker nodes from topology")
 	require.NotEmpty(t, workers, "workflow DON %s has no worker nodes", don.Name)
@@ -322,14 +352,16 @@ func configureEnclaves(
 	// workers can produce. T carries the 2F+1 vault decryption threshold.
 	quorum := 2*uint32(don.F) + 1
 
-	config := cctypes.EnclaveConfig{
+	return cctypes.EnclaveConfig{
 		Signers:         signers,
 		MasterPublicKey: masterPublicKey,
 		T:               quorum,
 		F:               uint32(don.F),
 	}
-	configBytes, err := json.Marshal(config)
-	require.NoError(t, err, "failed to marshal enclave config")
+}
+
+func setEnclaveConfig(t *testing.T, testLogger zerolog.Logger, configURLs []string, req cctypes.ConfigRequest) {
+	t.Helper()
 
 	enclaveType := cctypes.EnclaveTypeNitro
 	if testhelpers.UseFakeEnclave() {
@@ -351,7 +383,7 @@ func configureEnclaves(
 				TrustedValues: [][]byte{},
 				Region:        confidentialEnclaveRegion,
 			},
-			cctypes.ConfigRequest{Config: configBytes},
+			req,
 			&client,
 		)
 		require.NoError(t, err, "failed to set config on enclave %d (%s)", i, configURL)
