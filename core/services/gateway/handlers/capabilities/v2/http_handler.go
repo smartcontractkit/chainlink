@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
 	jsonrpc "github.com/smartcontractkit/chainlink-common/pkg/jsonrpc2"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
@@ -64,11 +66,13 @@ type gatewayHandler struct {
 	mtlsConcurrencyLimiter     limits.ResourcePoolLimiter[int]            // In-flight outbound mTLS requests
 	outboundConcurrencyLimiter limits.ResourcePoolLimiter[int]            // In-flight outbound HTTP action requests across all nodes
 	perNodeOutboundLimiters    map[string]limits.ResourcePoolLimiter[int] // Same, per node, so one node cannot take every slot
+	responseSizeLimiter        limits.BoundLimiter[commonconfig.Size]     // Response body read per outbound HTTP action, whatever the node asks for
+	responseCacheLimiters      responseCacheLimiters                      // Entry count, entry size and total size of responseCache
 }
 
 type ResponseCache interface {
 	// Set caches a response if it is cacheable (2xx or 4xx status codes) and the cache is empty or expired for the given request.
-	Set(req gateway_common.OutboundHTTPRequest, response gateway_common.OutboundHTTPResponse)
+	Set(ctx context.Context, req gateway_common.OutboundHTTPRequest, response gateway_common.OutboundHTTPResponse)
 
 	// Fetch retrieves a response from the cache if it exists and the age of cached response is less than the max age of the request.
 	// If the cached response is expired or not cached, it fetches a new response from the fetchFn.
@@ -178,6 +182,15 @@ func NewGatewayHandler(handlerConfig json.RawMessage, dons *handlers.ShardedDONs
 		perNodeOutboundLimiters[member.Address] = pl
 	}
 
+	responseSizeLimiter, err := limits.MakeUpperBoundLimiter(lf, cresettings.Default.GatewayHTTPActionResponseSizeLimit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create response size limiter: %w", err)
+	}
+	cacheLimiters, err := newResponseCacheLimiters(lf)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create response cache limiters: %w", err)
+	}
+
 	metrics, err := metrics.NewMetrics(members)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize metrics: %w", err)
@@ -198,9 +211,11 @@ func NewGatewayHandler(handlerConfig json.RawMessage, dons *handlers.ShardedDONs
 
 		outboundConcurrencyLimiter: outboundConcurrencyLimiter,
 		perNodeOutboundLimiters:    perNodeOutboundLimiters,
+		responseSizeLimiter:        responseSizeLimiter,
+		responseCacheLimiters:      cacheLimiters,
 
 		stopCh:            make(services.StopChan),
-		responseCache:     newResponseCache(lggr, cfg.OutboundRequestCacheTTLMs, metrics),
+		responseCache:     newResponseCache(lggr, cfg.OutboundRequestCacheTTLMs, cacheLimiters, metrics),
 		triggerHandler:    triggerHandler,
 		metadataHandler:   metadataHandler,
 		metrics:           metrics,
@@ -246,6 +261,23 @@ func WithDefaults(cfg ServiceConfig) ServiceConfig {
 		cfg.JWTReplayPeriodMs = defaultJWTReplayPeriodMs
 	}
 	return cfg
+}
+
+// outboundResponseMaxBytes returns the response body limit to apply to req: the node's requested
+// maxBytes, capped at GatewayHTTPActionResponseSizeLimit. A request without maxBytes gets the cap
+// rather than the shared HTTP client's default, which is sized for other handlers.
+func (h *gatewayHandler) outboundResponseMaxBytes(ctx context.Context, req gateway_common.OutboundHTTPRequest) uint32 {
+	defaultLimit := cresettings.Default.GatewayHTTPActionResponseSizeLimit.DefaultValue
+	limit := limitOrDefault(ctx, h.lggr, h.responseSizeLimiter, defaultLimit)
+	if limit <= 0 {
+		h.lggr.Errorw("Non-positive response size limit, using its default", "limit", limit, "default", defaultLimit)
+		limit = defaultLimit
+	}
+	ceiling := uint32(min(int64(limit), math.MaxUint32)) //nolint:gosec // G115: clamped to the uint32 range above
+	if req.MaxResponseBytes == 0 || req.MaxResponseBytes > ceiling {
+		return ceiling
+	}
+	return req.MaxResponseBytes
 }
 
 func (h *gatewayHandler) Methods() []string {
@@ -445,7 +477,7 @@ func (h *gatewayHandler) makeOutgoingRequest(ctx context.Context, resp *jsonrpc.
 		Headers:          req.Headers, //nolint:staticcheck // forward deprecated Headers for backward compatibility; request uses MultiHeaders when set
 		MultiHeaders:     req.MultiHeaders,
 		Body:             req.Body,
-		MaxResponseBytes: req.MaxResponseBytes,
+		MaxResponseBytes: h.outboundResponseMaxBytes(ctx, req),
 		Timeout:          timeout,
 	}
 
@@ -480,7 +512,7 @@ func (h *gatewayHandler) makeOutgoingRequest(ctx context.Context, resp *jsonrpc.
 		} else {
 			outboundResp = callback()
 			if req.CacheSettings.Store {
-				h.responseCache.Set(req, outboundResp)
+				h.responseCache.Set(httpCtx, req, outboundResp)
 			}
 		}
 		h.metrics.IncrementActionCapabilityRequestCount(ctx, nodeAddr, h.lggr)
@@ -600,6 +632,13 @@ func (h *gatewayHandler) Close() error {
 		}
 		close(h.stopCh)
 		h.wg.Wait()
+		// Closed after in-flight requests finish, since they read these limits.
+		if err = h.responseSizeLimiter.Close(); err != nil {
+			h.lggr.Errorw("failed to close response size limiter", "err", err)
+		}
+		if err = h.responseCacheLimiters.Close(); err != nil {
+			h.lggr.Errorw("failed to close response cache limiters", "err", err)
+		}
 		return nil
 	})
 }
