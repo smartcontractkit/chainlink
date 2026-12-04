@@ -168,10 +168,7 @@ func validateSolanaOverride(ov SolanaOverrideDefaultCfg, chainIDStr, programAddr
 	if err := validateOverrideForwarder(ov.CREForwarderAddress, programAddr, label); err != nil {
 		return err
 	}
-	if err := validateOverrideForwarder(ov.CREForwarderState, stateAddr, label); err != nil {
-		return err
-	}
-	return nil
+	return validateOverrideForwarder(ov.CREForwarderState, stateAddr, label)
 }
 
 func (u ProposeSolanaJobSpec) VerifyPreconditions(e cldf.Environment, input ProposeSolanaJobSpecInput) error {
