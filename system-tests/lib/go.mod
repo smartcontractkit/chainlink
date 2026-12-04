@@ -45,7 +45,7 @@ require (
 	github.com/smartcontractkit/chainlink-stellar/bindings v0.0.0-20261028170155-b0c194ffac3f
 	github.com/smartcontractkit/chainlink-stellar/deployment v0.0.0-20261028170155-b0c194ffac3f
 	github.com/smartcontractkit/chainlink-testing-framework/framework v0.16.9
-	github.com/smartcontractkit/chainlink-testing-framework/framework/components/chiprouter v1.0.4
+	github.com/smartcontractkit/chainlink-testing-framework/framework/components/chiprouter v1.0.6-0.20261203132906-6fb04009c6da
 	github.com/smartcontractkit/chainlink-testing-framework/framework/components/dockercompose v0.1.23
 	github.com/smartcontractkit/chainlink-testing-framework/framework/components/fake v0.15.0
 	github.com/smartcontractkit/chainlink-testing-framework/seth v1.51.5

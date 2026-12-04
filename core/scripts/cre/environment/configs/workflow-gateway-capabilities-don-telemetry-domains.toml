@@ -1,0 +1,144 @@
+# Mixed-fleet telemetry topology for Test_CRE_TelemetryManagerDomainEmitters.
+# Same as workflow-gateway-capabilities-don.toml, except:
+#   - the workflow DON runs with [TelemetryIngress] BeholderEnabled = true (the new
+#     DomainManager path, telemetry via Beholder domain emitters + PublishBatchNoAck);
+#   - the capabilities DON and the bootstrap/gateway node stay on the default WSRPC
+#     manager, mirroring a staged NOP rollout. Their telemetry must never reach the
+#     domain emitters, which the test asserts via the nodes' OTel resource attributes;
+#   - workflow nodes add unregistered chain 4337 as a node-only alias of the second
+#     Anvil, exercising the unsupported-chain drop metric without breaking CRE setup.
+#
+# NOTE: needs the chip-router image carrying PublishBatchNoAck + domain-header
+# propagation (chainlink-testing-framework#2890). Build locally with:
+#   docker build -t local-cre-chip-router:v1.0.6 framework/components/chiprouter
+# CI uses the ECR image tag from cre-system-tests.yaml (chip-router-image).
+
+[chip_router]
+  image = "local-cre-chip-router:v1.0.6"
+
+[[blockchains]]
+  type = "anvil"
+  chain_id = "1337"
+  container_name = "anvil-1337"
+  docker_cmd_params = ["-b", "0.5", "--mixed-mining"]
+
+[[blockchains]]
+  type = "anvil"
+  chain_id = "2337"
+  container_name = "anvil-2337"
+  port = "8546"
+  docker_cmd_params = ["-b", "0.5", "--mixed-mining"]
+
+[jd]
+  csa_encryption_key = "d1093c0060d50a3c89c189b2e485da5a3ce57f3dcb38ab7e2c0d5f0bb2314a44"
+  image = "job-distributor:0.28.0"
+
+[fake]
+  port = 8171
+
+[fake_http]
+  port = 8666
+
+[infra]
+  type = "docker"
+
+[[nodesets]]
+  nodes = 4
+  name = "workflow"
+  don_families = ["test-don-family"]
+  don_types = ["workflow"]
+  enable_metering = true
+  override_mode = "all"
+  http_port_range_start = 10100
+
+  supported_evm_chains = [1337, 2337]
+
+  env_vars = { CL_EVM_CMD = "", OTEL_SERVICE_NAME = "chainlink-node", CL_CRE_SETTINGS = '{"global":{"PerOrg":{"BaseTriggerRetransmitEnabled":"true"}}}' }
+  capabilities = ["cron", "http-action", "http-trigger", "consensus", "don-time", "evm-1337", "consensus-queue"]
+  registry_based_launch_allowlist = ["cron-trigger@1.0.0", "dontime@1.0.0"]
+
+  [nodesets.db]
+    image = "postgres:15.0"
+    port = 13000
+
+ [[nodesets.node_specs]]
+    roles = ["plugin"]
+    [nodesets.node_specs.node]
+      docker_ctx = "../../../.."
+      docker_file = "core/chainlink.Dockerfile"
+      docker_build_args = { "CL_IS_PROD_BUILD" = "false" }
+      # Flag ON: the new DomainManager. [TelemetryIngress] is not a framework-managed
+      # section (only Telemetry/Billing/Metering are), so this override is allowed.
+      # The framework already sets Telemetry.Enabled + ChipIngressEndpoint, which the
+      # core config validation for BeholderEnabled requires.
+      user_config_overrides = """
+      [TelemetryIngress]
+      BeholderEnabled = true
+
+      # CRE requires a selector for every deployed blockchain, so the unsupported
+      # chain exists only in the node config. It reads the second Anvil through its
+      # host URL (distinct from the generated container URL) without checking its
+      # real chain ID. Telemetry lookup rejects 4337 and counts the head-report drop.
+      [[EVM]]
+      ChainID = "4337"
+      AutoCreateKey = true
+      [EVM.NodePool]
+      VerifyChainID = false
+      [[EVM.Nodes]]
+      Name = "unsupported-telemetry"
+      WSURL = "ws://host.docker.internal:8546"
+      HTTPURL = "http://host.docker.internal:8546"
+      """
+
+[[nodesets]]
+  nodes = 4
+  name = "capabilities"
+  don_families = ["test-don-family"]
+  don_types = ["capabilities"]
+  enable_metering = true
+  exposes_remote_capabilities = true
+  override_mode = "all"
+  http_port_range_start = 10200
+
+  supported_evm_chains = [1337, 2337]
+
+  env_vars = { CL_EVM_CMD = "", OTEL_SERVICE_NAME = "chainlink-node", CL_CRE_SETTINGS = '{"global":{"PerOrg":{"BaseTriggerRetransmitEnabled":"true"}}}' }
+  capabilities = ["vault", "evm-2337"]
+
+  [nodesets.db]
+    image = "postgres:15.0"
+    port = 13100
+
+  [[nodesets.node_specs]]
+    roles = ["plugin"]
+    [nodesets.node_specs.node]
+      docker_ctx = "../../../.."
+      docker_file = "core/chainlink.Dockerfile"
+      docker_build_args = { "CL_IS_PROD_BUILD" = "false" }
+      # Flag OFF (default WSRPC manager) — the mixed-fleet control group.
+      user_config_overrides = ""
+
+[[nodesets]]
+  nodes = 1
+  name = "bootstrap-gateway"
+  don_families = ["test-don-family"]
+  don_types = ["bootstrap", "gateway"]
+  override_mode = "each"
+  http_port_range_start = 10300
+
+  env_vars = { CL_EVM_CMD = "", OTEL_SERVICE_NAME = "chainlink-node", CL_CRE_SETTINGS = '{"global":{"PerOrg":{"BaseTriggerRetransmitEnabled":"true"}}}' }
+  supported_evm_chains = [1337, 2337]
+
+  [nodesets.db]
+    image = "postgres:15.0"
+    port = 13200
+
+  [[nodesets.node_specs]]
+    roles = ["bootstrap", "gateway"]
+    [nodesets.node_specs.node]
+      docker_ctx = "../../../.."
+      docker_file = "core/chainlink.Dockerfile"
+      docker_build_args = { "CL_IS_PROD_BUILD" = "false" }
+      custom_ports = ["5002:5002","15002:15002"]
+      # Flag OFF (default WSRPC manager) — the mixed-fleet control group.
+      user_config_overrides = ""

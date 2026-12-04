@@ -10,6 +10,7 @@ import (
 	"github.com/cloudevents/sdk-go/binding/format/protobuf/v2/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 
 	chippb "github.com/smartcontractkit/chainlink-common/pkg/chipingress/pb"
 )
@@ -28,6 +29,12 @@ type Config struct {
 	UpstreamEndpoint string
 
 	PublishFunc PublishFn
+
+	// NoAckFunc, if set, is called for every event received via PublishBatchNoAck
+	// with the RPC's incoming metadata (chainlink-domain, x-include-nop-info, …).
+	// Domain emitters always use PublishBatchNoAck, so this is the hook for
+	// asserting domain routing. If nil, events fall back to PublishFunc.
+	NoAckFunc func(ctx context.Context, md metadata.MD, event *pb.CloudEvent) error
 
 	// Started optionally receives a signal once the gRPC listener is bound.
 	Started chan<- struct{}
@@ -149,6 +156,44 @@ func (s *Server) PublishBatch(ctx context.Context, batch *chippb.CloudEventBatch
 	}
 
 	return &chippb.PublishResponse{}, nil
+}
+
+// PublishBatchNoAck implements chippb.ChipIngressServer.PublishBatchNoAck.
+// Domain emitters always use this RPC. Like chip-ingress, it answers each event
+// with a positional result (nil error = accepted): an empty response would make
+// the caller's per-message fate accounting count events as failed.
+func (s *Server) PublishBatchNoAck(ctx context.Context, batch *chippb.CloudEventBatch) (*chippb.PublishResponse, error) {
+	if batch == nil || len(batch.Events) == 0 {
+		return &chippb.PublishResponse{Results: []*chippb.PublishResult{}}, nil
+	}
+
+	go func() {
+		if s.cfg.UpstreamEndpoint == "" {
+			return
+		}
+		forwardCtx, cancelFn := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelFn()
+		_, err := s.upstream.PublishBatchNoAck(forwardCtx, batch)
+		if err != nil {
+			log.Printf("failed to forward no-ack batch to upstream: %v", err)
+		}
+	}()
+
+	md, _ := metadata.FromIncomingContext(ctx)
+	results := make([]*chippb.PublishResult, len(batch.Events))
+	for i, event := range batch.Events {
+		results[i] = &chippb.PublishResult{EventId: event.GetId()}
+		var err error
+		if s.cfg.NoAckFunc != nil {
+			err = s.cfg.NoAckFunc(ctx, md, event)
+		} else if s.cfg.PublishFunc != nil {
+			_, err = s.cfg.PublishFunc(ctx, event)
+		}
+		if err != nil {
+			results[i].Error = &chippb.PublishError{Reason: err.Error()}
+		}
+	}
+	return &chippb.PublishResponse{Results: results}, nil
 }
 
 func (s *Server) Shutdown(ctx context.Context) {
