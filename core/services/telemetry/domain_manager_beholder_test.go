@@ -34,13 +34,19 @@ type receivedEvent struct {
 // a positional success, as chip ingress does. With hold set, it answers nothing until released.
 type capturingChipServer struct {
 	pb.UnimplementedChipIngressServer
-	hold chan struct{}
+	hold    chan struct{}
+	onEvent func(*cepb.CloudEvent) // called when publishing starts, before hold
 
 	mu     sync.Mutex
 	events []receivedEvent
 }
 
 func (s *capturingChipServer) record(ctx context.Context, method string, in *pb.CloudEventBatch) (*pb.PublishResponse, error) {
+	if s.onEvent != nil {
+		for _, ev := range in.Events {
+			s.onEvent(ev)
+		}
+	}
 	if s.hold != nil {
 		select {
 		case <-s.hold:

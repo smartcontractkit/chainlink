@@ -5,6 +5,8 @@
 //   npx -y @informalsystems/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
 // Model-based replay against the real DomainManager (1,000 traces + a bug-injection control):
 //   core/services/telemetry/run_quint_mbt.sh
+// Reverse direction: validate real Beholder executions against the same rules:
+//   go test ./core/services/telemetry -run RuntimeTraceValidation -v
 // The simulator samples random traces; verify explores ALL executions up to the step
 // bound (3 messages, capacity 2 — every distinct behavior of this protocol).
 //
