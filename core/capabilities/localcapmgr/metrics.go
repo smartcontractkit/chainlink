@@ -16,7 +16,7 @@ const (
 	keyCapabilityID   = "capability_id"
 	keyDivergenceKind = "kind"
 	keyConfigSource   = "config_source"
-	keyFamily         = "family"
+	keyChainFamily    = "chain_family"
 
 	configSourceOnchain  = "onchain"
 	configSourceOffchain = "offchain"
@@ -126,7 +126,7 @@ func (m *metrics) recordConfigUpdate(ctx context.Context, capID string) {
 // recordRunning records how many running capabilities belong to each family (see countRunningByFamily).
 func (m *metrics) recordRunning(ctx context.Context, countByFamily map[string]int64) {
 	for family, count := range countByFamily {
-		m.runningGauge.Record(ctx, count, metric.WithAttributes(attribute.String(keyFamily, family)))
+		m.runningGauge.Record(ctx, count, metric.WithAttributes(attribute.String(keyChainFamily, family)))
 	}
 }
 
@@ -151,18 +151,19 @@ func (m *metrics) recordRunningBySource(ctx context.Context, onchain, offchain i
 // chainFamilies are the capability ID families reported individually by recordRunningByFamily.
 var chainFamilies = []string{"evm", "aptos", "stellar", "solana"}
 
-const familyOther = "other"
+// familyNotApplicable is the chain_family of capabilities that are not chain capabilities.
+const familyNotApplicable = ""
 
-// countRunningByFamily counts running capabilities per family, for the "family" label of platform_capability_running. A chain capability ID is
-// "<family>:ChainSelector:<n>@<version>"; everything else counts as "other". Every chain family is
+// countRunningByFamily counts running capabilities per family, for the "chain_family" label of platform_capability_running. A chain capability ID is
+// "<family>:ChainSelector:<n>@<version>"; everything else has no chain family (the empty label). Every chain family is
 // present, with 0 when none runs, so an alert can tell "none running" from "no data".
 func countRunningByFamily(running map[string]*runningCapability) map[string]int64 {
-	counts := map[string]int64{familyOther: 0}
+	counts := map[string]int64{familyNotApplicable: 0}
 	for _, family := range chainFamilies {
 		counts[family] = 0
 	}
 	for _, rc := range running {
-		family := familyOther
+		family := familyNotApplicable
 		if prefix, _, ok := strings.Cut(rc.capID, ":"); ok && slices.Contains(chainFamilies, prefix) {
 			family = prefix
 		}
