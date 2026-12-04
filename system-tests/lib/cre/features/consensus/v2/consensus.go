@@ -1,33 +1,18 @@
 package v2
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"strings"
-	"text/template"
 
-	"dario.cat/mergo"
-	"github.com/google/uuid"
-	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
-
-	chainselectors "github.com/smartcontractkit/chain-selectors"
 
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	kcr "github.com/smartcontractkit/chainlink-evm/gethwrappers/keystone/generated/capabilities_registry_1_1_0"
-	cre_jobs "github.com/smartcontractkit/chainlink/deployment/cre/jobs"
-	cre_jobs_ops "github.com/smartcontractkit/chainlink/deployment/cre/jobs/operations"
-	job_types "github.com/smartcontractkit/chainlink/deployment/cre/jobs/types"
+	"github.com/smartcontractkit/chainlink-protos/cre/go/values"
 	"github.com/smartcontractkit/chainlink/deployment/cre/ocr3"
-	"github.com/smartcontractkit/chainlink/deployment/cre/pkg/offchain"
 	keystone_changeset "github.com/smartcontractkit/chainlink/deployment/keystone/changeset"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/contracts"
-	credon "github.com/smartcontractkit/chainlink/system-tests/lib/cre/don"
-	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/don/jobs"
-	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/don/jobs/standardcapability"
 )
 
 const flag = cre.ConsensusCapability
@@ -46,6 +31,11 @@ func (c *Consensus) PreEnvStartup(
 	topology *cre.Topology,
 	creEnv *cre.Environment,
 ) (*cre.PreEnvStartupOutput, error) {
+	registryConfig, err := BuildCapabilityConfig(don.CapabilityConfigs[flag].Values, don.HasOnlyLocalCapabilities())
+	if err != nil {
+		return nil, err
+	}
+
 	capabilities := []keystone_changeset.DONCapabilityWithConfig{{
 		Capability: kcr.CapabilitiesRegistryCapability{
 			LabelledName:   consensusLabelledName,
@@ -53,9 +43,7 @@ func (c *Consensus) PreEnvStartup(
 			CapabilityType: 2, // CONSENSUS
 			ResponseType:   0, // REPORT
 		},
-		Config: &capabilitiespb.CapabilityConfig{
-			LocalOnly: don.HasOnlyLocalCapabilities(),
-		},
+		Config:             registryConfig,
 		UseCapRegOCRConfig: true,
 	}}
 
@@ -71,219 +59,31 @@ func (c *Consensus) PreEnvStartup(
 	}, nil
 }
 
-const ContractQualifier = "capability_consensus"
-
-// configTemplate defines the JSON template for consensus capability configuration.
-// This allows overriding limits and other settings from capability_defaults.toml.
-// If empty, the capability will use hardcoded defaults.
-const configTemplate = `{}`
-
-func (c *Consensus) PostEnvStartup(
-	ctx context.Context,
-	testLogger zerolog.Logger,
-	don *cre.Don,
-	dons *cre.Dons,
-	creEnv *cre.Environment,
-) error {
-	jobsErr := createJobs(
-		ctx,
-		don,
-		dons,
-		creEnv,
-	)
-	if jobsErr != nil {
-		return fmt.Errorf("failed to create OCR3 jobs: %w", jobsErr)
+// BuildCapabilityConfig supplies service configuration through registry spec_config. With no overrides
+// the capability uses its hardcoded defaults and spec_config stays empty.
+func BuildCapabilityConfig(input map[string]any, localOnly bool) (*capabilitiespb.CapabilityConfig, error) {
+	cfg := &capabilitiespb.CapabilityConfig{LocalOnly: localOnly}
+	if len(input) == 0 {
+		return cfg, nil
 	}
-
-	return nil
-}
-
-func createJobs(
-	ctx context.Context,
-	don *cre.Don,
-	dons *cre.Dons,
-	creEnv *cre.Environment,
-) error {
-	capabilityConfig, ok := don.GetCapabilityConfig(flag)
-	if !ok {
-		return fmt.Errorf("config for '%s' capability not found for %s DON", flag, don.GetName())
-	}
-
-	command, commandErr := standardcapability.GetCommand(capabilityConfig.BinaryName)
-	if commandErr != nil {
-		return fmt.Errorf("failed to get command for consensus capability: %w", commandErr)
-	}
-
-	var nodeSet cre.NodeSetWithCapabilityConfigs
-	for _, ns := range dons.AsNodeSetWithChainCapabilities() {
-		if ns.GetName() == don.Name {
-			nodeSet = ns
-			break
-		}
-	}
-	if nodeSet == nil {
-		return fmt.Errorf("could not find node set for Don named '%s'", don.Name)
-	}
-
-	configStr, configErr := buildCapabilityConfig(
-		flag,
-		configTemplate,
-		capabilityConfig,
-	)
-	if configErr != nil {
-		return fmt.Errorf("failed to build consensus capability config: %w", configErr)
-	}
-
-	bootstrap, isBootstrap := dons.Bootstrap()
-	if !isBootstrap {
-		return errors.New("could not find bootstrap node in topology, exactly one bootstrap node is required")
-	}
-
-	specs := make(map[string][]string)
-	// Create node job
-	if nodeSpecs, err := proposeNodeJob(creEnv, don, command, []string{formatBootstrapPeer(bootstrap)}, configStr); err != nil {
-		return err
-	} else if err := mergo.Merge(&specs, nodeSpecs); err != nil {
-		return fmt.Errorf("failed to merge node job specs: %w", err)
-	}
-
-	if err := jobs.Approve(ctx, creEnv.CldfEnvironment.Offchain, dons, specs); err != nil {
-		return fmt.Errorf("failed to approve Consensus jobs: %w", err)
-	}
-
-	return nil
-}
-
-// buildCapabilityConfig generates a JSON config string from template and config data.
-// Returns empty string if no config is provided, allowing the capability to use defaults.
-func buildCapabilityConfig(
-	capabilityFlag cre.CapabilityFlag,
-	configTemplate string,
-	capConfig cre.CapabilityConfig,
-) (string, error) {
-	// Merge global defaults with DON-specific overrides
-	templateData := capConfig.Values
-
-	// If no config provided, return empty string (capability will use hardcoded defaults)
-	if len(templateData) == 0 {
-		return "", nil
-	}
-
-	// When template is "{}", marshal config map directly to JSON to pass through arbitrary fields from TOML
-	if strings.TrimSpace(configTemplate) == "{}" {
-		configBytes, err := json.Marshal(templateData)
-		if err != nil {
-			return "", errors.Wrapf(err, "failed to marshal %s config to JSON", capabilityFlag)
-		}
-		return string(configBytes), nil
-	}
-
-	// For template-based configs, parse and execute the template
-	tmpl, err := template.New(capabilityFlag + "-config").Parse(configTemplate)
+	specConfig, err := values.NewMap(input)
 	if err != nil {
-		return "", errors.Wrapf(err, "failed to parse %s config template", capabilityFlag)
+		return nil, fmt.Errorf("build consensus spec_config: %w", err)
 	}
-
-	var configBuffer bytes.Buffer
-	if err := tmpl.Execute(&configBuffer, templateData); err != nil {
-		return "", errors.Wrapf(err, "failed to execute %s config template", capabilityFlag)
-	}
-	configStr := configBuffer.String()
-
-	if err := credon.ValidateTemplateSubstitution(configStr, capabilityFlag); err != nil {
-		return "", errors.Wrapf(err, "%s config template validation failed", capabilityFlag)
-	}
-
-	return configStr, nil
+	cfg.SpecConfig = values.ProtoMap(specConfig)
+	return cfg, nil
 }
 
-func formatBootstrapPeer(bootstrap *cre.Node) string {
-	return fmt.Sprintf("%s@%s:%d",
-		strings.TrimPrefix(bootstrap.Keys.PeerID(), "p2p_"),
-		bootstrap.Host,
-		cre.PeeringPort)
-}
-
-func proposeNodeJob(creEnv *cre.Environment, don *cre.Don, command string, bootstrapPeers []string, configStr string) (map[string][]string, error) {
-	capRegVersion, ok := creEnv.ContractVersions[keystone_changeset.CapabilitiesRegistry.String()]
-	if !ok {
-		return nil, errors.New("CapabilitiesRegistry version not found in contract versions")
-	}
-
-	inputs := job_types.JobSpecInput{
-		"command":            command,
-		"chainSelectorEVM":   creEnv.RegistryChainSelector,
-		"bootstrapPeers":     bootstrapPeers,
-		"useCapRegOCRConfig": true,
-		"capRegVersion":      capRegVersion.String(),
-	}
-
-	// Add config if provided (allows overriding limits from capability_defaults.toml)
-	if configStr != "" {
-		inputs["config"] = configStr
-	}
-
-	// Add non-EVM OCR selectors when present so consensus can select the correct
-	// onchain key bundle when signing reports. Each selector drives an entry in the
-	// consensus job's onchainSigningStrategy.Config (name -> keyBundleID); without it
-	// the multi-chain keyring has no bundle for that family and report signing fails.
-	for _, blockchain := range creEnv.Blockchains {
-		if blockchain.IsFamily(chainselectors.FamilyAptos) {
-			inputs["chainSelectorAptos"] = blockchain.ChainSelector()
-			continue
-		}
-		if blockchain.IsFamily(chainselectors.FamilySolana) {
-			inputs["chainSelectorSolana"] = blockchain.ChainSelector()
-			continue
-		}
-		if blockchain.IsFamily(chainselectors.FamilyStellar) {
-			inputs["chainSelectorStellar"] = blockchain.ChainSelector()
-			continue
-		}
-	}
-	if creEnv.FreshExternalJobIDs {
-		inputs["externalJobID"] = uuid.NewString()
-	}
-
-	input := cre_jobs.ProposeJobSpecInput{
-		Domain:      offchain.ProductLabel,
-		Environment: creEnv.CldfEnvironment.Name,
-		DONName:     don.Name,
-		JobName:     "consensus-worker",
-		ExtraLabels: map[string]string{cre.CapabilityLabelKey: flag},
-		DONFilters: []offchain.TargetDONFilter{
-			{Key: offchain.FilterKeyDONName, Value: don.Name},
-		},
-		Template: job_types.Consensus,
-		Inputs:   inputs,
-	}
-
-	proposer := cre_jobs.ProposeJobSpec{}
-	if verErr := proposer.VerifyPreconditions(*creEnv.CldfEnvironment, input); verErr != nil {
-		return nil, fmt.Errorf("precondition verification failed for Consensus node job: %w", verErr)
-	}
-
-	report, applyErr := proposer.Apply(*creEnv.CldfEnvironment, input)
-	if applyErr != nil {
-		if strings.Contains(applyErr.Error(), "no aptos ocr2 config for node") {
-			return nil, fmt.Errorf(
-				"failed to propose Consensus node job spec: %w; Aptos workflows require Aptos OCR2 key bundles on all workflow DON nodes",
-				applyErr,
-			)
-		}
-		return nil, fmt.Errorf("failed to propose Consensus node job spec: %w", applyErr)
-	}
-
-	specs := make(map[string][]string)
-	for _, r := range report.Reports {
-		out, ok := r.Output.(cre_jobs_ops.ProposeStandardCapabilityJobOutput)
-		if !ok {
-			return nil, fmt.Errorf("unable to cast to ProposeStandardCapabilityJobOutput, actual type: %T", r.Output)
-		}
-		if mergeErr := mergo.Merge(&specs, out.Specs); mergeErr != nil {
-			return nil, fmt.Errorf("failed to merge node job specs: %w", mergeErr)
-		}
-	}
-
-	return specs, nil
+// PostEnvStartup does nothing. Nodes start consensus from the Capabilities Registry once the DON has the
+// capability, because Local CRE adds it to their RegistryBasedLaunchAllowlist. There is no job spec. The OCR
+// contract, chain, key bundles and transmitter come from the registry's OCR config and the node's keystore,
+// and the bootstrap peers from the node's P2P.V2.DefaultBootstrappers.
+func (c *Consensus) PostEnvStartup(
+	_ context.Context,
+	_ zerolog.Logger,
+	_ *cre.Don,
+	_ *cre.Dons,
+	_ *cre.Environment,
+) error {
+	return nil
 }
