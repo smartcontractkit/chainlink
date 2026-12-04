@@ -1932,8 +1932,8 @@ github.com/smartcontractkit/chainlink-sui/codec v0.0.0-20260720132736-e99278bfdc
 github.com/smartcontractkit/chainlink-sui/codec v0.0.0-20260720132736-e99278bfdc96/go.mod h1:pSW9q0/YqQE5R65Z/2zsyD9c50JZf+yRJJvN6Jo3LCU=
 github.com/smartcontractkit/chainlink-testing-framework/framework v0.16.9 h1:vMQhRsScpLqy7pVFoyATGgcNuwcQh0QFT8f3rAcQ8ew=
 github.com/smartcontractkit/chainlink-testing-framework/framework v0.16.9/go.mod h1:0AyKX9qZxTh2yLe/wyluhMESv9LxEB5KZrqcC4jvr9c=
-github.com/smartcontractkit/chainlink-testing-framework/framework/components/chiprouter v1.0.6-0.20261203132906-6fb04009c6da h1:Nzi8kf7yleLYgZUtYHaelS6yhFqHEb8bYO1KLj598XA=
-github.com/smartcontractkit/chainlink-testing-framework/framework/components/chiprouter v1.0.6-0.20261203132906-6fb04009c6da/go.mod h1:kAfd1QwLT6zv1iQ1SKymeiRbUVvBbM79dj4ojssx568=
+github.com/smartcontractkit/chainlink-testing-framework/framework/components/chiprouter v1.0.6 h1:COgmcN4ZnVsvIWQUAhyCLA3nTfJXRzenljVkL/0ENZ0=
+github.com/smartcontractkit/chainlink-testing-framework/framework/components/chiprouter v1.0.6/go.mod h1:kAfd1QwLT6zv1iQ1SKymeiRbUVvBbM79dj4ojssx568=
 github.com/smartcontractkit/chainlink-testing-framework/framework/components/dockercompose v0.1.23 h1:FYZZ2U6h2y4sITrEyTKPHTzjJrrsqCqN3zGqkpk7p3s=
 github.com/smartcontractkit/chainlink-testing-framework/framework/components/dockercompose v0.1.23/go.mod h1:S6VqtFkFyrNaPOodfiJTEHSu7wgj8bFfWtvfdFM+ztc=
 github.com/smartcontractkit/chainlink-testing-framework/framework/components/fake v0.15.0 h1:qELAsHYwbNWfJDJsp+3yqAxvmBjB2/zLPZhR91t2cg8=
