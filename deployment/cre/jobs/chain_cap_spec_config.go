@@ -44,7 +44,8 @@ type EVMCapabilityEntryInput struct {
 }
 
 // EVMCapabilityEntry builds the payload entry of an EVM chain, with the same derivation and defaults as
-// ProposeEVMCapJobSpec (both use evmCapConfig).
+// ProposeEVMCapJobSpec (both use evmCapConfig), except for the per-node nodeAddress and the chainId and
+// network, which the node derives at launch.
 func EVMCapabilityEntry(in EVMCapabilityEntryInput) (ChainCapabilityEntry, error) {
 	chainID, err := chainselectors.GetChainIDFromSelector(in.ChainSelector)
 	if err != nil {
@@ -57,9 +58,19 @@ func EVMCapabilityEntry(in EVMCapabilityEntryInput) (ChainCapabilityEntry, error
 	if in.ForwarderAddress == "" {
 		return ChainCapabilityEntry{}, fmt.Errorf("evm chain selector %d: forwarder address is required", in.ChainSelector)
 	}
+	// The same checks as the job-spec changeset (VerifyPreconditions), so both paths accept the same inputs.
+	if in.DeltaStage <= 0 {
+		return ChainCapabilityEntry{}, fmt.Errorf("evm chain selector %d: deltaStage (%s) must be greater than 0", in.ChainSelector, in.DeltaStage)
+	}
+	if err = validateEVMOverride(in.Override, chainID, in.ForwarderAddress, fmt.Sprintf("(registry entry, selector %d)", in.ChainSelector)); err != nil {
+		return ChainCapabilityEntry{}, fmt.Errorf("evm chain selector %d: %w", in.ChainSelector, err)
+	}
 
 	cfg := evmCapConfig(in.Override, numericChainID, in.ForwarderAddress, in.DeltaStage, in.ForwarderLookbackBlocks)
 	cfg.NodeAddress = "" // per node; filled at launch
+	// The node derives the chain ID and the network from the capability ID, so the shared config omits them.
+	cfg.ChainID = 0
+	cfg.Network = ""
 	specConfig, err := specConfigFromStruct(cfg)
 	if err != nil {
 		return ChainCapabilityEntry{}, fmt.Errorf("evm chain selector %d: %w", in.ChainSelector, err)
