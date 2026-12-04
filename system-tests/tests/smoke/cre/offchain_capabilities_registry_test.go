@@ -16,6 +16,7 @@ import (
 	workfloweventsv2 "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
 	"github.com/smartcontractkit/chainlink-testing-framework/framework"
 	crontypes "github.com/smartcontractkit/chainlink/core/scripts/cre/environment/examples/workflows/cron/types"
+	ks_sol "github.com/smartcontractkit/chainlink/deployment/cre/forwarder/solana"
 	chain_jobs "github.com/smartcontractkit/chainlink/deployment/cre/jobs"
 	keystone_changeset "github.com/smartcontractkit/chainlink/deployment/keystone/changeset"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
@@ -30,6 +31,9 @@ const (
 
 	// offchainRegistryEVMDeltaStage matches the local EVM feature (block time + 1s).
 	offchainRegistryEVMDeltaStage = 500*time.Millisecond + 1*time.Second
+
+	// offchainRegistrySolanaDeltaStage matches the local Solana feature (finalization time + 2s).
+	offchainRegistrySolanaDeltaStage = 14*time.Second + 2*time.Second
 )
 
 // Test_CRE_V2_OffchainCapabilitiesRegistry runs on a topology where the workflow DON has
@@ -61,6 +65,20 @@ func Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities(t *testing.T) {
 		t_helpers.GetTestConfig(t, "/configs/workflow-gateway-capabilities-don-offchain-registry-evm.toml"),
 	)
 	ExecuteOffchainChainCapabilitiesTest(t, testEnv)
+}
+
+// Test_CRE_V2_Solana_OffchainRegistry runs the Solana topology with the offchain gate on for the DON that
+// runs the Solana capability. The capability launches only from a payload entry built with the production
+// helper, and its transmitter is filled by each node from its Solana key. A successful Solana write shows
+// both reached the capability: the forwarder addresses from the payload, and the node's transmitter.
+//
+//nolint:paralleltest // the test owns the topology it runs on
+func Test_CRE_V2_Solana_OffchainRegistry(t *testing.T) {
+	testEnv := t_helpers.SetupTestEnvironmentWithConfig(
+		t,
+		t_helpers.GetTestConfig(t, "/configs/workflow-don-solana-offchain-registry.toml"),
+	)
+	ExecuteOffchainSolanaCapabilityTest(t, testEnv)
 }
 
 func ExecuteOffchainCapabilitiesRegistryTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
@@ -166,4 +184,36 @@ func evmChainCapabilityEntries(t *testing.T, testEnv *ttypes.TestEnvironment, do
 		entries = append(entries, entry)
 	}
 	return entries
+}
+
+// ExecuteOffchainSolanaCapabilityTest delivers a payload with the Solana chain entry to the DON that runs
+// the capability, then runs the Solana write workflow through it.
+func ExecuteOffchainSolanaCapabilityTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
+	solanaDONs := testEnv.Dons.DonsWithFlags(cre.SolanaCapability)
+	require.Len(t, solanaDONs, 1, "expected exactly one DON running the Solana capability")
+	solanaDON := solanaDONs[0]
+
+	solChain := getSolChain(t, testEnv.CreEnvironment.Blockchains)
+	require.NotNil(t, solChain)
+	ds := testEnv.CreEnvironment.CldfEnvironment.DataStore
+
+	entry, err := chain_jobs.SolanaCapabilityEntry(chain_jobs.SolanaCapabilityEntryInput{
+		ChainSelector:  solChain.ChainSelector(),
+		ProgramAddress: mustGetContract(t, ds, solChain.ChainSelector(), ks_sol.ForwarderContract).String(),
+		StateAddress:   mustGetContract(t, ds, solChain.ChainSelector(), ks_sol.ForwarderState).String(),
+		DeltaStage:     offchainRegistrySolanaDeltaStage,
+		ReadsEnabled:   true,
+		Override:       chain_jobs.SolanaOverrideDefaultCfg{IsLocal: true},
+	})
+	require.NoError(t, err, "failed to build the Solana payload entry")
+
+	version := uint64(time.Now().Unix()) //nolint:gosec // G115: positive
+	payload, err := jobs.CapabilitiesRegistryPayload(testEnv.CreEnvironment.CldfEnvironment, version, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		solanaDON.Name: {entry.CapabilityID: entry.Config},
+	})
+	require.NoError(t, err)
+	require.NoError(t, jobs.ProposeAndApproveCapabilitiesRegistry(t.Context(), testEnv.CreEnvironment.CldfEnvironment, testEnv.Dons, solanaDON, payload))
+	framework.L.Info().Str("don", solanaDON.Name).Str("capability", entry.CapabilityID).Msg("Solana capability delivered through the offchain registry payload")
+
+	ExecuteSolanaWriteTest(t, testEnv)
 }
