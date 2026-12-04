@@ -34,13 +34,19 @@ type receivedEvent struct {
 // a positional success, as chip ingress does. With hold set, it answers nothing until released.
 type capturingChipServer struct {
 	pb.UnimplementedChipIngressServer
-	hold chan struct{}
+	hold    chan struct{}
+	onEvent func(*cepb.CloudEvent) // called when publishing starts, before hold
 
 	mu     sync.Mutex
 	events []receivedEvent
 }
 
 func (s *capturingChipServer) record(ctx context.Context, method string, in *pb.CloudEventBatch) (*pb.PublishResponse, error) {
+	if s.onEvent != nil {
+		for _, ev := range in.Events {
+			s.onEvent(ev)
+		}
+	}
 	if s.hold != nil {
 		select {
 		case <-s.hold:
@@ -214,5 +220,46 @@ func TestDomainManager_ThroughRealBeholderClient_BufferFull(t *testing.T) {
 	dropped := counterValue(t, reader, metricMessagesDropped)
 	assert.Equal(t, int64(total), sent+dropped, "every event is counted exactly once")
 	assert.Equal(t, sent, int64(len(chip.received())), "sent matches what the server received")
+	assert.Zero(t, counterValue(t, reader, metricMessagesSendErrors))
+}
+
+// The production shutdown choreography: the manager closes first (new sends are
+// refused and counted), then the Beholder client closes and drains what is still
+// queued. This is the ordering the Quint model (telemetry_manager.qnt) shows is
+// load-bearing — reversing it strands queued events without a fate.
+func TestDomainManager_ManagerCloseThenClientCloseDrainsQueued(t *testing.T) {
+	t.Parallel()
+	chip := &capturingChipServer{hold: make(chan struct{})}
+	addr := startChipServer(t, chip)
+	client, closeClient := startBeholderClient(t, addr, func(c *beholder.Config) {
+		c.ChipIngressBufferSize = 32 // big enough that nothing is dropped for capacity
+		c.ChipIngressMaxBatchSize = 1
+		c.ChipIngressMaxConcurrentSends = 1
+	})
+	m, reader := newTestDomainManager(t, client)
+	require.NoError(t, m.Start(t.Context()))
+
+	// The server holds every request, so events queue up behind the in-flight one.
+	const queued = 10
+	ep := m.GenMonitoringEndpoint("EVM", ethMainnetChainID, "0xabc", synchronization.OCR2Median)
+	for range queued {
+		ep.SendLog([]byte("p"))
+	}
+
+	// Manager closes first: the next send is refused and counted as a drop.
+	require.NoError(t, m.Close())
+	ep.SendLog([]byte("refused"))
+
+	// Now the client drains: the held and queued events are published on close.
+	close(chip.hold)
+	requireCleanClose(t, closeClient())
+
+	sent := counterValue(t, reader, metricMessagesSent)
+	dropped := counterValue(t, reader, metricMessagesDropped)
+	assert.Equal(t, int64(queued), sent, "every queued event drained on client close")
+	assert.Equal(t, sent, int64(len(chip.received())), "sent matches what the server received")
+	assert.Equal(t, int64(1), counterValue(t, reader, metricMessagesDropped,
+		attribute.String("error_code", errorCodeEmitRejected)), "the post-close send is refused and counted")
+	assert.Equal(t, int64(queued+1), sent+dropped, "every offered event has exactly one fate")
 	assert.Zero(t, counterValue(t, reader, metricMessagesSendErrors))
 }

@@ -36,6 +36,7 @@ jobs:
           github.event_name == 'workflow_dispatch'
         }}
       one-per-weekday-frequency: ${{ steps.check-time.outputs.one-per-weekday-frequency || 'false' }}
+      should-run-quint: ${{ steps.match-quint.outputs.quint == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       spot_param: ${{ steps.spot.outputs.spot_param }}
     runs-on: ubuntu-latest
     steps:
@@ -88,6 +89,12 @@ jobs:
               - '!core/scripts/cre/environment/examples/workflows/**'
             all:
               - '**'
+      - uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4.0.2
+        id: match-quint
+        with:
+          filters: |
+            quint:
+              - 'core/services/telemetry/**'
 
       - name: Decide which tests to run (rollout-only)
         # To validate that this properly tests, we will run this beside the dorny/paths-filter actions
@@ -615,6 +622,39 @@ jobs:
             ./output.txt
             ./coverage.txt
           retention-days: 7
+
+  telemetry-quint:
+    name: Telemetry Quint & MBT
+    needs: [filter]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: ${{ needs.filter.outputs.should-run-quint == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: ./.github/actions/setup-go
+        with:
+          build-cache-version: telemetry_quint
+          build-cache-write: default-branch-only
+          go-version-file: go.mod
+          go-module-file: go.sum
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - name: Setup Java for Quint verify
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Replay fresh model traces
+        run: core/services/telemetry/run_quint_mbt.sh
+      - name: Exhaustively verify the lifecycle model
+        run: npx -y @informalsystems/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
 
   clean:
     name: Clean Go Tidy & Generate
