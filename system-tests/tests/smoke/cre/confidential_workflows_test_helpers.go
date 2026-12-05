@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -304,15 +303,12 @@ func configureEnclaves(
 	vaultPublicKey string,
 ) {
 	t.Helper()
-
-	configBytes, err := json.Marshal(enclaveConfigForDON(t, don, vaultPublicKey))
-	require.NoError(t, err, "failed to marshal enclave config")
-	setEnclaveConfig(t, testLogger, configURLs, cctypes.ConfigRequest{Config: configBytes})
+	configureEnclavesForDONs(t, testLogger, configURLs, []*crelib.Don{don}, vaultPublicKey)
 }
 
 // configureEnclavesForDONs sets the config of every DON in one request, keyed by
 // CapReg DON name, as the config tracker does for an enclave pool shared by
-// several DONs. The legacy Config field carries the first DON's config.
+// several DONs.
 func configureEnclavesForDONs(
 	t *testing.T,
 	testLogger zerolog.Logger,
@@ -327,9 +323,7 @@ func configureEnclavesForDONs(
 	for _, don := range dons {
 		configs[don.Name] = enclaveConfigForDON(t, don, vaultPublicKey)
 	}
-	legacyConfig, err := json.Marshal(configs[dons[0].Name])
-	require.NoError(t, err, "failed to marshal enclave config")
-	setEnclaveConfig(t, testLogger, configURLs, cctypes.ConfigRequest{Config: legacyConfig, Configs: configs})
+	setEnclaveConfig(t, testLogger, configURLs, cctypes.ConfigRequest{Configs: configs})
 }
 
 func enclaveConfigForDON(t *testing.T, don *crelib.Don, vaultPublicKey string) cctypes.EnclaveConfig {
