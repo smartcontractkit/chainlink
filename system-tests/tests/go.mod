@@ -77,7 +77,7 @@ require (
 	github.com/smartcontractkit/chainlink-common/keystore v1.3.1-0.20261111193935-c83f8e2996fb
 	github.com/smartcontractkit/chainlink-common/pkg/chipingress v0.0.11-0.20261119075727-f272852ab605
 	github.com/smartcontractkit/chainlink-confidential-compute v1.3.0
-	github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20260812145307-d77342c53d7d
+	github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20261204222129-080af9312f8a
 	github.com/smartcontractkit/chainlink-deployments-framework v0.126.0
 	github.com/smartcontractkit/chainlink-evm/contracts/cre/gobindings v0.0.0-20260403151002-2c91155b5501
 	github.com/smartcontractkit/chainlink-evm/gethwrappers v0.0.0-20261005112317-b723176adfe8
@@ -835,3 +835,5 @@ replace github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-
 exclude github.com/starknet-io/starknet-p2pspecs v0.0.0-00010101000000-000000000000
 
 replace github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/stellar/datafeeds/write => ./smoke/cre/stellar/datafeeds/write
+
+replace github.com/smartcontractkit/chainlink-confidential-compute => github.com/smartcontractkit/chainlink-confidential-compute v0.0.0-20261204222129-080af9312f8a
