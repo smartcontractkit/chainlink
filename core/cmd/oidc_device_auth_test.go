@@ -122,7 +122,7 @@ func TestProbeNodeOIDC(t *testing.T) {
 	probe := func(h http.Handler) (bool, error) {
 		srv := httptest.NewServer(h)
 		defer srv.Close()
-		return cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), lggr)
+		return cmd.ProbeNodeOIDC(t.Context(), newClientOpts(t, srv), lggr)
 	}
 
 	enabled, err := probe((&mockNode{oidcEnabled: true}).handler(t))
@@ -156,7 +156,7 @@ func TestProbeNodeOIDC(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	opts := newClientOpts(t, down)
 	down.Close()
-	_, err = cmd.ProbeNodeOIDC(context.Background(), opts, lggr)
+	_, err = cmd.ProbeNodeOIDC(t.Context(), opts, lggr)
 	require.Error(t, err, "unreachable node")
 }
 
@@ -173,7 +173,7 @@ func TestProbeNodeOIDC_DoesNotFollowRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), logger.TestLogger(t))
+	_, err := cmd.ProbeNodeOIDC(t.Context(), newClientOpts(t, srv), logger.TestLogger(t))
 	require.Error(t, err)
 	assert.Zero(t, hit.Load(), "the redirect target must not be contacted")
 }
@@ -201,7 +201,7 @@ func TestOIDCDeviceLogin_DoesNotReplayToRedirect(t *testing.T) {
 	defer srv.Close()
 
 	auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
-	err := auth.Login(context.Background())
+	err := auth.Login(t.Context())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "status 307")
 	assert.Zero(t, bodies.Load(), "the device request must not be resent to the redirect target")
@@ -218,7 +218,7 @@ func TestPasswordLogin_DoesNotReplayToRedirect(t *testing.T) {
 	defer srv.Close()
 
 	auth := cmd.NewSessionCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, logger.TestLogger(t))
-	_, err := auth.Authenticate(context.Background(), sessions.SessionRequest{Email: "admin@example.com", Password: "not-a-real-password"})
+	_, err := auth.Authenticate(t.Context(), sessions.SessionRequest{Email: "admin@example.com", Password: "not-a-real-password"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirect")
 	assert.Zero(t, bodies.Load(), "the password must not be resent to the redirect target")
@@ -247,7 +247,7 @@ func TestAuthenticatedClient_DoesNotFollowRedirect(t *testing.T) {
 			auth := cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t))
 			client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, auth, sessions.SessionRequest{})
 
-			resp, err := client.Patch(context.Background(), "/v2/user/password", bytes.NewBufferString(`{"oldPassword":"a","newPassword":"b"}`))
+			resp, err := client.Patch(t.Context(), "/v2/user/password", bytes.NewBufferString(`{"oldPassword":"a","newPassword":"b"}`))
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
@@ -265,7 +265,7 @@ func TestOIDCDeviceLogin_LifetimeBeatsLongInterval(t *testing.T) {
 	node := &mockNode{oidcEnabled: true, pollsPending: 1 << 20, interval: 3600, expiresIn: 1}
 	srv := httptest.NewServer(node.handler(t))
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	began := time.Now()
 	err := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t)).Login(ctx)
@@ -282,7 +282,7 @@ func TestOIDCDeviceLogin_HugeExpiresInIsCapped(t *testing.T) {
 	srv := httptest.NewServer(node.handler(t))
 	defer srv.Close()
 	store := &cmd.MemoryCookieStore{}
-	err := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), store, &bytes.Buffer{}, logger.TestLogger(t)).Login(context.Background())
+	err := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), store, &bytes.Buffer{}, logger.TestLogger(t)).Login(t.Context())
 	require.NoError(t, err)
 	assert.NotNil(t, store.Cookie)
 }
@@ -300,8 +300,36 @@ func TestProbeNodeOIDC_TruncatedBodyIsAnError(t *testing.T) {
 		_ = conn.Close()
 	}))
 	defer srv.Close()
-	_, err := cmd.ProbeNodeOIDC(context.Background(), newClientOpts(t, srv), logger.TestLogger(t))
+	_, err := cmd.ProbeNodeOIDC(t.Context(), newClientOpts(t, srv), logger.TestLogger(t))
 	require.Error(t, err)
+}
+
+// A start or poll body that breaks off is reported as a read failure, not
+// parsed as whatever arrived.
+func TestOIDCDeviceLogin_TruncatedBodyIsAnError(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/oidc-device/start", "/oidc-device/poll"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			next := (&mockNode{oidcEnabled: true}).handler(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != path {
+					next.ServeHTTP(w, r)
+					return
+				}
+				conn, buf, err := w.(http.Hijacker).Hijack()
+				if !assert.NoError(t, err) {
+					return
+				}
+				_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"sta")
+				_ = buf.Flush()
+				_ = conn.Close()
+			}))
+			defer srv.Close()
+			err := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t)).Login(t.Context())
+			require.ErrorContains(t, err, "failed to read device")
+		})
+	}
 }
 
 // A same-host, same-port redirect from https to http is a different origin:
@@ -317,7 +345,7 @@ func TestAuthenticatedClient_DoesNotFollowSchemeDowngrade(t *testing.T) {
 	opts.InsecureSkipVerify = true // the test server's own certificate
 	store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}}
 	client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t)), sessions.SessionRequest{})
-	resp, err := client.Get(context.Background(), "/v2/jobs")
+	resp, err := client.Get(t.Context(), "/v2/jobs")
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
@@ -342,7 +370,7 @@ func TestAuthenticatedClient_FollowsSameOriginRedirect(t *testing.T) {
 	opts := newClientOpts(t, srv)
 	store := &cmd.MemoryCookieStore{Cookie: &http.Cookie{Name: "clsession", Value: "session-value", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}}
 	client := cmd.NewAuthenticatedHTTPClient(logger.TestLogger(t), opts, cmd.NewSessionCookieAuthenticator(opts, store, logger.TestLogger(t)), sessions.SessionRequest{})
-	resp, err := client.Post(context.Background(), "/v2/bridge_types/", bytes.NewBufferString(`{}`))
+	resp, err := client.Post(t.Context(), "/v2/bridge_types/", bytes.NewBufferString(`{}`))
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -369,7 +397,7 @@ func TestOIDCDeviceLogin_RefusesUnsafeNodeStrings(t *testing.T) {
 			defer srv.Close()
 			var out bytes.Buffer
 			auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &out, logger.TestLogger(t))
-			err := auth.Login(context.Background())
+			err := auth.Login(t.Context())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.NotContains(t, out.String(), "\x1b", "nothing from the node may reach the terminal unescaped")
@@ -387,7 +415,7 @@ func TestOIDCDeviceLogin_QuotesNodeErrorBody(t *testing.T) {
 	}))
 	defer srv.Close()
 	auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
-	err := auth.Login(context.Background())
+	err := auth.Login(t.Context())
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "\x1b")
 	assert.Contains(t, err.Error(), `\x1b[2Jboom`)
@@ -403,7 +431,7 @@ func TestOIDCDeviceLogin_Success(t *testing.T) {
 	var out bytes.Buffer
 	auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), store, &out, logger.TestLogger(t))
 
-	require.NoError(t, auth.Login(context.Background()))
+	require.NoError(t, auth.Login(t.Context()))
 
 	// The session cookie produced by the node must land in the cookie jar.
 	cookie, err := store.Retrieve()
@@ -430,7 +458,7 @@ func TestOIDCDeviceLogin_RefusesPlaintextNode(t *testing.T) {
 			u, err := url.Parse(raw)
 			require.NoError(t, err)
 			auth := cmd.NewOIDCDeviceCookieAuthenticator(cmd.ClientOpts{RemoteNodeURL: *u}, &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
-			err = auth.Login(context.Background())
+			err = auth.Login(t.Context())
 			require.ErrorContains(t, err, "requires an https remote-node-url")
 		})
 	}
@@ -445,7 +473,7 @@ func TestOIDCDeviceLogin_AllowsLoopbackHTTP(t *testing.T) {
 		u, err := url.Parse(raw)
 		require.NoError(t, err)
 		auth := cmd.NewOIDCDeviceCookieAuthenticator(cmd.ClientOpts{RemoteNodeURL: *u}, &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
-		err = auth.Login(context.Background())
+		err = auth.Login(t.Context())
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "requires an https remote-node-url", raw)
 	}
@@ -461,7 +489,7 @@ func TestOIDCDeviceLogin_RefusesPlaintextVerificationURI(t *testing.T) {
 			defer srv.Close()
 			var out bytes.Buffer
 			auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &out, logger.TestLogger(t))
-			err := auth.Login(context.Background())
+			err := auth.Login(t.Context())
 			require.ErrorContains(t, err, "verification URI that is not https")
 			assert.NotContains(t, out.String(), "sso.example.com", "a rejected URI must not be printed")
 		})
@@ -474,7 +502,7 @@ func TestOIDCDeviceLogin_NetworkRefused(t *testing.T) {
 	srv := httptest.NewServer(node.handler(t))
 	defer srv.Close()
 	auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
-	err := auth.Login(context.Background())
+	err := auth.Login(t.Context())
 	require.ErrorContains(t, err, "does not allow device login from your network")
 	assert.NotContains(t, err.Error(), "node text")
 }
@@ -483,7 +511,7 @@ func TestOIDCDeviceLogin_RefusesInsecureSkipVerify(t *testing.T) {
 	t.Parallel()
 	opts := cmd.ClientOpts{InsecureSkipVerify: true}
 	auth := cmd.NewOIDCDeviceCookieAuthenticator(opts, &cmd.MemoryCookieStore{}, &bytes.Buffer{}, logger.TestLogger(t))
-	err := auth.Login(context.Background())
+	err := auth.Login(t.Context())
 	require.EqualError(t, err, "device login requires TLS verification; do not set insecure-skip-verify")
 }
 
@@ -510,7 +538,7 @@ func TestOIDCDeviceLogin_Denied(t *testing.T) {
 			var out bytes.Buffer
 			auth := cmd.NewOIDCDeviceCookieAuthenticator(newClientOpts(t, srv), store, &out, logger.TestLogger(t))
 
-			err := auth.Login(context.Background())
+			err := auth.Login(t.Context())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.NotContains(t, err.Error(), "node text", "CLI must not print the node's message")

@@ -1,6 +1,7 @@
 package oidcauth
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -27,11 +28,9 @@ func newPendingAuthStore() *pendingAuthStore {
 const pendingAuthTTL = 15 * time.Minute
 
 func (s *pendingAuthStore) sweepLocked(now time.Time) {
-	for k, e := range s.entries {
-		if now.After(e.expiresAt) {
-			delete(s.entries, k)
-		}
-	}
+	maps.DeleteFunc(s.entries, func(_ string, e pendingAuth) bool {
+		return now.After(e.expiresAt)
+	})
 }
 
 // put records verifier+nonce for state. Overwrites any prior entry for the same

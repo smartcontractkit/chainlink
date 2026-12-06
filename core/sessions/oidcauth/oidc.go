@@ -70,10 +70,9 @@ type oidcAuthenticator struct {
 	// devWebServer is Insecure.DevWebServer (dev builds only): login over
 	// plain http is accepted from any peer.
 	devWebServer bool
-	// refusalLog throttles warnings for refused pre-auth requests. Nil means
-	// defaultLogThrottleInterval; see refusals().
-	refusalLog     *logThrottle
-	refusalLogOnce sync.Once
+	// refusalLog throttles warnings for refused pre-auth requests. The zero
+	// value is ready to use.
+	refusalLog logThrottle
 }
 
 // ExchangeTokenRequest represents the expected JSON payload from the frontend

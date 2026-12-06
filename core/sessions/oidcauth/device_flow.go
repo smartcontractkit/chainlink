@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -121,15 +122,22 @@ func newDeviceFlowStore() *deviceFlowStore {
 	return &deviceFlowStore{flows: make(map[string]*deviceFlowState)}
 }
 
+func (f *deviceFlowState) getExpiresAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.expiresAt
+}
+
+func (f *deviceFlowState) setExpiresAt(t time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expiresAt = t
+}
+
 func (s *deviceFlowStore) sweepLocked(now time.Time) {
-	for h, f := range s.flows {
-		f.mu.Lock()
-		expired := now.After(f.expiresAt)
-		f.mu.Unlock()
-		if expired {
-			delete(s.flows, h)
-		}
-	}
+	maps.DeleteFunc(s.flows, func(_ string, f *deviceFlowState) bool {
+		return now.After(f.getExpiresAt())
+	})
 }
 
 // add stores a flow under a fresh handle, enforcing the global and per-IP
@@ -423,9 +431,7 @@ func (oi *oidcAuthenticator) handleDeviceStart(c *gin.Context) {
 	if interval == 0 {
 		interval = 5 // RFC 8628 default
 	}
-	state.mu.Lock()
-	state.expiresAt = expiry
-	state.mu.Unlock()
+	state.setExpiresAt(expiry)
 	if err := setDeviceFlowTiming(c.Request.Context(), oi.ds, handle, expiry, devicePollGrace(interval)); err != nil {
 		oi.lggr.Errorf("failed to record device flow expiry: %v", err)
 	}
@@ -465,10 +471,7 @@ func (oi *oidcAuthenticator) audit(event audit.EventID, data map[string]any) {
 // terminal result. On success it verifies the id_token and creates a session
 // through the same issueSessionFromIDToken path the browser flow uses.
 func (oi *oidcAuthenticator) pollDeviceToken(handle string, state *deviceFlowState, da *oauth2.DeviceAuthResponse) {
-	state.mu.Lock()
-	deadline := state.expiresAt
-	state.mu.Unlock()
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(context.Background(), state.getExpiresAt())
 	defer cancel()
 	// Free this replica's slot however the flow ends.
 	defer oi.deviceFlows.remove(handle)

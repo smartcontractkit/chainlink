@@ -200,9 +200,12 @@ func (o *OIDCDeviceCookieAuthenticator) start(ctx context.Context) (*oidcDeviceS
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxDeviceResponseBytes))
 	if resp.StatusCode == http.StatusForbidden {
 		return nil, errors.New("this node does not allow device login from your network; connect through the operator VPN or bastion, or log in with a credentials file (-f)")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDeviceResponseBytes))
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to read device authorization response (status %d)", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.Errorf("failed to start device authorization (status %d): %s", resp.StatusCode, quoteNodeText(body))
@@ -235,9 +238,12 @@ func (o *OIDCDeviceCookieAuthenticator) poll(ctx context.Context, handle string)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxDeviceResponseBytes))
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, "denied", "unknown", nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDeviceResponseBytes))
+	if err != nil {
+		return nil, "", "", errors.Wrapf(err, "failed to read device poll response (status %d)", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", "", errors.Errorf("device poll failed (status %d): %s", resp.StatusCode, quoteNodeText(body))
@@ -341,13 +347,15 @@ func printableASCII(s string) bool {
 const maxQuotedNodeText = 200
 
 // quoteNodeText renders a node-supplied body for an error message: truncated,
-// and Go-quoted so control characters and escape sequences are shown escaped
-// rather than written to the operator's terminal.
+// and quoted as ASCII so control characters, escape sequences and look-alike
+// Unicode are shown escaped rather than written to the operator's terminal.
+// The cap applies to the input; escaping can make the output up to about four
+// times longer, which is still bounded.
 func quoteNodeText(body []byte) string {
 	if len(body) > maxQuotedNodeText {
 		body = body[:maxQuotedNodeText]
 	}
-	return strconv.Quote(string(body))
+	return strconv.QuoteToASCII(string(body))
 }
 
 // secureOrLoopback reports whether u is https, or http to a loopback host.

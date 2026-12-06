@@ -1,7 +1,6 @@
 package oidcauth
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ const testClientID = "test-client-id"
 func countOIDCSessions(t *testing.T, oi *oidcAuthenticator, email string) int {
 	t.Helper()
 	var n int
-	require.NoError(t, oi.ds.GetContext(context.Background(), &n,
+	require.NoError(t, oi.ds.GetContext(t.Context(), &n,
 		"SELECT count(*) FROM oidc_sessions WHERE lower(user_email) = lower($1)", email))
 	return n
 }
@@ -34,7 +33,7 @@ func TestIssueSessionFromIDToken_Valid(t *testing.T) {
 	oi := newAuthenticatorForIDP(t, idp, db)
 
 	raw := idp.signIDToken(t)
-	sessionID, email, _, err := oi.issueSessionFromIDToken(context.Background(), raw, "")
+	sessionID, email, _, err := oi.issueSessionFromIDToken(t.Context(), raw, "")
 	require.NoError(t, err)
 	assert.NotEmpty(t, sessionID)
 	assert.Equal(t, "valid-user@example.com", email)
@@ -52,7 +51,7 @@ func TestIssueSessionFromIDToken_WrongAudience(t *testing.T) {
 	oi := newAuthenticatorForIDP(t, idp, db)
 
 	raw := idp.signIDToken(t)
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), raw, "")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), raw, "")
 	require.Error(t, err, "token with mismatched audience must be rejected")
 	assert.Contains(t, err.Error(), "verify")
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "attacker@example.com"))
@@ -68,7 +67,7 @@ func TestIssueSessionFromIDToken_Expired(t *testing.T) {
 	oi := newAuthenticatorForIDP(t, idp, db)
 
 	raw := idp.signIDToken(t)
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), raw, "")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), raw, "")
 	require.Error(t, err, "expired token must be rejected")
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "expired-user@example.com"))
 }
@@ -102,7 +101,7 @@ func TestIssueSessionFromIDToken_NoMatchingGroup(t *testing.T) {
 	oi := newAuthenticatorForIDP(t, idp, db)
 
 	raw := idp.signIDToken(t)
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), raw, "")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), raw, "")
 	require.ErrorIs(t, err, errNoMatchingRole)
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "nogroup-user@example.com"))
 }
@@ -130,11 +129,11 @@ func TestIssueSessionFromIDToken_RoleMapping(t *testing.T) {
 			idp.groups = []string{tc.group}
 			oi := newAuthenticatorForIDP(t, idp, db)
 
-			_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+			_, _, _, err := oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "")
 			require.NoError(t, err)
 
 			var role string
-			require.NoError(t, oi.ds.GetContext(context.Background(), &role,
+			require.NoError(t, oi.ds.GetContext(t.Context(), &role,
 				"SELECT user_role FROM oidc_sessions WHERE lower(user_email) = lower($1)", email))
 			assert.Equal(t, tc.wantRole, role)
 		})
@@ -156,7 +155,7 @@ func TestDeviceFlow_EndToEnd(t *testing.T) {
 	// blocking poll the node uses in production. Register the handle in the
 	// store first — pollDeviceToken refuses to mint a session if the handle
 	// was swept/expired (orphan-session guard).
-	da, err := oi.oauth2Config.DeviceAuth(context.Background())
+	da, err := oi.oauth2Config.DeviceAuth(t.Context())
 	require.NoError(t, err)
 
 	const handle = "e2e-handle"
@@ -183,7 +182,7 @@ func TestIssueSessionFromIDToken_EmptyEmail(t *testing.T) {
 	idp.groups = []string{AdminClaim}
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "email")
 	assert.Equal(t, 0, countOIDCSessions(t, oi, ""))
@@ -200,7 +199,7 @@ func TestIssueSessionFromIDToken_NonceMismatch(t *testing.T) {
 	idp.nonce = "token-nonce"
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "expected-nonce")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "expected-nonce")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nonce")
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "nonce-user@example.com"))
@@ -216,7 +215,7 @@ func TestIssueSessionFromIDToken_NonceMatch(t *testing.T) {
 	idp.nonce = "good-nonce"
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	sessionID, email, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "good-nonce")
+	sessionID, email, _, err := oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "good-nonce")
 	require.NoError(t, err)
 	assert.NotEmpty(t, sessionID)
 	assert.Equal(t, "nonce-ok@example.com", email)
@@ -232,7 +231,7 @@ func TestDeviceFlow_WrongAudienceRejected(t *testing.T) {
 	idp.audience = "other-client"
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	da, err := oi.oauth2Config.DeviceAuth(context.Background())
+	da, err := oi.oauth2Config.DeviceAuth(t.Context())
 	require.NoError(t, err)
 
 	const handle = "e2e-handle-2"
@@ -304,7 +303,7 @@ func TestIssueSessionFromIDToken_MultiAudienceForeignAZP(t *testing.T) {
 	idp.extraClaims = map[string]any{"azp": "other-client"}
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "azp")
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "mixup@example.com"))
@@ -319,7 +318,7 @@ func TestIssueSessionFromIDToken_UnverifiedEmail(t *testing.T) {
 	idp.extraClaims = map[string]any{"email_verified": false}
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	_, _, _, err := oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	_, _, _, err := oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "")
 	require.Error(t, err)
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "unverified@example.com"))
 }
@@ -330,7 +329,7 @@ func TestIssueSessionFromIDToken_UnverifiedEmail(t *testing.T) {
 func TestIssueSessionFromIDToken_LocalAccountEmail(t *testing.T) {
 	t.Parallel()
 	db := pgtest.NewSqlxDB(t)
-	_, err := db.ExecContext(context.Background(),
+	_, err := db.ExecContext(t.Context(),
 		`INSERT INTO users (email, hashed_password, role, created_at, updated_at) VALUES ($1, 'x', 'admin', now(), now())`,
 		"breakglass@example.com")
 	require.NoError(t, err)
@@ -339,7 +338,7 @@ func TestIssueSessionFromIDToken_LocalAccountEmail(t *testing.T) {
 	idp.groups = []string{"NodeReadOnly", ReadClaim}
 	oi := newAuthenticatorForIDP(t, idp, db)
 
-	_, _, _, err = oi.issueSessionFromIDToken(context.Background(), idp.signIDToken(t), "")
+	_, _, _, err = oi.issueSessionFromIDToken(t.Context(), idp.signIDToken(t), "")
 	require.ErrorIs(t, err, errIdentityRejected)
 	assert.Equal(t, 0, countOIDCSessions(t, oi, "breakglass@example.com"))
 }

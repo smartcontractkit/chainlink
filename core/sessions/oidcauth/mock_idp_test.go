@@ -1,7 +1,6 @@
 package oidcauth
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -168,7 +167,7 @@ func (m *mockIDP) signIDToken(t *testing.T) string {
 // oauth2 config whose endpoints point at the mock. ds is the real test DB.
 func newAuthenticatorForIDP(t *testing.T, idp *mockIDP, ds sqlutil.DataSource) *oidcAuthenticator {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	provider, err := gooidc.NewProvider(ctx, idp.server.URL)
 	require.NoError(t, err)
 

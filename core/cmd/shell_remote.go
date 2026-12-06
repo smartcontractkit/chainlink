@@ -569,7 +569,10 @@ func (s *Shell) Health(c *cli.Context) error {
 }
 
 // nodeDisplayString returns s unchanged when it is short printable ASCII, the
-// shape of a version or commit hash, and Go-quoted and truncated otherwise.
+// shape of a version or commit hash, and truncated and quoted as ASCII
+// otherwise. maxLen caps the input, not the output: escaping can make the
+// result up to about four times longer, which only matters for display and is
+// still bounded.
 func nodeDisplayString(s string) string {
 	const maxLen = 100
 	if len(s) <= maxLen && printableASCII(s) {
@@ -578,7 +581,7 @@ func nodeDisplayString(s string) string {
 	if len(s) > maxLen {
 		s = s[:maxLen]
 	}
-	return strconv.Quote(s)
+	return strconv.QuoteToASCII(s)
 }
 
 // IncompatibleError is returned when the cli and remote versions are not compatible.

@@ -161,17 +161,12 @@ func (r clientResolver) forwardedByUntrustedHop(c *gin.Context) bool {
 	if c.Request == nil {
 		return false
 	}
-	forwarded := false
 	for name := range c.Request.Header {
 		if isForwardingHeader(name) {
-			forwarded = true
-			break
+			return !prefixesContain(r.trustedProxies, parseHostAddr(c.Request.RemoteAddr))
 		}
 	}
-	if !forwarded {
-		return false
-	}
-	return !prefixesContain(r.trustedProxies, parseHostAddr(c.Request.RemoteAddr))
+	return false
 }
 
 // parseHostAddr accepts "ip", "ip:port" and "[ipv6]:port".
