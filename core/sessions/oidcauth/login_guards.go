@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -81,20 +80,6 @@ func verificationURIAllowed(providerURL, uri string) bool {
 // client. With no trusted proxies the socket peer is the client.
 type clientResolver struct {
 	trustedProxies []netip.Prefix
-}
-
-// parseCIDRs parses config prefixes. Config validation already rejects bad
-// entries, so an error here means the config bypassed validation.
-func parseCIDRs(name string, list []string) ([]netip.Prefix, error) {
-	out := make([]netip.Prefix, 0, len(list))
-	for _, v := range list {
-		p, err := netip.ParsePrefix(strings.TrimSpace(v))
-		if err != nil {
-			return nil, fmt.Errorf("%s: invalid CIDR %q: %w", name, v, err)
-		}
-		out = append(out, p.Masked())
-	}
-	return out, nil
 }
 
 func prefixesContain(list []netip.Prefix, addr netip.Addr) bool {

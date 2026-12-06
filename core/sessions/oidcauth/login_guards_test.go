@@ -123,15 +123,6 @@ func TestSignInBucket(t *testing.T) {
 	assert.Equal(t, "unknown", signInBucket(netip.Addr{}))
 }
 
-func TestParseCIDRs(t *testing.T) {
-	t.Parallel()
-	got, err := parseCIDRs("x", []string{"10.1.2.3/8", " 2001:db8::/32 "})
-	require.NoError(t, err)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::/32")}, got)
-	_, err = parseCIDRs("x", []string{"10.0.0.1"})
-	require.Error(t, err)
-}
-
 func TestHandleFingerprint(t *testing.T) {
 	t.Parallel()
 	fp := handleFingerprint("some-handle")
@@ -243,8 +234,12 @@ func TestCheckProviderURL(t *testing.T) {
 
 func mustCIDRs(t *testing.T, list ...string) []netip.Prefix {
 	t.Helper()
-	p, err := parseCIDRs("test", list)
-	require.NoError(t, err)
+	p := make([]netip.Prefix, len(list))
+	for i, v := range list {
+		var err error
+		p[i], err = netip.ParsePrefix(v)
+		require.NoError(t, err)
+	}
 	return p
 }
 

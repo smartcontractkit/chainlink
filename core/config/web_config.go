@@ -2,6 +2,7 @@ package config
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
 	"time"
 
@@ -68,8 +69,8 @@ type OIDC interface {
 	SessionTimeout() commonconfig.Duration
 	UserAPITokenEnabled() bool
 	UserAPITokenDuration() commonconfig.Duration
-	DeviceFlowAllowedCIDRs() []string
-	TrustedProxyCIDRs() []string
+	DeviceFlowAllowedCIDRs() []netip.Prefix
+	TrustedProxyCIDRs() []netip.Prefix
 }
 
 type WebServer interface {

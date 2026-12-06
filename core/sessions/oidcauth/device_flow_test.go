@@ -2,6 +2,7 @@ package oidcauth
 
 import (
 	"errors"
+	"net/netip"
 	"strconv"
 	"sync"
 	"testing"
@@ -224,18 +225,17 @@ func TestDeviceFlowState_ConcurrentAccess(t *testing.T) {
 
 type cidrConfig struct {
 	*TestConfig
-	trusted []string
+	trusted []netip.Prefix
 }
 
-func (c cidrConfig) TrustedProxyCIDRs() []string { return c.trusted }
+func (c cidrConfig) TrustedProxyCIDRs() []netip.Prefix { return c.trusted }
 
 func TestValidateOIDCConfig_RejectsCatchAllProxy(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"0.0.0.0/0", "::/0"} {
-		require.ErrorContains(t, validateOIDCConfig(cidrConfig{TestConfig: &TestConfig{}, trusted: []string{v}}), "trusts every address", v)
+		require.ErrorContains(t, validateOIDCConfig(cidrConfig{TestConfig: &TestConfig{}, trusted: []netip.Prefix{netip.MustParsePrefix(v)}}), "trusts every address", v)
 	}
-	require.NoError(t, validateOIDCConfig(cidrConfig{TestConfig: &TestConfig{}, trusted: []string{"10.0.0.0/24"}}))
-	require.Error(t, validateOIDCConfig(cidrConfig{TestConfig: &TestConfig{}, trusted: []string{"10.0.0.1"}}))
+	require.NoError(t, validateOIDCConfig(cidrConfig{TestConfig: &TestConfig{}, trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}}))
 }
 
 func TestDevicePollGrace(t *testing.T) {

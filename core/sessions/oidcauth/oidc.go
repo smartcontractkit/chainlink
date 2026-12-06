@@ -140,14 +140,7 @@ func validateOIDCConfig(oidcCfg config.OIDC) error {
 	if oidcCfg.ClaimName() == "" {
 		return errors.New("OIDC ClaimName config required")
 	}
-	if _, err := parseCIDRs("DeviceFlowAllowedCIDRs", oidcCfg.DeviceFlowAllowedCIDRs()); err != nil {
-		return err
-	}
-	trusted, err := parseCIDRs("TrustedProxyCIDRs", oidcCfg.TrustedProxyCIDRs())
-	if err != nil {
-		return err
-	}
-	for _, p := range trusted {
+	for _, p := range oidcCfg.TrustedProxyCIDRs() {
 		if p.Bits() == 0 {
 			return fmt.Errorf("TrustedProxyCIDRs: %s trusts every address, so any caller could choose its own client address", p)
 		}
@@ -201,9 +194,8 @@ func NewOIDCAuthenticator(
 		Scopes:       []string{oidc.ScopeOpenID, "profile", "email", oidcCfg.ClaimName()},
 	}
 
-	// validateOIDCConfig has already parsed both lists.
-	deviceAllowed, _ := parseCIDRs("DeviceFlowAllowedCIDRs", oidcCfg.DeviceFlowAllowedCIDRs())
-	trustedProxies, _ := parseCIDRs("TrustedProxyCIDRs", oidcCfg.TrustedProxyCIDRs())
+	deviceAllowed := oidcCfg.DeviceFlowAllowedCIDRs()
+	trustedProxies := oidcCfg.TrustedProxyCIDRs()
 
 	// Create Authenticator struct, with internal HTTP handlers
 	oidcAuth := oidcAuthenticator{
