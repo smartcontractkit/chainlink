@@ -2464,7 +2464,7 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 		}
 	})
 
-	t.Run("sweep of a shard-moved workflow is marked as a shard transition", func(t *testing.T) {
+	t.Run("sweep of a shard-moved workflow is marked as reassigned", func(t *testing.T) {
 		t.Parallel()
 		movedID := wfTypes.WorkflowID{4}
 		movedMeta := liveMeta
@@ -2486,11 +2486,11 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 		deleted := h.DeleteEvents()
 		require.NotEmpty(t, deleted, "the shard-moved workflow must be swept")
 		for _, evt := range deleted {
-			assert.True(t, evt.ShardTransition, "the workflow is still active on-chain, so the user must not see a delete")
+			assert.Equal(t, CauseReassigned, evt.Cause, "the workflow is still active on-chain, so the user must not see a delete")
 		}
 	})
 
-	t.Run("sweep of a paused shard-moved workflow is marked as a shard transition", func(t *testing.T) {
+	t.Run("sweep of a paused shard-moved workflow is marked as reassigned", func(t *testing.T) {
 		t.Parallel()
 		movedID := wfTypes.WorkflowID{4}
 		movedMeta := liveMeta
@@ -2513,12 +2513,12 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 		deleted := h.DeleteEvents()
 		require.NotEmpty(t, deleted, "the paused shard-moved workflow must be swept")
 		for _, evt := range deleted {
-			assert.True(t, evt.ShardTransition, "the workflow is still paused on-chain, so the user must not see a delete")
+			assert.Equal(t, CauseReassigned, evt.Cause, "the workflow is still paused on-chain, so the user must not see a delete")
 		}
 	})
 
 	for _, status := range []uint8{WorkflowStatusActive, WorkflowStatusPaused} {
-		t.Run(fmt.Sprintf("manual resolver sweep of a workflow with status %d is marked as a shard transition", status), func(t *testing.T) {
+		t.Run(fmt.Sprintf("manual resolver sweep of a workflow with status %d is marked as reassigned", status), func(t *testing.T) {
 			t.Parallel()
 			owner := make([]byte, 20)
 			copy(owner, []byte{0xaa, 0xbb, 0xcc, 0xdd})
@@ -2549,12 +2549,12 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 			deleted := h.DeleteEvents()
 			require.NotEmpty(t, deleted, "the workflow owned by another shard must be swept")
 			for _, evt := range deleted {
-				assert.True(t, evt.ShardTransition, "the workflow is still in the registry, so the user must not see a delete")
+				assert.Equal(t, CauseReassigned, evt.Cause, "the workflow is still in the registry, so the user must not see a delete")
 			}
 		})
 	}
 
-	t.Run("workflow listed only by an earlier source is marked as a shard transition", func(t *testing.T) {
+	t.Run("workflow listed only by an earlier source is marked as reassigned", func(t *testing.T) {
 		t.Parallel()
 		movedID := wfTypes.WorkflowID{4}
 		otherID := wfTypes.WorkflowID{5}
@@ -2582,7 +2582,7 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 		deleted := h.DeleteEvents()
 		require.NotEmpty(t, deleted, "the shard-moved workflow must be swept")
 		for _, evt := range deleted {
-			assert.True(t, evt.ShardTransition, "a later source does not list it, but the earlier one does")
+			assert.Equal(t, CauseReassigned, evt.Cause, "a later source does not list it, but the earlier one does")
 		}
 	})
 
@@ -2601,7 +2601,7 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 		deleted := h.DeleteEvents()
 		require.NotEmpty(t, deleted, "the orphan must be swept")
 		for _, evt := range deleted {
-			assert.False(t, evt.ShardTransition, "a real delete must reach the user")
+			assert.Equal(t, CauseUserChange, evt.Cause, "a real delete must reach the user")
 		}
 	})
 }
@@ -2729,7 +2729,7 @@ func Test_syncLoop_DeleteIsReportedOnce(t *testing.T) {
 
 		deleted := h.DeleteEvents()
 		require.Len(t, deleted, 1, "the delete is reported once")
-		assert.False(t, deleted[0].ShardTransition, "a real delete must reach the user")
+		assert.Equal(t, CauseUserChange, deleted[0].Cause, "a real delete must reach the user")
 	})
 
 	t.Run("workflow moved to another shard", func(t *testing.T) {
@@ -2753,7 +2753,7 @@ func Test_syncLoop_DeleteIsReportedOnce(t *testing.T) {
 
 		deleted := h.DeleteEvents()
 		require.Len(t, deleted, 1, "the delete is reported once")
-		assert.True(t, deleted[0].ShardTransition, "the workflow is still active on-chain, so the user must not see a delete")
+		assert.Equal(t, CauseReassigned, deleted[0].Cause, "the workflow is still active on-chain, so the user must not see a delete")
 	})
 }
 
@@ -2875,11 +2875,13 @@ var _ shardorchestrator.ClientInterface = (*phasedShardMappingClient)(nil)
 
 // engineTrackingFakeHandler mirrors the real handler's effect on the engine
 // registry (activate adds, delete pops) and records every handled event.
-// Activations listed in failOnce fail on their first attempt.
+// Activations listed in failOnce and deletions listed in failDeleteOnce fail on
+// their first attempt.
 type engineTrackingFakeHandler struct {
 	orphanSweepFakeHandler
-	er       *EngineRegistry
-	failOnce map[string]bool
+	er             *EngineRegistry
+	failOnce       map[string]bool
+	failDeleteOnce map[string]bool
 }
 
 func (h *engineTrackingFakeHandler) Handle(_ context.Context, event Event) error {
@@ -2894,17 +2896,116 @@ func (h *engineTrackingFakeHandler) Handle(_ context.Context, event Event) error
 		}
 		return h.er.Add(payload.WorkflowID, payload.Source, &mockService{})
 	case WorkflowDeletedEvent:
+		if h.failDeleteOnce[payload.WorkflowID.Hex()] {
+			delete(h.failDeleteOnce, payload.WorkflowID.Hex())
+			return assert.AnError
+		}
 		_, err := h.er.Pop(payload.WorkflowID)
 		return err
 	}
 	return nil
 }
 
-// Test_syncLoop_ShardTransitionSuppressesLifecycleEmit drives the reconciliation
-// loop across a shard reassignment. Engines must follow the shard filter, but
-// events caused only by a workflow moving between shards are marked
-// ShardTransition so the handler does not emit external lifecycle events.
-func Test_syncLoop_ShardTransitionSuppressesLifecycleEmit(t *testing.T) {
+// Test_syncLoop_DeleteRetryRechecksCause checks that a failed deletion is retried
+// with the cause of the registry at the retry: a workflow moved away and then
+// deleted must be reported as deleted.
+func Test_syncLoop_DeleteRetryRechecksCause(t *testing.T) {
+	t.Parallel()
+
+	const source = "source-a"
+	const myShard, otherShard = uint32(0), uint32(1) // myDonID is 0 when the loop is driven directly
+
+	movedThenDeleted := wfTypes.WorkflowID{1}       // moved away at tick 2, deleted on-chain at tick 3
+	movedThenPaused := wfTypes.WorkflowID{2}        // moved away at tick 2, paused on-chain at tick 3
+	pausedMovedThenDeleted := wfTypes.WorkflowID{3} // paused and moved away at tick 2, deleted on-chain at tick 3
+	movedStillActive := wfTypes.WorkflowID{4}       // moved away at tick 2, still active at tick 3
+	all := []wfTypes.WorkflowID{movedThenDeleted, movedThenPaused, pausedMovedThenDeleted, movedStillActive}
+
+	meta := func(id wfTypes.WorkflowID, status uint8) WorkflowMetadataView {
+		return WorkflowMetadataView{
+			WorkflowID:   id,
+			Owner:        []byte{0xaa, 0xbb, 0xcc, 0xdd},
+			Status:       status,
+			WorkflowName: fmt.Sprintf("wf-%x", id[0]),
+			Source:       source,
+		}
+	}
+
+	src := &phasedMetadataSource{name: source, metadata: [][]WorkflowMetadataView{
+		{ // tick 1
+			meta(movedThenDeleted, WorkflowStatusActive),
+			meta(movedThenPaused, WorkflowStatusActive),
+			meta(pausedMovedThenDeleted, WorkflowStatusActive),
+			meta(movedStillActive, WorkflowStatusActive),
+		},
+		{ // tick 2
+			meta(movedThenDeleted, WorkflowStatusActive),
+			meta(movedThenPaused, WorkflowStatusActive),
+			meta(pausedMovedThenDeleted, WorkflowStatusPaused),
+			meta(movedStillActive, WorkflowStatusActive),
+		},
+		{ // tick 3 onwards
+			meta(movedThenPaused, WorkflowStatusPaused),
+			meta(movedStillActive, WorkflowStatusActive),
+		},
+	}}
+	tick1 := make(map[string]uint32)
+	moved := make(map[string]uint32)
+	failDeleteOnce := make(map[string]bool)
+	for _, id := range all {
+		tick1[id.Hex()] = myShard
+		moved[id.Hex()] = otherShard
+		failDeleteOnce[id.Hex()] = true
+	}
+	shardClient := &phasedShardMappingClient{source: src, mappings: []map[string]uint32{tick1, moved}}
+
+	er := NewEngineRegistry()
+	h := &engineTrackingFakeHandler{er: er, failDeleteOnce: failDeleteOnce}
+	wr, tick := newSweepLoopRegistry(t, h, er, []WorkflowMetadataSource{src},
+		WithShardEnabled(true),
+		WithShardOrchestratorClient(shardClient),
+		WithRetryInterval(time.Nanosecond), // the failed deletions are retried on the next tick
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wr.syncUsingReconciliationStrategy(ctx)
+	}()
+	// Tick 1: initial state. Tick 2: reassignment, every deletion fails. Tick 3: registry
+	// change and retry of the deletions. Tick 4 is a barrier that only lands once tick 3 has finished.
+	for range 4 {
+		tick <- time.Now()
+	}
+	cancel()
+	<-done
+
+	got := make(map[string][]EventCause)
+	for _, evt := range h.Handled() {
+		if payload, ok := evt.Data.(WorkflowDeletedEvent); ok {
+			got[payload.WorkflowID.Hex()] = append(got[payload.WorkflowID.Hex()], evt.Cause)
+		}
+	}
+	assert.Equal(t, map[string][]EventCause{
+		movedThenDeleted.Hex():       {CauseReassigned, CauseUserChange},
+		movedThenPaused.Hex():        {CauseReassigned, CauseUserPause},
+		pausedMovedThenDeleted.Hex(): {CauseUserPause, CauseUserChange},
+		movedStillActive.Hex():       {CauseReassigned, CauseReassigned},
+	}, got)
+
+	for _, id := range all {
+		_, ok := er.Get(id)
+		assert.False(t, ok, "engine for %s should be released by the retry", id.Hex())
+	}
+}
+
+// Test_syncLoop_EventCause drives the reconciliation loop across a shard
+// reassignment. Engines must follow the shard filter, and each event carries the
+// cause the handler uses to pick the external lifecycle event: none for a
+// workflow that only moved between shards, a pause for a workflow paused and
+// moved away in one tick.
+func Test_syncLoop_EventCause(t *testing.T) {
 	t.Parallel()
 
 	const source = "source-a"
@@ -2986,7 +3087,7 @@ func Test_syncLoop_ShardTransitionSuppressesLifecycleEmit(t *testing.T) {
 		name WorkflowRegistryEventName
 		id   string
 	}
-	got := make(map[key][]bool)
+	got := make(map[key][]EventCause)
 	for _, evt := range h.Handled() {
 		var id string
 		switch payload := evt.Data.(type) {
@@ -2997,24 +3098,25 @@ func Test_syncLoop_ShardTransitionSuppressesLifecycleEmit(t *testing.T) {
 		case WorkflowPausedEvent:
 			id = payload.WorkflowID.Hex()
 		}
-		got[key{evt.Name, id}] = append(got[key{evt.Name, id}], evt.ShardTransition)
+		got[key{evt.Name, id}] = append(got[key{evt.Name, id}], evt.Cause)
 	}
 
-	assert.Equal(t, map[key][]bool{
+	assert.Equal(t, map[key][]EventCause{
 		// Tick 1: no previous tick to compare against (as after a node restart), so activations emit.
-		{WorkflowActivated, movedOut.Hex()}:       {false},
-		{WorkflowActivated, deleted.Hex()}:        {false},
-		{WorkflowActivated, pausedMovedOut.Hex()}: {false},
+		{WorkflowActivated, movedOut.Hex()}:       {CauseUserChange},
+		{WorkflowActivated, deleted.Hex()}:        {CauseUserChange},
+		{WorkflowActivated, pausedMovedOut.Hex()}: {CauseUserChange},
 		// Tick 2: pure shard moves are suppressed.
-		{WorkflowDeleted, movedOut.Hex()}:  {true},
-		{WorkflowActivated, movedIn.Hex()}: {true},
+		{WorkflowDeleted, movedOut.Hex()}:  {CauseReassigned},
+		{WorkflowActivated, movedIn.Hex()}: {CauseReassigned},
 		// Tick 2: real lifecycle changes still emit.
-		{WorkflowDeleted, deleted.Hex()}:        {false},
-		{WorkflowActivated, unpaused.Hex()}:     {false},
-		{WorkflowDeleted, pausedMovedOut.Hex()}: {false}, // paused on-chain, so not a pure move
-		// Ticks 2 and 3: the failed new registration keeps its flag on retry, even though
+		{WorkflowDeleted, deleted.Hex()}:    {CauseUserChange},
+		{WorkflowActivated, unpaused.Hex()}: {CauseUserChange},
+		// Tick 2: paused on-chain and moved away in one tick, so the engine stops and a pause is reported.
+		{WorkflowDeleted, pausedMovedOut.Hex()}: {CauseUserPause},
+		// Ticks 2 and 3: the failed new registration keeps its cause on retry, even though
 		// it was already active on-chain in the previous tick by then.
-		{WorkflowActivated, registered.Hex()}: {false, false},
+		{WorkflowActivated, registered.Hex()}: {CauseUserChange, CauseUserChange},
 	}, got)
 
 	// Engines follow the shard filter.

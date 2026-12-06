@@ -969,24 +969,37 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 					continue
 				}
 
-				// Mark events caused only by a shard move so the handler skips the external lifecycle emit:
-				// a deletion of a workflow still active on-chain (moved away), or a fresh activation of a
-				// workflow already active on-chain last tick (moved in). Retries keep their original flag.
+				// Mark events caused by a shard move so the handler reports the right lifecycle event:
+				// nothing for a deletion of a workflow still active on-chain (moved away) or a fresh
+				// activation of a workflow already active on-chain last tick (moved in), a pause for a
+				// deletion of a workflow paused on-chain (paused and moved away in one tick).
+				// Retries keep their cause, except a deletion, which is checked against this tick's list.
 				activeIDs := make(map[string]struct{}, len(workflows))
+				pausedIDs := make(map[string]struct{})
 				for _, wfMeta := range workflows {
-					if wfMeta.Status == WorkflowStatusActive {
+					switch wfMeta.Status {
+					case WorkflowStatusActive:
 						activeIDs[wfMeta.WorkflowID.Hex()] = struct{}{}
+					case WorkflowStatusPaused:
+						pausedIDs[wfMeta.WorkflowID.Hex()] = struct{}{}
 					}
 				}
 				for _, evt := range events {
-					if evt.retryCount > 0 {
+					if evt.retryCount > 0 && evt.Name != WorkflowDeleted {
 						continue
 					}
 					switch evt.Name {
 					case WorkflowDeleted:
-						_, evt.ShardTransition = activeIDs[evt.id]
+						evt.Cause = CauseUserChange
+						if _, ok := activeIDs[evt.id]; ok {
+							evt.Cause = CauseReassigned
+						} else if _, ok := pausedIDs[evt.id]; ok {
+							evt.Cause = CauseUserPause
+						}
 					case WorkflowActivated:
-						_, evt.ShardTransition = prevActiveIDsBySource[sourceIdentifier][evt.id]
+						if _, ok := prevActiveIDsBySource[sourceIdentifier][evt.id]; ok {
+							evt.Cause = CauseReassigned
+						}
 					}
 				}
 				prevActiveIDsBySource[sourceIdentifier] = activeIDs
@@ -1160,7 +1173,7 @@ func countEngines(engines []ServiceWithMetadata) engineCounts {
 // is live if any source lists it. The caller guarantees all sources succeeded;
 // if any source errored, the sweep is skipped entirely. A spec whose workflow a
 // source still lists before the shard filter (unfilteredIDs) was moved to
-// another shard, not deleted, so its event is marked as a shard transition. That
+// another shard, not deleted, so its event is marked as reassigned. That
 // also holds when the filter dropped the workflow for any other reason.
 func (w *workflowRegistry) reconcileOrphanedSpecs(ctx context.Context, specs []*job.WorkflowSpec, metadataUnion, unfilteredIDs map[string]struct{}) {
 	if len(specs) == 0 {
@@ -1187,11 +1200,14 @@ func (w *workflowRegistry) reconcileOrphanedSpecs(ctx context.Context, specs []*
 		}
 		w.lggr.Debugw("orphaned workflow spec absent from all sources' metadata; releasing",
 			"workflowID", spec.WorkflowID, "owner", spec.WorkflowOwner)
-		_, inRegistry := unfilteredIDs[spec.WorkflowID]
+		cause := CauseUserChange
+		if _, inRegistry := unfilteredIDs[spec.WorkflowID]; inRegistry {
+			cause = CauseReassigned
+		}
 		if herr := w.handleWithMetrics(ctx, Event{
-			Name:            WorkflowDeleted,
-			Data:            WorkflowDeletedEvent{WorkflowID: wfID},
-			ShardTransition: inRegistry,
+			Name:  WorkflowDeleted,
+			Data:  WorkflowDeletedEvent{WorkflowID: wfID},
+			Cause: cause,
 		}); herr != nil {
 			w.lggr.Warnw("failed to release orphaned workflow spec", "workflowID", spec.WorkflowID, "err", herr)
 		}
