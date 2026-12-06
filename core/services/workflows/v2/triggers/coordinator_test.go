@@ -1266,7 +1266,7 @@ func TestCoordinator_StartExecution(t *testing.T) {
 		return func() bool { return len(f.engine.executed()) == n }
 	}
 
-	t.Run("starts the event for the workflow's tenant, and records how long it was queued", func(t *testing.T) {
+	t.Run("starts the event for the workflow's tenant, and records how long consensus took to dispatch it", func(t *testing.T) {
 		t.Parallel()
 		wfMetrics, reader := newTestMeterMetrics(t)
 		f := register(t, withMetrics(wfMetrics))
@@ -1278,9 +1278,30 @@ func TestCoordinator_StartExecution(t *testing.T) {
 		f.engine.mu.Lock()
 		assert.Equal(t, validWorkflowID, f.engine.tenants[0].Workflow, "the execution runs as the workflow's tenant, as an admitted one does")
 		f.engine.mu.Unlock()
-		count, sum := histogramSum(t, reader, "platform_engine_trigger_event_queue_wait_seconds")
+		count, sum := histogramSum(t, reader, "platform_engine_trigger_event_dispatch_seconds")
 		assert.Equal(t, uint64(1), count)
 		assert.InDelta(t, 5.0, sum, 0.001, "measured against the coordinator's clock")
+		assert.Equal(t, int64(1), counterTotal(t, reader, "platform_engine_trigger_event_dispatched_total",
+			map[string]string{"path": monitoring.TriggerDispatchPathConsensus}))
+		count, _ = histogramSum(t, reader, "platform_engine_trigger_event_queue_wait_seconds")
+		assert.Zero(t, count, "the consensus path has no local queue, so it records no queue wait")
+	})
+
+	t.Run("counts an event's dispatch once, however often it is started", func(t *testing.T) {
+		t.Parallel()
+		wfMetrics, reader := newTestMeterMetrics(t)
+		f := register(t, withMetrics(wfMetrics))
+
+		event := newEvent(f, "evt-1", time.Second)
+		for range 3 {
+			require.NoError(t, f.c.StartExecution(t.Context(), event))
+		}
+		require.Eventually(t, executed(f, 3), 5*time.Second, 5*time.Millisecond, "the fake engine runs every start")
+
+		count, _ := histogramSum(t, reader, "platform_engine_trigger_event_dispatch_seconds")
+		assert.Equal(t, uint64(1), count)
+		assert.Equal(t, int64(1), counterTotal(t, reader, "platform_engine_trigger_event_dispatched_total",
+			map[string]string{"path": monitoring.TriggerDispatchPathConsensus}))
 	})
 
 	t.Run("returns once the execution has started, not when it finishes", func(t *testing.T) {

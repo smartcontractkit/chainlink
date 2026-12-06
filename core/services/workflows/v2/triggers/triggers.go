@@ -97,8 +97,6 @@ type EventSink interface {
 	//     The implementation should ACKs the duplicate internally before returning.
 	//   - ErrEngineDraining, ErrEngineClosed — the engine stopped accepting
 	//     events after the caller already resolved it. Neither is retried.
-	//   - ErrMeteringReserveFailed — metering report reservation failed.
-	//     Implementation should not ACK; the caller may retry.
 	//
 	// Any other error is unexpected and should be logged as a failure.
 	ExecuteTrigger(ctx context.Context, event CoordinatedEvent) error
@@ -183,6 +181,11 @@ type CoordinatedEvent struct {
 	Deadline time.Time
 
 	Event capabilities.TriggerResponse
+
+	// ConsensusRouted is set on an event routed in consensus mode, which is only on the central queue and only the
+	// consensus queue plugin starts. It is local to this node and not part of the proto. The central queue's drainer
+	// uses it to keep such events for the plugin instead of discarding them.
+	ConsensusRouted bool
 }
 
 func (e *CoordinatedEvent) ToProto() *pb.CoordinatedEvent {

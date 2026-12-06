@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shopspring/decimal"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -57,7 +56,6 @@ var (
 
 	ErrShardDeniedNotOwner     = triggers.ErrShardDeniedNotOwner
 	ErrShardDeniedOrchestrator = triggers.ErrShardDeniedOrchestrator
-	ErrMeteringReserveFailed   = errors.New("metering reserve failed")
 	ErrAdmissionCache          = triggers.ErrAdmissionCached
 
 	ErrQueueFull     = errors.New("trigger event queue is full")
@@ -193,7 +191,7 @@ func newBaseEngine(cfg *EngineConfig, engineMode string) (*baseEngine, logger.Su
 
 	// Store logger and other fields
 	engine.setLogger(beholderLogger)
-	engine.meterReports = metering.NewReports(cfg.BillingClient, cfg.WorkflowOwner, cfg.WorkflowID, beholderLogger, labelsMap, metricsLabeler, cfg.WorkflowRegistryAddress, cfg.WorkflowRegistryChainSelector, metering.EngineVersionV2, metering.WithEventEmitter(cfg.EventEmitter))
+	engine.meterReports = metering.NewReports(cfg.WorkflowOwner, cfg.WorkflowID, beholderLogger, labelsMap, metricsLabeler, cfg.WorkflowRegistryAddress, cfg.WorkflowRegistryChainSelector, metering.EngineVersionV2, metering.WithEventEmitter(cfg.EventEmitter))
 	engine.metrics = metricsLabeler
 	// Disabled metering is a no-op inside the resource manager.
 	engine.usageMeter = resourcemanager.NewResourceManager(cfg.Lggr, resourcemanager.ResourceManagerConfig{MeterRecordsEnabled: cfg.MeterRecordsEnabled, Emitter: cfg.UsageEmitter, Settings: cfg.LocalLimiters.Settings})
@@ -629,14 +627,9 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 
 	isMetering := meteringErr == nil
 	if isMetering {
-		mrErr := meteringReport.Reserve(ctx)
-		if mrErr != nil {
-			lggr.Errorw("could not reserve metering", "err", mrErr)
-			triggerDrop(monitoring.TriggerDropReasonMeteringReserveFailed)
-			return ErrMeteringReserveFailed
-		}
+		meteringReport.Reserve()
 
-		e.deductStandardBalances(ctx, meteringReport)
+		e.deductStandardBalances(meteringReport)
 	}
 
 	// WithTimeout returns a usable ctx/cancel even on a read failure; err is advisory.
@@ -919,26 +912,13 @@ func (e *baseEngine) heartbeatLoop(ctx context.Context) {
 	}
 }
 
-func (e *baseEngine) deductStandardBalances(ctx context.Context, meteringReport *metering.Report) {
-	// V2Engine runs the entirety of a module's execution as compute. Ensure that the max execution time can run.
-	// Add an extra second of metering padding for context cancel propagation
-	ctxCancelPadding := (time.Millisecond * 1000).Milliseconds()
-	// Limit is always usable even on a read failure; err is advisory.
-	workflowExecutionTimeout, err := e.cfg.LocalLimiters.ExecutionTime.Limit(ctx)
-	if err != nil {
-		if !limits.IsErrRecoverable(err) {
-			e.logger().Errorw("Failed to get execution time limit with no usable value; skipping compute deduction", "err", err)
-			return
-		}
-		e.logger().Errorw("Failed to get execution time limit; continuing with the value the limiter returned", "err", err)
-		e.metrics.IncrementLimitReadFallbackCounter(ctx, cresettings.Default.PerWorkflow.ExecutionTimeout.Key)
-	}
-	compMs := decimal.NewFromInt(workflowExecutionTimeout.Milliseconds() + ctxCancelPadding)
+func (e *baseEngine) deductStandardBalances(meteringReport *metering.Report) {
+	// V2Engine runs the entirety of a module's execution as compute.
 	computeUnit := billing.ResourceType_RESOURCE_TYPE_COMPUTE.String()
 
 	if _, err := meteringReport.Deduct(
 		computeUnit,
-		metering.ByResource(computeUnit, "v2-standard-deduction-compute", compMs),
+		"v2-standard-deduction-compute",
 	); err != nil {
 		e.logger().Errorw("could not deduct balance for capability request", "capReq", "standard-deduction-compute", "err", err)
 	}

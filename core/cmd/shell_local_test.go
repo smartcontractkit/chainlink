@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.uber.org/zap/zapcore"
 
 	commonkeystore "github.com/smartcontractkit/chainlink-common/keystore"
@@ -84,6 +85,7 @@ func genTestEVMRelayers(t *testing.T, cfg chainlink.GeneralConfig, ds sqlutil.Da
 			FeatureConfig:  cfg.Feature(),
 			MailMon:        &mailbox.Monitor{},
 			DS:             ds,
+			Meter:          noop.NewMeterProvider().Meter("test"),
 		},
 		EthKeystore: ethKeystore,
 		CSAKeystore: csaKeystore,

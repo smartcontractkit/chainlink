@@ -187,6 +187,10 @@ func (sm *SpecMeter) baseIdentity() resourcemanager.ResourceIdentity {
 // resource_id is the workflow_id; the organization is resolved fail-open from
 // the spec's stored owner through the org resolver. Must fail open.
 func (sm *SpecMeter) GetUtilization(ctx context.Context) []resourcemanager.SnapshotEntry {
+	if sm.resolvedDonID.Load() == nil {
+		sm.eng.Warnw("skipping metering snapshot: workflow DON id is not yet resolved (SetWorkflowDon not called)")
+		return nil
+	}
 	specs, err := sm.specs.ListWorkflowSpecs(ctx)
 	if err != nil {
 		sm.eng.Warnw("failed to list persisted workflow specs for metering snapshot; skipping tick", "err", err)

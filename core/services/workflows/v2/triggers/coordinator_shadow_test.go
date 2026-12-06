@@ -479,6 +479,38 @@ func TestCoordinator_DrainerLifecycle(t *testing.T) {
 	}, 100*time.Millisecond, 5*time.Millisecond, "an event put after close was drained")
 }
 
+// TestCoordinator_ShadowDispatchParity asserts that in shadow mode one event is counted and timed once on each path,
+// though consensus starts it more than once.
+func TestCoordinator_ShadowDispatchParity(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	shadow := newShadowMode(t, globalWindow(shadowStart.Add(-time.Hour), shadowStart.Add(time.Hour)))
+	wfMetrics, reader := newTestMeterMetrics(t)
+	f := newCoordinatorFixture(t, withClock(clockwork.NewFakeClockAt(shadowStart)), withMetrics(wfMetrics),
+		withCoordinatorOptions(WithShadowMode(q, shadow)))
+	eventCh := registerWorkflow(t, f, newTestSubscriber())
+
+	sendEvent(t, f, eventCh, "evt-1")
+	shadowed, err := q.Drain(t.Context())
+	require.NoError(t, err)
+	require.Len(t, shadowed, 1)
+
+	// Consensus picks the event 2s later and, as the plugin does, starts it more than once.
+	f.clock.Advance(2 * time.Second)
+	for range 2 {
+		require.NoError(t, f.c.StartExecution(t.Context(), shadowed[0]))
+	}
+
+	dispatched := func(path string) int64 {
+		return counterTotal(t, reader, "platform_engine_trigger_event_dispatched_total", map[string]string{"path": path})
+	}
+	assert.Equal(t, int64(1), dispatched(monitoring.TriggerDispatchPathCoordinator))
+	assert.Equal(t, int64(1), dispatched(monitoring.TriggerDispatchPathConsensus))
+	count, _ := histogramSum(t, reader, "platform_engine_trigger_event_dispatch_seconds")
+	assert.Equal(t, uint64(2), count, "one sample per path")
+	assert.Equal(t, []string{"evt-1"}, f.engine.executedIDs(), "the consensus starts are shadowed")
+}
+
 // TestCoordinator_StartExecutionInShadowMode asserts an event chosen by consensus is not started while shadow mode
 // is on for it, though the caller is told it was, so the event is not offered again. Outside the window it starts.
 func TestCoordinator_StartExecutionInShadowMode(t *testing.T) {

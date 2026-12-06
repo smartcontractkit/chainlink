@@ -43,7 +43,7 @@ plugins:
 
   streams:
     - moduleURI: "github.com/smartcontractkit/chainlink-data-streams"
-      gitRef: "v1.1.7"
+      gitRef: "v1.1.8"
       installPath: "./mercury/cmd/chainlink-mercury"
 
   ton:
@@ -58,7 +58,7 @@ plugins:
 
   evm:
     - moduleURI: "github.com/smartcontractkit/chainlink-evm"
-      gitRef: "v0.3.4-0.20261118192309-cfc3cc2381a2"
+      gitRef: "v0.3.4-0.20261201224258-2ef87a62072c"
       installPath: "./pkg/cmd/chainlink-evm"
 
   capability-cron:
@@ -77,12 +77,12 @@ plugins:
 
   capability-consensus:
     - moduleURI: "github.com/smartcontractkit/capabilities/consensus"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
       installPath: "."
 
   capability-httpaction:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_action"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
       installPath: "."
 
   capability-httptrigger:
@@ -92,7 +92,7 @@ plugins:
 
   capability-evm:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/evm"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "d9988a75ee88dfebc2ffb578a245f8304cc44b1b"
       installPath: "."
 
   capability-solana:

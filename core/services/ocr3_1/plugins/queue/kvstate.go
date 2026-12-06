@@ -94,11 +94,12 @@ func (p *priorityQueue) push(x *pb.ConsensusQueueEvent) { heap.Push(p, x) }
 
 func (s *kvState) queueObservations(timelessHash string, obs *pb.ConsensusQueueObservedEvent) *pb.ConsensusQueueEvent {
 	event := &pb.ConsensusQueueEvent{
-		WorkflowID:   obs.WorkflowID,
-		ExecutionID:  obs.ExecutionID,
-		ObservedAt:   medianTimestamp(obs.ObservedAts),
-		Deadline:     medianTimestamp(obs.Deadlines),
-		TimelessHash: []byte(timelessHash),
+		WorkflowID:    obs.WorkflowID,
+		ExecutionID:   obs.ExecutionID,
+		ObservedAt:    medianTimestamp(obs.ObservedAts),
+		Deadline:      medianTimestamp(obs.Deadlines),
+		TimelessHash:  []byte(timelessHash),
+		TimelessEvent: obs.TimelessEvent,
 		// note: observedBlobs tracks blobs while in memory
 	}
 
@@ -249,6 +250,9 @@ func (s *kvState) loadFrom(kv ocr3_1types.KeyValueStateReadWriter) error {
 	}
 
 	for _, event := range s.queuedEvents {
+		if event.TimelessEvent != nil {
+			continue // inline: no blob
+		}
 		for _, blob := range event.GetBlobs() {
 			if int(blob.Blob) < len(queuedBlobs) {
 				s.queuedBlobs.add(string(event.TimelessHash), string(queuedBlobs[blob.Blob]), blob.Element)
@@ -297,6 +301,9 @@ func readObservedEvents(kv ocr3_1types.KeyValueStateReader) (observedEvents map[
 
 		blobHandles := observed.GetBlobHandles()
 		for eventHash, event := range observedEvents {
+			if event.TimelessEvent != nil {
+				continue // inline: no blob
+			}
 			// Blobs[i] is the blob of the vote of NodeIds[i]
 			for i, voter := range event.GetNodeIds() {
 				if i < len(event.Blobs) && int(event.Blobs[i].Blob) < len(blobHandles) {
@@ -354,24 +361,26 @@ func (s *kvState) prepareWriteObservedEvents() {
 	}) {
 		event := s.observedEvents[eventHash]
 		event.Blobs = nil // replace all, with one per vote
-		for _, voter := range event.NodeIds {
-			ref, ok := s.observedBlobs[eventHash][voter]
-			if !ok { // every vote has a blob, but keep Blobs aligned with NodeIds regardless
-				event.Blobs = append(event.Blobs, &pb.CoordinatedEventBlobHandle{Blob: math.MaxUint32})
-				continue
-			}
+		if event.TimelessEvent == nil {
+			for _, voter := range event.NodeIds {
+				ref, ok := s.observedBlobs[eventHash][voter]
+				if !ok { // every vote has a blob, but keep Blobs aligned with NodeIds regardless
+					event.Blobs = append(event.Blobs, &pb.CoordinatedEventBlobHandle{Blob: math.MaxUint32})
+					continue
+				}
 
-			idx, ok := observedBlobIndexes[ref.handle]
-			if !ok {
-				idx = len(s.observedBlobHandles)
-				observedBlobIndexes[ref.handle] = idx
-				s.observedBlobHandles = append(s.observedBlobHandles, []byte(ref.handle))
-			}
+				idx, ok := observedBlobIndexes[ref.handle]
+				if !ok {
+					idx = len(s.observedBlobHandles)
+					observedBlobIndexes[ref.handle] = idx
+					s.observedBlobHandles = append(s.observedBlobHandles, []byte(ref.handle))
+				}
 
-			event.Blobs = append(event.Blobs, &pb.CoordinatedEventBlobHandle{
-				Blob:    uint32(idx), //nolint:gosec // G115: an index into at most maxObservedBlobHandles blob handles
-				Element: ref.element,
-			})
+				event.Blobs = append(event.Blobs, &pb.CoordinatedEventBlobHandle{
+					Blob:    uint32(idx), //nolint:gosec // G115: an index into at most maxObservedBlobHandles blob handles
+					Element: ref.element,
+				})
+			}
 		}
 
 		s.observedEventEntries = append(s.observedEventEntries, &pb.ConsensusQueueObservedEventEntry{
@@ -409,25 +418,37 @@ func (s *kvState) prepareWriteBlobHandles() {
 	}
 
 	for _, event := range s.queuedEvents {
-		event.Blobs = addBlobs(s.queuedBlobs[string(event.TimelessHash)])
+		if event.TimelessEvent != nil {
+			event.Blobs = nil // inline: no blob
+		} else {
+			event.Blobs = addBlobs(s.queuedBlobs[string(event.TimelessHash)])
+		}
 	}
 
 	for _, event := range s.consensusEvents {
-		event.Blobs = addBlobs(s.queuedBlobs[string(event.TimelessHash)])
+		if event.TimelessEvent != nil {
+			event.Blobs = nil // inline: no blob
+		} else {
+			event.Blobs = addBlobs(s.queuedBlobs[string(event.TimelessHash)])
+		}
 	}
 }
 
 // trimConsensusEvents moves the lowest priority consensus events (the last ones) back to the queue until the consensus
-// events and the blob handles fit: each in a value, and together in half of maxTotalBytes. The blob handles cover every
-// queued and consensus event, so they are the same wherever an event sits, and the events can be sized once.
-func (s *kvState) trimConsensusEvents(maxTotalBytes int) {
+// events and the blob handles fit: each in a value, and in normal mode together in half of maxTotalBytes.
+// In drain mode, events move from queuedEvents to consensusEvents without adding new blobs, so the half-limit cap is
+// skipped to avoid freezing recovery when blob_handles already exceeds maxTotalBytes/2.
+func (s *kvState) trimConsensusEvents(maxTotalBytes int, drain bool) {
 	s.prepareWriteBlobHandles() // events carry their blob refs, and the handles are collected
 	blobs := proto.MarshalOptions{Deterministic: true}.Size(&pb.ConsensusQueueBlobHandleList{BlobHandles: s.queuedBlobHandles})
 
 	var events, n int
 	for ; n < len(s.consensusEvents); n++ {
 		next := events + protowire.SizeTag(1) + protowire.SizeBytes(proto.Size(s.consensusEvents[n])) // as an element of the list
-		if next > maxKeyValueValueBytes || blobs > maxKeyValueValueBytes || next+blobs > maxTotalBytes/2 {
+		if next > maxKeyValueValueBytes || blobs > maxKeyValueValueBytes {
+			break
+		}
+		if !drain && next+blobs > maxTotalBytes/2 {
 			break
 		}
 
@@ -452,11 +473,81 @@ func (s *kvState) queuedWorkflowCapacities(n uint32) map[string]uint32 {
 
 // popConsensusEvents pops as many queuedEvents as possible in to consensusEvents, up to capacity (overall, and per
 // workflow) or the KV limits. Expired events are dropped.
-func (s *kvState) popConsensusEvents(capacity int, capPerWF map[string]uint32, expiration time.Time, maxTotalBytes int) {
+func (s *kvState) popConsensusEvents(f, capacity int, capPerWF map[string]uint32, expiration time.Time, maxTotalBytes int, drain bool) {
 	popped, expired := s.queuedEvents.popEligible(capacity-len(s.consensusEvents), capPerWF, expiration)
 	s.stats.expiredQueued += expired
 	s.consensusEvents = append(s.consensusEvents, popped...)
-	s.trimConsensusEvents(maxTotalBytes)
+	s.pruneBlobHandlesToFit(f, maxTotalBytes, false)
+	s.trimConsensusEvents(maxTotalBytes, drain)
+}
+
+// pruneBlobHandlesToFit sheds redundant blob handles from queued and consensus events under KV size pressure,
+// keeping at least f+1 distinct handles per event so at least one honest voter's blob is always retained.
+// Lowest-refCount (most fragmented) handles are shed first, breaking ties lexicographically for determinism.
+// In normal operation (when blob handles fit within limits), the full set of handles is preserved.
+func (s *kvState) pruneBlobHandlesToFit(f, maxTotalBytes int, checkTotal bool) {
+	excess := func() int {
+		over := s.sizeOfBlobHandles() - maxKeyValueValueBytes
+		if checkTotal {
+			over = max(over, s.sizeOf()-maxTotalBytes)
+		}
+		return over
+	}
+
+	over := excess()
+	if over <= 0 {
+		return
+	}
+
+	minHandles := f + 1
+	handleEvents := make(map[string][]string)
+	eventHandleCount := make(map[string]int, len(s.queuedEvents)+len(s.consensusEvents))
+	register := func(events []*pb.ConsensusQueueEvent) {
+		for _, e := range events {
+			eh := string(e.TimelessHash)
+			if _, seen := eventHandleCount[eh]; seen {
+				continue
+			}
+			handles := s.queuedBlobs[eh]
+			eventHandleCount[eh] = len(handles)
+			for h := range handles {
+				handleEvents[h] = append(handleEvents[h], eh)
+			}
+		}
+	}
+	register(s.queuedEvents)
+	register(s.consensusEvents)
+
+	candidates := slices.SortedFunc(maps.Keys(handleEvents), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(handleEvents[a]), len(handleEvents[b])), cmp.Compare(a, b))
+	})
+
+	for _, h := range candidates {
+		events := handleEvents[h]
+		canDrop := true
+		for _, eh := range events {
+			if eventHandleCount[eh] <= minHandles {
+				canDrop = false
+				break
+			}
+		}
+		if !canDrop {
+			continue
+		}
+
+		for _, eh := range events {
+			delete(s.queuedBlobs[eh], h)
+			eventHandleCount[eh]--
+		}
+
+		over -= protowire.SizeTag(1) + protowire.SizeBytes(len(h))
+		if over <= 0 {
+			over = excess()
+			if over <= 0 {
+				return
+			}
+		}
+	}
 }
 
 // pruneObservedToFit drops the lowest priority observed events until that value, and the overall size, fit.
@@ -529,6 +620,48 @@ func (s *kvState) pruneQueuedToFit(newlyQueued []string, maxTotalBytes int) {
 	heap.Init(&s.queuedEvents)
 }
 
+// pruneConsensusToFit drops the lowest priority newly queued events that were popped into consensusEvents if the total
+// state still exceeds maxTotalBytes (for example, when old queued_events already occupied > maxTotalBytes/2 and newly
+// promoted events were popped into consensusEvents so pruneQueuedToFit could not reach them).
+func (s *kvState) pruneConsensusToFit(newlyQueued []string, maxTotalBytes int) {
+	fits := func() bool {
+		return s.sizeOfConsensusEvents() <= maxKeyValueValueBytes && s.sizeOfBlobHandles() <= maxKeyValueValueBytes && s.sizeOf() <= maxTotalBytes
+	}
+	if len(newlyQueued) == 0 || len(s.consensusEvents) == 0 || fits() {
+		return
+	}
+
+	newlyQueuedSet := make(map[string]struct{}, len(newlyQueued))
+	for _, hash := range newlyQueued {
+		newlyQueuedSet[hash] = struct{}{}
+	}
+	eligibleEvents := make([]*pb.ConsensusQueueEvent, 0, len(s.consensusEvents))
+	for _, e := range s.consensusEvents {
+		if _, ok := newlyQueuedSet[string(e.TimelessHash)]; ok {
+			eligibleEvents = append(eligibleEvents, e)
+		}
+	}
+	if len(eligibleEvents) == 0 {
+		return
+	}
+	slices.SortFunc(eligibleEvents, func(a, b *pb.ConsensusQueueEvent) int { return b.CompareDeadline(a) })
+
+	consensus := s.consensusEvents
+	drop := func(n int) {
+		dropped := make(map[*pb.ConsensusQueueEvent]struct{}, n)
+		for _, e := range eligibleEvents[:n] {
+			dropped[e] = struct{}{}
+		}
+		s.consensusEvents = slices.DeleteFunc(slices.Clone(consensus), func(e *pb.ConsensusQueueEvent) bool { _, ok := dropped[e]; return ok })
+	}
+	n := sort.Search(len(eligibleEvents), func(n int) bool {
+		drop(n)
+		return fits()
+	})
+	drop(n)
+	s.stats.prunedQueued += n
+}
+
 // writeAll writes full state to the KV store, including consensus events.
 // prepareWrite must be called to include blob handles.
 func (s *kvState) writeTo(w *stateWriter) error {
@@ -590,41 +723,65 @@ func (s *kvState) pruneExpiredObservations(expiration time.Time) {
 // This is necessary to prevent long expirations from outliving pruned honest ones.
 func (s *kvState) pruneObservations(f int) {
 	maps.DeleteFunc(s.observedEvents, func(k string, v *pb.ConsensusQueueObservedEvent) bool {
-		return len(v.NodeIds) < f+1
+		if len(v.NodeIds) < f+1 {
+			delete(s.observedBlobs, k)
+			s.stats.expiredObserved++
+			return true
+		}
+		return false
 	})
 }
 
 // addObserved adds the observed events to the set, promoting to the priority queue on 2f+1 and calling onQueued.
 // Events with fewer than f+1 observations are ignored.
 func (s *kvState) addObservedEvents(f int, toAdd map[string]*pb.ConsensusQueueObservedEvent, observedBlobs voterBlobs, onQueued func(event *pb.ConsensusQueueEvent)) {
-	alreadyQueued := make(map[string]struct{}, len(s.queuedEvents))
+	queued := make(map[string]*pb.ConsensusQueueEvent, len(s.queuedEvents))
 	for _, e := range s.queuedEvents {
-		alreadyQueued[string(e.TimelessHash)] = struct{}{}
+		queued[string(e.TimelessHash)] = e
 	}
 
 	for _, eventHash := range slices.Sorted(maps.Keys(toAdd)) {
-		if _, ok := alreadyQueued[eventHash]; ok {
-			continue // already waiting for capacity; promoting it again would duplicate it
+		eventToAdd := toAdd[eventHash]
+		if event, ok := queued[eventHash]; ok {
+			// Already waiting for capacity: promoting it again would duplicate it, but an inline vote can replace
+			// the blobs it no longer needs.
+			if eventToAdd.TimelessEvent != nil {
+				event.TimelessEvent = eventToAdd.TimelessEvent
+			}
+			if event.TimelessEvent != nil {
+				delete(s.queuedBlobs, eventHash) // inline: no blob
+			}
+			continue
 		}
 
-		eventToAdd := toAdd[eventHash]
 		obsEvent, ok := s.observedEvents[eventHash]
 		if !ok {
 			switch {
 			case len(eventToAdd.NodeIds) >= 2*f+1:
 				// new proposal straight to priority queue
-				s.queuedBlobs.addAll(eventHash, observedBlobs.handles(eventHash))
+				if eventToAdd.TimelessEvent == nil {
+					s.queuedBlobs.addAll(eventHash, observedBlobs.handles(eventHash))
+				} else {
+					delete(s.queuedBlobs, eventHash) // inline: no blob
+				}
 				event := s.queueObservations(eventHash, eventToAdd)
 				onQueued(event)
 			case len(eventToAdd.NodeIds) >= f+1:
 				// new proposal to the observation set
-				s.observedBlobs[eventHash] = maps.Clone(observedBlobs[eventHash])
 				s.observedEvents[eventHash] = eventToAdd
+				if eventToAdd.TimelessEvent == nil {
+					s.observedBlobs[eventHash] = maps.Clone(observedBlobs[eventHash])
+				} else {
+					delete(s.observedBlobs, eventHash) // inline: no blob
+				}
 			default:
 				// new proposal without enough observations < f + 1
 			}
 		} else {
 			// update proposal
+			if obsEvent.TimelessEvent == nil {
+				obsEvent.TimelessEvent = eventToAdd.TimelessEvent
+			}
 			// (quadratic in the number of nodes, which is small)
 			for i, node := range eventToAdd.NodeIds {
 				if prev := slices.Index(obsEvent.NodeIds, node); prev == -1 {
@@ -641,11 +798,18 @@ func (s *kvState) addObservedEvents(f int, toAdd map[string]*pb.ConsensusQueueOb
 					s.observedBlobs.add(eventHash, node, ref.handle, ref.element)
 				}
 			}
+			if obsEvent.TimelessEvent != nil {
+				delete(s.observedBlobs, eventHash) // inline: no blob
+			}
 
 			if len(obsEvent.NodeIds) >= 2*f+1 {
 				// promote proposal to priority queue
 				delete(s.observedEvents, eventHash)
-				s.queuedBlobs.addAll(eventHash, s.observedBlobs.handles(eventHash))
+				if obsEvent.TimelessEvent == nil {
+					s.queuedBlobs.addAll(eventHash, s.observedBlobs.handles(eventHash))
+				} else {
+					delete(s.queuedBlobs, eventHash) // inline: no blob
+				}
 				delete(s.observedBlobs, eventHash)
 				event := s.queueObservations(eventHash, obsEvent)
 				onQueued(event)

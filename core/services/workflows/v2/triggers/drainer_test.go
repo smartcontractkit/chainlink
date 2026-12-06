@@ -84,7 +84,13 @@ func (q *fakeQueue) Sorted(_ context.Context, limit, _ int) iter.Seq2[[]byte, *p
 // never consumed by anything else
 func (q *fakeQueue) LastConsumed() time.Time { return time.Time{} }
 
-func (q *fakeQueue) DropExpired(context.Context, time.Time) int { return 0 }
+func (q *fakeQueue) DropExpired(context.Context, time.Time) (int, int) { return 0, 0 }
+
+// PendingConsensus is empty: the scripted events are never consensus routed.
+func (q *fakeQueue) PendingConsensus() ConsensusBacklog { return ConsensusBacklog{} }
+
+// DrainCopies is Drain: the scripted events are never consensus routed.
+func (q *fakeQueue) DrainCopies(ctx context.Context) ([]CoordinatedEvent, error) { return q.Drain(ctx) }
 
 func (q *fakeQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) {
 	execIDSet := map[string]struct{}{}
@@ -552,4 +558,129 @@ func TestConsumerWindow(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, minConsumerWindow, consumerWindow(time.Second), "at least the minimum")
 	assert.Equal(t, 3*time.Minute, consumerWindow(time.Minute), "and otherwise three intervals")
+}
+
+// TestCentralQueueDrainer_KeepsConsensusEvents asserts that with no consumer the drainer hands the shadow copies to
+// its hook but keeps consensus-routed events for the plugin. A consensus-routed event past its deadline and the grace
+// period is dropped and counted as expired_unconsumed. A live one is never dropped.
+func TestCentralQueueDrainer_KeepsConsensusEvents(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	clock := clockwork.NewFakeClockAt(time.Now())
+	grace := func(context.Context) (time.Duration, error) { return time.Minute, nil }
+	dm, reader := testDrainerMetrics(t)
+	d := NewCentralQueueDrainer(q, grace, limits.NewUpperBoundLimiter(time.Second), dm, clock, logger.Test(t))
+
+	now := clock.Now()
+	put := func(id string, deadline time.Time, routed bool) {
+		e := centralEvent("wf-a", 0, id)
+		e.Deadline, e.ConsensusRouted = deadline, routed
+		require.NoError(t, q.Put(t.Context(), e))
+	}
+	put("copy", now.Add(time.Hour), false)
+	put("routed-live", now.Add(time.Hour), true)
+	put("routed-in-grace", now.Add(-30*time.Second), true)
+	put("routed-expired", now.Add(-2*time.Minute), true)
+
+	d.drain(t.Context())
+
+	select {
+	case batch := <-d.batches:
+		assert.Equal(t, []string{"copy"}, eventIDs(batch), "only the shadow copy is handed to the hook")
+	default:
+		t.Fatal("no batch was handed to the hook")
+	}
+	remaining, err := q.Drain(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"routed-live", "routed-in-grace"}, eventIDs(remaining))
+
+	m := findMetric(t, reader, "platform_engine_trigger_drainer_dropped_events_total")
+	require.NotNil(t, m)
+	sum, ok := m.Data.(metricdata.Sum[int64])
+	require.True(t, ok, "dropped events is %T", m.Data)
+	require.Len(t, sum.DataPoints, 1)
+	reason, _ := sum.DataPoints[0].Attributes.Value(platform.KeyTriggerDropReason)
+	assert.Equal(t, monitoring.TriggerDrainerDropReasonExpiredUnconsumed, reason.AsString())
+	assert.Equal(t, int64(1), sum.DataPoints[0].Value)
+}
+
+// TestCentralQueueDrainer_AlertsWithNoConsumer asserts the unconsumed consensus events gauge and error log. They fire
+// only for consensus-routed events, with no active consumer, after the startup grace period.
+func TestCentralQueueDrainer_AlertsWithNoConsumer(t *testing.T) {
+	t.Parallel()
+	const alertMessage = "Consensus trigger events are waiting and nothing reads the central queue. Is the consensus queue plugin running?"
+	tests := []struct {
+		name         string
+		sinceStart   time.Duration
+		routed       bool
+		consumerRead bool
+		wantGauge    int64
+	}{
+		{name: "alerts after the startup grace period", sinceStart: consumerStartupGrace, routed: true, wantGauge: 1},
+		{name: "quiet during the startup grace period", sinceStart: consumerStartupGrace - time.Second, routed: true},
+		{name: "quiet while a consumer reads the queue", sinceStart: consumerStartupGrace, routed: true, consumerRead: true},
+		{name: "quiet with only shadow copies", sinceStart: consumerStartupGrace},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+			clock := clockwork.NewFakeClockAt(time.Now())
+			grace := func(context.Context) (time.Duration, error) { return time.Minute, nil }
+			dm, reader := testDrainerMetrics(t)
+			lggr, logs := logger.TestObserved(t, zapcore.ErrorLevel)
+			d := NewCentralQueueDrainer(q, grace, limits.NewUpperBoundLimiter(time.Second), dm, clock, lggr)
+			d.startedAt = clock.Now().Add(-tt.sinceStart)
+
+			e := centralEvent("wf-a", 0, "evt-1")
+			e.Deadline, e.ConsensusRouted = clock.Now().Add(time.Hour), tt.routed
+			require.NoError(t, q.Put(t.Context(), e))
+			if tt.consumerRead {
+				for range q.Sorted(t.Context(), 10, 0) {
+				}
+			}
+
+			d.drain(t.Context())
+
+			assert.Equal(t, tt.wantGauge, unconsumedGauge(t, reader))
+			assert.Len(t, logs.FilterMessage(alertMessage).All(), int(tt.wantGauge))
+		})
+	}
+}
+
+// TestCentralQueueDrainer_AlertClears asserts the gauge drops back to zero once the plugin reads the queue again.
+func TestCentralQueueDrainer_AlertClears(t *testing.T) {
+	t.Parallel()
+	q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+	clock := clockwork.NewFakeClockAt(time.Now())
+	grace := func(context.Context) (time.Duration, error) { return time.Minute, nil }
+	dm, reader := testDrainerMetrics(t)
+	d := NewCentralQueueDrainer(q, grace, limits.NewUpperBoundLimiter(time.Second), dm, clock, logger.Test(t))
+	d.startedAt = clock.Now().Add(-consumerStartupGrace)
+
+	for _, id := range []string{"evt-1", "evt-2"} {
+		e := centralEvent("wf-a", 0, id)
+		e.Deadline, e.ConsensusRouted = clock.Now().Add(time.Hour), true
+		require.NoError(t, q.Put(t.Context(), e))
+	}
+	d.drain(t.Context())
+	assert.Equal(t, int64(2), unconsumedGauge(t, reader))
+
+	for range q.Sorted(t.Context(), 10, 0) {
+	}
+	d.drain(t.Context())
+	assert.Equal(t, int64(0), unconsumedGauge(t, reader))
+}
+
+// unconsumedGauge returns the last value of the unconsumed consensus events gauge, or zero if it was never recorded.
+func unconsumedGauge(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+	t.Helper()
+	m := findMetric(t, reader, "platform_engine_central_trigger_queue_unconsumed_consensus_events")
+	if m == nil {
+		return 0
+	}
+	gauge, ok := m.Data.(metricdata.Gauge[int64])
+	require.True(t, ok, "unconsumed consensus events is %T", m.Data)
+	require.Len(t, gauge.DataPoints, 1)
+	return gauge.DataPoints[0].Value
 }

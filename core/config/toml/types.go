@@ -3339,6 +3339,9 @@ func isValidFilePath(path string) bool {
 	return len(path) > 0 && len(path) < 4096
 }
 
+// Billing is deprecated and unused; the node no longer connects to a billing
+// service. The section is still parsed (and its settings ignored) so existing
+// TOML files that set [Billing] keep loading.
 type Billing struct {
 	URL        *string
 	TLSEnabled *bool
@@ -3355,15 +3358,6 @@ func (b *Billing) setFrom(f *Billing) {
 }
 
 func (b *Billing) ValidateConfig() error {
-	if b.URL == nil || *b.URL == "" {
-		return configutils.InvalidError{Name: "URL", Value: "", Msg: "billing service url must be set"}
-	}
-
-	if b.TLSEnabled == nil {
-		val := true
-		b.TLSEnabled = &val
-	}
-
 	return nil
 }
 

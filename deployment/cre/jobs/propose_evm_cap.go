@@ -48,6 +48,32 @@ type OverrideDefaultCfg struct {
 	UnknownRequestsTTL            time.Duration `json:"unknownRequestsTTL,omitempty" yaml:"unknownRequestsTTL,omitempty"`
 }
 
+// evmCapConfig returns the EVM capability config for a chain: base (the caller's overrides) with the
+// chain-derived fields and the defaults for unset ones applied. It carries no per-node nodeAddress.
+// The job-spec changeset and the registry payload entry both build their config here.
+func evmCapConfig(base OverrideDefaultCfg, chainID uint64, forwarderAddress string, deltaStage time.Duration, forwarderLookbackBlocks int64) OverrideDefaultCfg {
+	cfg := base
+	cfg.ChainID = chainID
+	cfg.Network = network
+	cfg.CREForwarderAddress = forwarderAddress
+	cfg.DeltaStage = deltaStage
+	if cfg.ForwarderLookbackBlocks == 0 {
+		cfg.ForwarderLookbackBlocks = forwarderLookbackBlocks
+	}
+
+	// Apply defaults if unset (zero-values). Values provided and validated in VerifyPreconditions are preserved.
+	if cfg.LogTriggerPollInterval == 0 {
+		cfg.LogTriggerPollInterval = logTriggerPollInterval
+	}
+	if cfg.ReceiverGasMinimum == 0 {
+		cfg.ReceiverGasMinimum = receiverGasMinimum
+	}
+	if cfg.LogTriggerSendChannelBufferSize == 0 {
+		cfg.LogTriggerSendChannelBufferSize = logTriggerSendChanBuf
+	}
+	return cfg
+}
+
 type EVMCapabilityInput struct {
 	NodeID             string             `json:"nodeID" yaml:"nodeID"`
 	OverrideDefaultCfg OverrideDefaultCfg `json:"overrideDefaultCfg" yaml:"overrideDefaultCfg"`
@@ -120,36 +146,46 @@ func (u ProposeEVMCapJobSpec) VerifyPreconditions(e cldf.Environment, input Prop
 			return errors.New("nodeID in evm capability input is required")
 		}
 
-		// If user provided ChainID, ensure it matches selector-derived chain id.
-		if ov.ChainID != 0 && chainIDStr != strconv.FormatUint(ov.ChainID, 10) {
-			return fmt.Errorf(
-				"chainID in override config (%d) does not match chainID from chain selector (%s) for node %s; "+
-					"this field is auto-populated and can be omitted",
-				ov.ChainID, chainIDStr, evmCapInput.NodeID,
-			)
-		}
-
-		if err := validateOverrideNetwork(ov.Network, network, evmCapInput.NodeID); err != nil {
+		if err := validateEVMOverride(ov, chainIDStr, resolved.ForwarderAddress, evmCapInput.NodeID); err != nil {
 			return err
-		}
-		if err := validateOverrideForwarder(ov.CREForwarderAddress, resolved.ForwarderAddress, evmCapInput.NodeID); err != nil {
-			return err
-		}
-
-		if ov.LogTriggerPollInterval != 0 && ov.LogTriggerPollInterval < logTriggerPollInterval {
-			return fmt.Errorf("logTriggerPollInterval (%d) is below minimum (%d) for node %s",
-				ov.LogTriggerPollInterval, logTriggerPollInterval, evmCapInput.NodeID)
-		}
-		if ov.ReceiverGasMinimum != 0 && ov.ReceiverGasMinimum < receiverGasMinimum {
-			return fmt.Errorf("receiverGasMinimum (%d) is below minimum (%d) for node %s",
-				ov.ReceiverGasMinimum, receiverGasMinimum, evmCapInput.NodeID)
-		}
-		if ov.LogTriggerSendChannelBufferSize != 0 && ov.LogTriggerSendChannelBufferSize < logTriggerSendChanBuf {
-			return fmt.Errorf("logTriggerSendChannelBufferSize (%d) is below minimum (%d) for node %s",
-				ov.LogTriggerSendChannelBufferSize, logTriggerSendChanBuf, evmCapInput.NodeID)
 		}
 	}
 
+	return nil
+}
+
+// validateEVMOverride checks one EVM capability override against what the chain, the network and the
+// forwarder resolve to, plus the minimums. label names the node or chain in error messages. The job-spec
+// changeset and the registry payload entry share it, so both accept the same inputs.
+func validateEVMOverride(ov OverrideDefaultCfg, chainIDStr, forwarderAddress, label string) error {
+	// If user provided ChainID, ensure it matches selector-derived chain id.
+	if ov.ChainID != 0 && chainIDStr != strconv.FormatUint(ov.ChainID, 10) {
+		return fmt.Errorf(
+			"chainID in override config (%d) does not match chainID from chain selector (%s) for node %s; "+
+				"this field is auto-populated and can be omitted",
+			ov.ChainID, chainIDStr, label,
+		)
+	}
+
+	if err := validateOverrideNetwork(ov.Network, network, label); err != nil {
+		return err
+	}
+	if err := validateOverrideForwarder(ov.CREForwarderAddress, forwarderAddress, label); err != nil {
+		return err
+	}
+
+	if ov.LogTriggerPollInterval != 0 && ov.LogTriggerPollInterval < logTriggerPollInterval {
+		return fmt.Errorf("logTriggerPollInterval (%d) is below minimum (%d) for node %s",
+			ov.LogTriggerPollInterval, logTriggerPollInterval, label)
+	}
+	if ov.ReceiverGasMinimum != 0 && ov.ReceiverGasMinimum < receiverGasMinimum {
+		return fmt.Errorf("receiverGasMinimum (%d) is below minimum (%d) for node %s",
+			ov.ReceiverGasMinimum, receiverGasMinimum, label)
+	}
+	if ov.LogTriggerSendChannelBufferSize != 0 && ov.LogTriggerSendChannelBufferSize < logTriggerSendChanBuf {
+		return fmt.Errorf("logTriggerSendChannelBufferSize (%d) is below minimum (%d) for node %s",
+			ov.LogTriggerSendChannelBufferSize, logTriggerSendChanBuf, label)
+	}
 	return nil
 }
 
@@ -205,26 +241,8 @@ func (u ProposeEVMCapJobSpec) Apply(e cldf.Environment, input ProposeEVMCapJobSp
 			return cldf.ChangesetOutput{}, fmt.Errorf("no evm ocr config for node %s and chain selector %d", evmCapInput.NodeID, input.ChainSelector)
 		}
 
-		cfg := evmCapInput.OverrideDefaultCfg
-		cfg.ChainID = chainID
-		cfg.Network = network
+		cfg := evmCapConfig(evmCapInput.OverrideDefaultCfg, chainID, resolved.ForwarderAddress, input.DeltaStage, input.ForwarderLookbackBlocks)
 		cfg.NodeAddress = string(evmOCRConfig.TransmitAccount)
-		cfg.CREForwarderAddress = resolved.ForwarderAddress
-		cfg.DeltaStage = input.DeltaStage
-		if cfg.ForwarderLookbackBlocks == 0 {
-			cfg.ForwarderLookbackBlocks = input.ForwarderLookbackBlocks
-		}
-
-		// Apply defaults if unset (zero-values). Values provided and validated in VerifyPreconditions are preserved.
-		if cfg.LogTriggerPollInterval == 0 {
-			cfg.LogTriggerPollInterval = logTriggerPollInterval
-		}
-		if cfg.ReceiverGasMinimum == 0 {
-			cfg.ReceiverGasMinimum = receiverGasMinimum
-		}
-		if cfg.LogTriggerSendChannelBufferSize == 0 {
-			cfg.LogTriggerSendChannelBufferSize = logTriggerSendChanBuf
-		}
 
 		enc, err := json.Marshal(cfg)
 		if err != nil {

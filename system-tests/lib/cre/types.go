@@ -407,9 +407,11 @@ type GatewayServiceAuth0Config struct {
 }
 
 type GatewayServiceConfig struct {
-	ServiceName string                     `yaml:"servicename"`
-	Handlers    []string                   `yaml:"handlers"`
-	DONs        []string                   `yaml:"dons"`
+	ServiceName string   `yaml:"servicename"`
+	Handlers    []string `yaml:"handlers"`
+	DONs        []string `yaml:"dons"`
+	// ShardedDONs lists sharded DONs as shard DON names ordered by shard index.
+	ShardedDONs [][]string                 `yaml:"shardedDONs,omitempty"`
 	Auth0       *GatewayServiceAuth0Config `yaml:"auth0,omitempty"`
 }
 
@@ -819,7 +821,7 @@ func (m *DonMetadata) HasOnlyLocalCapabilities() bool {
 }
 
 // ConfigureForGatewayAccess adds gateway connector configuration to each node;s TOML config. It only adds connectors, if they are not already present.
-func (m *DonMetadata) ConfigureForGatewayAccess(chainID uint64, connectors GatewayConnectors) error {
+func (m *DonMetadata) ConfigureForGatewayAccess(chainID uint64, donID string, connectors GatewayConnectors) error {
 	workers, wErr := m.Workers()
 	if wErr != nil {
 		return wErr
@@ -842,7 +844,7 @@ func (m *DonMetadata) ConfigureForGatewayAccess(chainID uint64, connectors Gatew
 		// if no gateways are configured, then gateway connector config is most probably also not configured
 		if len(typedConfig.Capabilities.GatewayConnector.Gateways) == 0 {
 			typedConfig.Capabilities.GatewayConnector = coretoml.GatewayConnector{
-				DonID:             new(m.Name),
+				DonID:             new(donID),
 				ChainIDForNodeKey: new(strconv.FormatUint(chainID, 10)),
 				NodeAddress:       new(evmKey.PublicAddress.Hex()),
 			}
