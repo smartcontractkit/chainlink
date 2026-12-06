@@ -96,6 +96,7 @@ SendInterval = '500ms'
 SendTimeout = '10s'
 UseBatchSend = true
 ChipIngressEnabled = false
+BeholderEnabled = false
 
 [AuditLogger]
 Enabled = false
@@ -412,6 +413,7 @@ LogExportInterval = '1s'
 LogMaxQueueSize = 2048
 MetricViewsDenyAttributes = ['event_id']
 MetricCardinalityLimit = 100000
+MetricExportBatchSize = 0
 
 [Telemetry.PrometheusBridge]
 Enabled = false
@@ -608,9 +610,7 @@ Name = 'fake'
 WSURL = 'wss://foo.bar/ws'
 HTTPURL = 'https://foo.bar'
 
-Invalid configuration: 2 errors:
-	- invalid configuration: Billing.URL: invalid value (): billing service url must be set
-	- invalid secrets: 2 errors:
+Invalid configuration: invalid secrets: 2 errors:
 	- Database: 2 errors:
 		- URL: invalid value (*****): missing or insufficiently complex password:
 	Expected password complexity:

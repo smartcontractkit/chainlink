@@ -6,6 +6,8 @@ name: Changeset
 
 on: pull_request
 
+permissions: {}
+
 jobs:
   changeset:
     env:
@@ -27,6 +29,9 @@ jobs:
     if: ${{ github.event.pull_request.head.repo.full_name == 'smartcontractkit/chainlink' }}
     name: Changeset checker
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -75,7 +80,7 @@ jobs:
         uses: actions/setup-node@v6
         if: ${{ steps.files-changed.outputs.core == 'true' || steps.files-changed.outputs.shared == 'true' }}
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
           cache-dependency-path: ./pnpm-lock.yaml
 

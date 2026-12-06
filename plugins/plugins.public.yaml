@@ -28,7 +28,7 @@ plugins:
 
   solana:
     - moduleURI: "github.com/smartcontractkit/chainlink-solana"
-      gitRef: "v1.3.1-0.20260915153909-e434f8636b23"
+      gitRef: "v1.3.1-0.20261029182832-ae2ca5ac5292"
       installPath: "./pkg/solana/cmd/chainlink-solana"
 
   starknet:
@@ -38,12 +38,12 @@ plugins:
 
   stellar:
     - moduleURI: "github.com/smartcontractkit/chainlink-stellar/relayer"
-      gitRef: "498bbc882c92ecbe0acb86cfb6deaec104def12f"
+      gitRef: "b0c194ffac3f229af7da9195d0ff87f82fdaffb3"
       installPath: "./cmd/chainlink-stellar"
 
   streams:
     - moduleURI: "github.com/smartcontractkit/chainlink-data-streams"
-      gitRef: "v1.1.2-0.20261009064810-68424c714170"
+      gitRef: "v1.1.8"
       installPath: "./mercury/cmd/chainlink-mercury"
 
   ton:
@@ -58,56 +58,64 @@ plugins:
 
   evm:
     - moduleURI: "github.com/smartcontractkit/chainlink-evm"
-      gitRef: "v0.3.4-0.20261022195454-600e2b321c7a"
+      gitRef: "v0.3.4-0.20261201224258-2ef87a62072c"
       installPath: "./pkg/cmd/chainlink-evm"
 
   capability-cron:
-    - moduleURI: "github.com/smartcontractkit/capabilities/cron"
-      gitRef: "e6f512fbf3bdc3adaa96bfdd1d497c4507eab05d"
+    - moduleURI: "github.com/smartcontractkit/capabilities/scheduler/cron"
+      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      installPath: "./legacy"
+      binaryName: "cron"
+      flags: "-tags timetzdata"
+
+  capability-cronv2:
+    - moduleURI: "github.com/smartcontractkit/capabilities/scheduler/cron"
+      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
       installPath: "."
+      binaryName: "cronv2"
       flags: "-tags timetzdata"
 
   capability-consensus:
     - moduleURI: "github.com/smartcontractkit/capabilities/consensus"
-      gitRef: "e6f512fbf3bdc3adaa96bfdd1d497c4507eab05d"
+      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
       installPath: "."
 
   capability-httpaction:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_action"
-      gitRef: "e6f512fbf3bdc3adaa96bfdd1d497c4507eab05d"
+      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
       installPath: "."
 
   capability-httptrigger:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_trigger"
-      gitRef: "e6f512fbf3bdc3adaa96bfdd1d497c4507eab05d"
+      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
       installPath: "."
 
   capability-evm:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/evm"
-      gitRef: "2951f2cf06c3c0d52fe8b738764218cdb571635c"
+      gitRef: "d9988a75ee88dfebc2ffb578a245f8304cc44b1b"
       installPath: "."
 
   capability-solana:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/solana"
-      gitRef: "2951f2cf06c3c0d52fe8b738764218cdb571635c"
+      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
       installPath: "."
 
   capability-aptos:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/aptos"
-      gitRef: "9e93a8af323420aa671705eb619c7ea533041036"
+      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
       installPath: "."
 
   capability-stellar:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/stellar"
-      gitRef: "1e2cce66de95fed63d5057139227d0e1c4a8ba0b"
+      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
       installPath: "."
 
   confidential-http:
     - moduleURI: "github.com/smartcontractkit/chainlink-confidential-compute/enclave/apps/confidential-http/capability"
-      gitRef: "c81a7a6bd15999eb3136e7526e8d833d3760755e"
+      gitRef: "aaf5a66b1db04d43c1801d1f60596cea967434da"
       installPath: "./cmd/confidential-http"
 
   confidential-workflows:
     - moduleURI: "github.com/smartcontractkit/chainlink-confidential-compute/enclave/apps/confidential-workflows/capability"
-      gitRef: "c81a7a6bd15999eb3136e7526e8d833d3760755e"
+      gitRef: "aaf5a66b1db04d43c1801d1f60596cea967434da"
       installPath: "./cmd/confidential-workflows"

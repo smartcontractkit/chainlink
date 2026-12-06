@@ -1,29 +1,18 @@
 package cre
 
 import (
-	"context"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	commontypes "github.com/smartcontractkit/chainlink-common/pkg/types"
 	"github.com/smartcontractkit/chainlink/v2/core/config"
-	registrysyncerV2 "github.com/smartcontractkit/chainlink/v2/core/services/registrysyncer/v2"
-	registrysyncerV2Mocks "github.com/smartcontractkit/chainlink/v2/core/services/registrysyncer/v2/mocks"
 	syncerV2Mocks "github.com/smartcontractkit/chainlink/v2/core/services/workflows/syncer/v2/mocks"
 	"github.com/smartcontractkit/chainlink/v2/core/utils"
 )
-
-type registryListenerStub struct {
-	name string
-}
-
-func (*registryListenerStub) OnNewRegistry(context.Context, *registry.RegistryMetadata) error {
-	return nil
-}
 
 // wfRegTestStub implements config.CapabilitiesWorkflowRegistry for tests.
 type wfRegTestStub struct {
@@ -88,25 +77,6 @@ func TestWorkflowRegistryConfigured(t *testing.T) {
 	require.True(t, workflowRegistryConfigured(testWorkflowRegistry("", "", "grpc://x")))
 }
 
-func TestWireRegistrySyncerV2(t *testing.T) {
-	t.Parallel()
-
-	registrySyncer := registrysyncerV2Mocks.NewRegistrySyncer(t)
-	ocrConfigService := registrysyncerV2Mocks.NewRegistrySyncer(t)
-	ocrConfigListener := &registryListenerStub{name: "OCR config service"}
-	wfLauncher := &registryListenerStub{name: "workflow launcher"}
-	shardIndexMapper := &registryListenerStub{name: "shard index mapper"}
-
-	registrySyncer.EXPECT().AddListener(ocrConfigListener, wfLauncher, shardIndexMapper)
-
-	services := wireRegistrySyncerV2(registrySyncer, ocrConfigService, ocrConfigListener, wfLauncher, shardIndexMapper)
-	require.Len(t, services, 2)
-	require.Same(t, ocrConfigService, services[0])
-	require.Same(t, registrySyncer, services[1])
-
-	var _ registrysyncerV2.Listener = (*registryListenerStub)(nil)
-}
-
 type capabilitiesStub struct {
 	config.Capabilities
 	wfReg config.CapabilitiesWorkflowRegistry
@@ -135,4 +105,72 @@ func TestNewFetcherServiceV2_FetchMode(t *testing.T) {
 		require.NotNil(t, retrieve)
 		require.Empty(t, srvs)
 	})
+}
+
+// TestRegistryOCR2PluginType asserts which registry-launched capability IDs route to the OCR2 delegate and with which
+// plugin type. Everything else goes to the standard capabilities delegate.
+func TestRegistryOCR2PluginType(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		capID  string
+		want   commontypes.OCR2PluginType
+		wantOK bool
+	}{
+		{capID: "dontime@1.0.0", want: commontypes.DonTimePlugin, wantOK: true},
+		{capID: "dontime@2.0.0", want: commontypes.DonTimePlugin, wantOK: true},
+		{capID: "consensus-queue@1.0.0", want: commontypes.ConsensusQueue, wantOK: true},
+		{capID: "consensus-queue@2.0.0", want: commontypes.ConsensusQueue, wantOK: true},
+		{capID: "cron-trigger@1.0.0"},
+		{capID: "consensus@1.0.0-alpha"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.capID, func(t *testing.T) {
+			t.Parallel()
+			got, ok := registryOCR2PluginType(tt.capID)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("registryOCR2PluginType(%q) = %q, %v, want %q, %v", tt.capID, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// allowlistStub is a config.LocalCapabilities whose allowlist is a list of regex patterns.
+type allowlistStub struct{ patterns []string }
+
+func (a allowlistStub) RegistryBasedLaunchAllowlist() []string { return a.patterns }
+func (a allowlistStub) UseOffchainRegistry() bool              { return false }
+func (a allowlistStub) IsAllowlisted(capabilityID string) bool {
+	for _, p := range a.patterns {
+		if regexp.MustCompile(p).MatchString(capabilityID) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestConsensusQueueLaunchable asserts the consensus queue plugin counts as available only when the registry-based
+// launch allowlist matches its capability ID.
+func TestConsensusQueueLaunchable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		local config.LocalCapabilities
+		want  bool
+	}{
+		{name: "no local capabilities config"},
+		{name: "empty allowlist", local: allowlistStub{}},
+		{name: "allowlist without the plugin", local: allowlistStub{patterns: []string{"^dontime@.*"}}},
+		{name: "exact match", local: allowlistStub{patterns: []string{"^consensus-queue@1.0.0$"}}, want: true},
+		{name: "pattern match", local: allowlistStub{patterns: []string{"^dontime@.*", "^consensus-queue@.*"}}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := consensusQueueLaunchable(tt.local)(); got != tt.want {
+				t.Errorf("consensusQueueLaunchable()() = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }

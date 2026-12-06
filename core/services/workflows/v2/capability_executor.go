@@ -8,11 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shopspring/decimal"
-
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	vaultcommon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
@@ -23,7 +22,7 @@ import (
 	protoevents "github.com/smartcontractkit/chainlink-protos/workflows/go/events"
 	eventsv2 "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
-	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
+	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/store"
 )
 
@@ -106,7 +105,10 @@ func (c *ExecutionHelper) CallCapability(ctx context.Context, request *sdkpb.Cap
 		err2 := c.chainAllowed.AllowErr(contexts.WithChainSelector(ctx, *chainSelector))
 		if err2 != nil {
 			if errors.Is(err2, limits.ErrorNotAllowed{}) {
-				return nil, fmt.Errorf("unable to call capability %s: ChainSelector %d: %w", request.Id, *chainSelector, err2)
+				return nil, caperrors.NewPublicUserError(
+					fmt.Errorf("unable to call capability %s: ChainSelector %d: %w", request.Id, *chainSelector, err2),
+					caperrors.PermissionDenied,
+				)
 			}
 			return nil, fmt.Errorf("failed to check access for ChainSelector %d: %w", *chainSelector, err2)
 		}
@@ -145,7 +147,14 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	// TODO (CAPPL-735): use request.Metadata.WorkflowExecutionId to associate the call with a specific execution
 	capability, err := c.base.cfg.CapRegistry.GetExecutable(ctx, request.Id)
 	if err != nil {
-		return nil, fmt.Errorf("action capability not found: %w, ", err)
+		if errors.Is(err, registry.ErrCapabilityNotFound) || errors.Is(err, registry.ErrInvalidCapabilityID) {
+			code := caperrors.NotFound
+			if errors.Is(err, registry.ErrInvalidCapabilityID) {
+				code = caperrors.InvalidArgument
+			}
+			return nil, caperrors.NewPublicUserError(fmt.Errorf("action capability not found: %w", err), code)
+		}
+		return nil, fmt.Errorf("action capability not found: %w", err)
 	}
 
 	info, err := capability.Info(ctx)
@@ -154,29 +163,13 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	}
 
 	if isSystemCapability(info.ID) {
-		return nil, fmt.Errorf("capability %q is system-only and cannot be called from a workflow", info.ID)
+		return nil, caperrors.NewPublicUserError(
+			fmt.Errorf("capability %q is system-only and cannot be called from a workflow", info.ID),
+			caperrors.PermissionDenied,
+		)
 	}
 
 	localNode := c.base.localNode.Load()
-
-	// If the capability info is missing a DON, then
-	// the capability is local, and we should use the localNode's DON ID.
-	var donID uint32
-	if !info.IsLocal {
-		if info.DON == nil {
-			return nil, fmt.Errorf("remote capability info is missing DON field, ID: %s", info.ID)
-		}
-		donID = info.DON.ID
-	} else {
-		donID = localNode.WorkflowDON.ID
-	}
-
-	config, err := c.base.cfg.CapRegistry.ConfigForCapability(ctx, info.ID, donID)
-	if err != nil {
-		// not explicitly an error case and more relevant (helpful) logging occurs in the metering package
-		// debug level should be sufficient here
-		execLogger.Debugw("capability config not found", "err", err)
-	}
 
 	meterReport, ok := c.base.meterReports.Get(c.WorkflowExecutionID)
 	if !ok {
@@ -187,25 +180,7 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	spendLimits := []capabilities.SpendLimit{}
 
 	if meterReport != nil {
-		// TODO: https://smartcontract-it.atlassian.net/browse/CRE-285 get max spend per step from SDK.
-		// TODO: https://smartcontract-it.atlassian.net/browse/CRE-284 parse user max spend for step
-		userSpendLimit := decimal.NewNullDecimal(decimal.Zero)
-		userSpendLimit.Valid = false
-
-		var openConcurrentCallSlots int
-		if openConcurrentCallSlots, err = c.base.cfg.LocalLimiters.CapabilityConcurrency.Available(ctx); err != nil {
-			return nil, err
-		}
-
-		if spendLimits, err = meterReport.Deduct(
-			meteringRef,
-			metering.ByDerivedAvailability(
-				userSpendLimit,
-				openConcurrentCallSlots,
-				info,
-				config.RestrictedConfig,
-			),
-		); err != nil {
+		if spendLimits, err = meterReport.Deduct(meteringRef, info.ID); err != nil {
 			c.base.cfg.Lggr.Errorw("could not deduct balance for capability request", "capReq", request.Id, "capReqCallbackID", request.CallbackId, "err", err)
 		}
 	}
@@ -411,16 +386,13 @@ func (c *ExecutionHelper) EmitUserMetric(ctx context.Context, metric *eventsv2.W
 	return c.base.cfg.EventEmitter.EmitUserMetric(ctx, c.base.eventLabels(), metric)
 }
 
-// dontimeCapabilityID matches the capability ID registered by the OCR2 delegate
-// (core/services/ocr2/delegate.go).
-const dontimeCapabilityID = "dontime@1.0.0"
-
 // systemCapabilities lists capability IDs that are internal plumbing and must
 // not be callable from user workflow steps.
 var systemCapabilities = map[string]bool{
-	confidentialWorkflowsCapabilityID: true,
-	vaultcommon.CapabilityID:          true,
-	dontimeCapabilityID:               true,
+	confidentialWorkflowsCapabilityID:   true,
+	internal.VaultCapabilityID:          true,
+	internal.DontimeCapabilityID:        true,
+	internal.ConsensusQueueCapabilityID: true,
 }
 
 func isSystemCapability(capID string) bool {

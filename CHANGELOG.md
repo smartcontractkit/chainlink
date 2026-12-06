@@ -1,5 +1,111 @@
 # Changelog Chainlink Core
 
+## 2.76.0
+
+### Minor Changes
+
+- [#24307](https://github.com/smartcontractkit/chainlink/pull/24307) [`1ccb3a3`](https://github.com/smartcontractkit/chainlink/commit/1ccb3a360cb65e907472cd737633ae6520c62f55) - #added Consensus trigger mode: a per-workflow window in which trigger events go only to the central queue, and only the consensus queue plugin starts them, so no event can run outside consensus.
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+### Patch Changes
+
+- [#24283](https://github.com/smartcontractkit/chainlink/pull/24283) [`02fb812`](https://github.com/smartcontractkit/chainlink/commit/02fb81265b8c01833c1c10aa928be30a685ab26a) - #bugfix Cron v2 now receives its job config as `CL_CRON_*` env vars, the namespace it reads, instead of `CL_CRONV2_*`.
+
+- [#24282](https://github.com/smartcontractkit/chainlink/pull/24282) [`c10b4f2`](https://github.com/smartcontractkit/chainlink/commit/c10b4f254223b75f2ab4406fb4f8b1a19248ff64) - #bugfix When a gateway host dies without closing its sockets, workflow nodes keep writing into the dead websocket. this introduces a fix that will reduce the time it takes the node to be aware from ~17min to ~30sec
+
+- [#24312](https://github.com/smartcontractkit/chainlink/pull/24312) [`1c14865`](https://github.com/smartcontractkit/chainlink/commit/1c148657191c32c937d5b876011208670286217d) - #added Trigger dispatch metrics to compare the consensus queue with the local trigger path: `platform_engine_trigger_event_dispatch_seconds{path}` and `platform_engine_trigger_event_dispatched_total{path}`, once per event on each path. `Coordinator.StartExecution` no longer records `platform_engine_trigger_event_queue_wait_seconds`, so that histogram stops counting consensus starts.
+
+- [#24272](https://github.com/smartcontractkit/chainlink/pull/24272) [`9c2381e`](https://github.com/smartcontractkit/chainlink/commit/9c2381e4393ceba99a7cdd8a6956b217d2fc9067) - #bugfix VRF: fulfillment transactions now reserve gas for the coordinator's accounting, so fulfillments complete even when a consumer's callback uses its entire callback gas limit. #db_update Adds an optional `gasOverhead` VRF job spec field (`vrf_specs.gas_overhead` column, nullable) to override the reserved overhead per job.
+
+## 2.75.0
+
+### Minor Changes
+
+- [#24222](https://github.com/smartcontractkit/chainlink/pull/24222) [`f21a159`](https://github.com/smartcontractkit/chainlink/commit/f21a159f3051289a8edb5312c63b8d07512fddc5) - #added llo_datasource_stream_observed_value gauge: latest observed value per LLO stream (value_type benchmark|bid|ask, config_digest, don_id, csa_public_key). To forward it to Beholder, set `[Telemetry.PrometheusBridge] Enabled = true` and add `llo_datasource_stream_observed_value` to `Prefixes`; setting `Prefixes` replaces the default `["go_"]`, so keep `"go_"` and any prefixes already forwarded.
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+- [#24098](https://github.com/smartcontractkit/chainlink/pull/24098) [`3c4a720`](https://github.com/smartcontractkit/chainlink/commit/3c4a7209764a3509843d27667c5af0961f771830) - #added `TelemetryIngress.BeholderEnabled` (off by default): sends node telemetry through Beholder's per-domain emitters instead of the WSRPC `TelemetryIngress.Endpoints`. Requires `Telemetry.Enabled` and `Telemetry.ChipIngressEndpoint`; cannot be combined with `TelemetryIngress.ChipIngressEnabled`.
+
+### Patch Changes
+
+- [#23491](https://github.com/smartcontractkit/chainlink/pull/23491) [`07f40e0`](https://github.com/smartcontractkit/chainlink/commit/07f40e01a0600a78167d308bcbffbe985c31147a) - #added `Telemetry.MetricExportBatchSize` config limiting metric data points per OTLP export request (0 disables batching); passed to the Beholder client and LOOP plugins
+
+- [#24259](https://github.com/smartcontractkit/chainlink/pull/24259) [`98f7155`](https://github.com/smartcontractkit/chainlink/commit/98f7155b043ac4eaa418b7aaf848ce42d2f6502c) - #internal Bound timeout-based shard failover executions by the workflow execution concurrency limit
+
+- [#24260](https://github.com/smartcontractkit/chainlink/pull/24260) [`21b2edb`](https://github.com/smartcontractkit/chainlink/commit/21b2edba6ed1561c4988ea679933072a03a02627) - #changed Consensus-queue launches only from the Capabilities Registry through `[Capabilities.Local] RegistryBasedLaunchAllowlist`, and reads its OCR limits from the plugin config in the registry's OCR offchain config. Consensus-queue job specs are rejected.
+
+- [#24256](https://github.com/smartcontractkit/chainlink/pull/24256) [`888d35a`](https://github.com/smartcontractkit/chainlink/commit/888d35a21485cf9b049105086a031506f2b2b77b) - #bugfix Include the L1 data fee in the EVM WriteReport transaction fee and gas metering when `FeatureEVMWriteReportL1FeeActivePeriod` is active. The relayer set dropped it before the fee was calculated.
+
+- [#24246](https://github.com/smartcontractkit/chainlink/pull/24246) [`4d1c13d`](https://github.com/smartcontractkit/chainlink/commit/4d1c13db52211f80487a7cfe433d6c4156625d0a) - #changed Gate workflow execution metadata behind the FeatureExecutionMetadataActivePeriod setting (off by default)
+
+- [#24233](https://github.com/smartcontractkit/chainlink/pull/24233) [`9ced1e9`](https://github.com/smartcontractkit/chainlink/commit/9ced1e978e7adbb5711a3646da2b7c1ddbe26fe0) - #updated Bump chainlink-evm and chainlink-framework/multinode: PriorityLevel node selection picks a random RPC within the top tier so nodes spread across RPCs
+
+- [#24212](https://github.com/smartcontractkit/chainlink/pull/24212) [`eca844b`](https://github.com/smartcontractkit/chainlink/commit/eca844b32d4630c141482885361dc72ad944e403) - #added Serve the node's OCR2 key bundles to standard capability v2 processes over an OCRKeystore gRPC service
+
+- [#24225](https://github.com/smartcontractkit/chainlink/pull/24225) [`184d788`](https://github.com/smartcontractkit/chainlink/commit/184d788e0f0640c5948d9ec0fbe4f3fcfd249c1c) - #internal Export ring.LocateShard so the sharding system test can pick workflow names that land on both shards
+
+## 2.74.0
+
+### Minor Changes
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+- [#24193](https://github.com/smartcontractkit/chainlink/pull/24193) [`7de5ced`](https://github.com/smartcontractkit/chainlink/commit/7de5cedaf9840a0daf2010ba7b72c0a0bfe0e735) - #added Expose workflow execution metadata in workflow runtime
+
+### Patch Changes
+
+- [#24197](https://github.com/smartcontractkit/chainlink/pull/24197) [`fbc4ef6`](https://github.com/smartcontractkit/chainlink/commit/fbc4ef6051782f6e9a4051f4c1d80573159482da) - #changed Route LLO v31 (OCR3.1) protocol telemetry as ocr3_1-mercury instead of ocr3-mercury
+
+- [#24192](https://github.com/smartcontractkit/chainlink/pull/24192) [`3deeb0e`](https://github.com/smartcontractkit/chainlink/commit/3deeb0e9daa7977efc7194a0a5afd3e047d9bb61) - #internal Decode multichain OCR onchain public keys with chainlink-common keystore's ocr2key.MultichainPublicKey
+
+- [#24205](https://github.com/smartcontractkit/chainlink/pull/24205) [`59ce4c8`](https://github.com/smartcontractkit/chainlink/commit/59ce4c83a133fbc1552ba8be266ab2d8a73fc9b3) - #updated Bump chainlink-evm and chainlink-framework/multinode: multi_node_states now reports unhealthy RPCs kept alive as last-node fallback (PLEX-3543)
+
+- [#24196](https://github.com/smartcontractkit/chainlink/pull/24196) [`bce160d`](https://github.com/smartcontractkit/chainlink/commit/bce160d8a29aac7760ffc4577d7d8d4cc21eacbd) - #internal Stop setting deprecated orgresolver workflow registry fields in tests
+
+- [#24217](https://github.com/smartcontractkit/chainlink/pull/24217) [`42834f9`](https://github.com/smartcontractkit/chainlink/commit/42834f92b8f89fe35456b60071c70656437a27f5) - #changed Offchain capabilities registry: a capability that is not local-only and has no method_configs keeps its on-chain remote config, so an entry can carry only spec_config
+
+- [#24137](https://github.com/smartcontractkit/chainlink/pull/24137) [`df32359`](https://github.com/smartcontractkit/chainlink/commit/df32359647c28365788e09f3ec9b4753038ac902) - Unregister a trigger publisher's registrations from the underlying capability when the launcher removes the publisher, so the same triggers can register again when a capability moves to another DON on the same node. The unregister runs in the background, and new registrations for that capability wait until it finishes. #bugfix
+
+- [#24187](https://github.com/smartcontractkit/chainlink/pull/24187) [`404bbf0`](https://github.com/smartcontractkit/chainlink/commit/404bbf0f48514ba9babd40ee33c604840bde9a23) - #internal Remote capabilities cleanup: remove dead code and redundant checks; the trigger subscriber now ignores trigger events that carry no trigger ID.
+
+## 2.73.0
+
+### Minor Changes
+
+- [#24150](https://github.com/smartcontractkit/chainlink/pull/24150) [`66f34a7`](https://github.com/smartcontractkit/chainlink/commit/66f34a78b49e2de3168aaa8ec7e0a103e0c28205) - Minor bump to start next version
+
+### Patch Changes
+
+- [#24170](https://github.com/smartcontractkit/chainlink/pull/24170) [`2f4ae42`](https://github.com/smartcontractkit/chainlink/commit/2f4ae428b4e4e9c306607401d4948db9437c329d) - #internal CRE OrgResolver no longer depends on workflow registry config; the linking service uses its own configured registry
+
+- [#24169](https://github.com/smartcontractkit/chainlink/pull/24169) [`8fb3422`](https://github.com/smartcontractkit/chainlink/commit/8fb3422526b3ce5c2003cd65f69dc4702b916027) - #bugfix Remote executable client fails a request early when a mix of OK and error responses makes every quorum unreachable, instead of waiting for the request to expire.
+
+- [#24129](https://github.com/smartcontractkit/chainlink/pull/24129) [`774baaa`](https://github.com/smartcontractkit/chainlink/commit/774baaaf33e96b5b0d780313e50423c890575fa8) - #bugfix Remote trigger subscriber no longer leaves its mutex held when an event arrives for a trigger that was unregistered between the workflow and registration lookups, which blocked all later events, registrations and shutdown for that capability on the node.
+
+- [#23954](https://github.com/smartcontractkit/chainlink/pull/23954) [`16821d0`](https://github.com/smartcontractkit/chainlink/commit/16821d0f4aaf99facc74432e3ea10802733731f1) - #bugfix Restore VRF v2/v2.5 retry backoff state across log poller ticks so unfulfillable requests are no longer re-simulated every poll
+
+## 2.72.0
+
+### Minor Changes
+
+- [#24095](https://github.com/smartcontractkit/chainlink/pull/24095) [`b420458`](https://github.com/smartcontractkit/chainlink/commit/b42045871838afb2ce2b26dc4627c43c695ccb0e) - Minor bump to start next version
+
+### Patch Changes
+
+- [#24144](https://github.com/smartcontractkit/chainlink/pull/24144) [`56c57fb`](https://github.com/smartcontractkit/chainlink/commit/56c57fbc826fe007304c004a5548c7903399c844) - Give the confidential relay request latency and confidential workflows enclave execution histograms explicit buckets up to 90s and 300s. The SDK default buckets stopped at 10s, which pinned their P99 at 10,000ms. #bugfix
+
+- [#24136](https://github.com/smartcontractkit/chainlink/pull/24136) [`3a0dcc2`](https://github.com/smartcontractkit/chainlink/commit/3a0dcc284fe29b45a378b03711a6dc9b5e82fba9) - Fix flaky TestDispatcher_DropsWhenReceiverBufferFull. #internal
+
+- [#23946](https://github.com/smartcontractkit/chainlink/pull/23946) [`7d31f23`](https://github.com/smartcontractkit/chainlink/commit/7d31f230e273b703821402aa5c4e87697e133b00) - Bump libocr to the October 30, 2026 release (199a6f17c59863999480e990c7c0b6ba7796ec92), replacing the alpha pin. The vault oracle now uses the released `OCR3_1OracleArgs3` (previously `OCR3_1OracleArgs109Alpha`).
+
+  #updated
+
+- [#24134](https://github.com/smartcontractkit/chainlink/pull/24134) [`f25542b`](https://github.com/smartcontractkit/chainlink/commit/f25542b1e814c7392f24cafc713517d510b58127) - Log user-origin vault errors in the confidential relay (e.g. a missing secret) at info instead of error, and the metering mode switch at debug. #internal
+
+- [#24115](https://github.com/smartcontractkit/chainlink/pull/24115) [`062e15e`](https://github.com/smartcontractkit/chainlink/commit/062e15efb6c1c5f37c4f29a903a35aa05b37674a) - Classify the per-execution secrets call limit as a user LimitExceeded error, so the confidential relay answers it with invalid params instead of an internal error. #bugfix
+
 ## 2.71.0
 
 ### Minor Changes

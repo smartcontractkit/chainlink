@@ -63,7 +63,6 @@ type AppConfig interface {
 	Metering() Metering
 	CRE() CRE
 	CCV() CCV
-	Billing() Billing
 	BridgeStatusReporter() BridgeStatusReporter
 	JobSpecReporter() JobSpecReporter
 	Sharding() Sharding

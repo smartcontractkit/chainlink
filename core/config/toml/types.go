@@ -142,6 +142,15 @@ func (c *Core) ValidateConfig() (err error) {
 		}
 	}
 
+	if *c.TelemetryIngress.BeholderEnabled {
+		if *c.TelemetryIngress.ChipIngressEnabled {
+			err = errors.Join(err, configutils.InvalidError{Name: "TelemetryIngress.BeholderEnabled", Value: true, Msg: "cannot be combined with TelemetryIngress.ChipIngressEnabled"})
+		}
+		if !*c.Telemetry.Enabled || *c.Telemetry.ChipIngressEndpoint == "" {
+			err = errors.Join(err, configutils.InvalidError{Name: "TelemetryIngress.BeholderEnabled", Value: true, Msg: "requires Telemetry.Enabled and Telemetry.ChipIngressEndpoint"})
+		}
+	}
+
 	return err
 }
 
@@ -983,6 +992,7 @@ type TelemetryIngress struct {
 	UseBatchSend       *bool
 	Endpoints          []TelemetryIngressEndpoint `toml:",omitempty"`
 	ChipIngressEnabled *bool
+	BeholderEnabled    *bool
 }
 
 type TelemetryIngressEndpoint struct {
@@ -1019,6 +1029,9 @@ func (t *TelemetryIngress) setFrom(f *TelemetryIngress) {
 	}
 	if v := f.ChipIngressEnabled; v != nil {
 		t.ChipIngressEnabled = v
+	}
+	if v := f.BeholderEnabled; v != nil {
+		t.BeholderEnabled = v
 	}
 }
 
@@ -2916,7 +2929,7 @@ type LocalCapabilities struct {
 	// launched from the capabilities registry instead of via job specs.
 	// Examples (regex patterns):
 	//   - "^cron@1\.0\.0$" matches exactly "cron@1.0.0"
-	//   - "^http-action@.*$" matches any version of http-action
+	//   - "^http-actions@.*$" matches any version of http-actions
 	//   - ".*" matches all capabilities
 	RegistryBasedLaunchAllowlist []string `toml:",omitempty"`
 	// UseOffchainRegistry gates the offchain capabilities registry cutover. Default false: the
@@ -2955,7 +2968,7 @@ func ValidateCapabilityID(capID string) error {
 		return configutils.InvalidError{
 			Name:  "CapabilityID",
 			Value: capID,
-			Msg:   "must be in format 'name@version' (e.g., 'http-action@1.0.0')",
+			Msg:   "must be in format 'name@version' (e.g., 'http-actions@1.0.0')",
 		}
 	}
 	return nil
@@ -3114,6 +3127,7 @@ type Telemetry struct {
 	LogMaxQueueSize                        *int
 	MetricViewsDenyAttributes              []string
 	MetricCardinalityLimit                 *int
+	MetricExportBatchSize                  *int
 
 	PrometheusBridge PrometheusBridge `toml:",omitempty"`
 }
@@ -3220,6 +3234,9 @@ func (b *Telemetry) setFrom(f *Telemetry) {
 	}
 	if v := f.MetricCardinalityLimit; v != nil {
 		b.MetricCardinalityLimit = v
+	}
+	if v := f.MetricExportBatchSize; v != nil {
+		b.MetricExportBatchSize = v
 	}
 	b.PrometheusBridge.setFrom(&f.PrometheusBridge)
 }
@@ -3389,6 +3406,9 @@ func isValidFilePath(path string) bool {
 	return len(path) > 0 && len(path) < 4096
 }
 
+// Billing is deprecated and unused; the node no longer connects to a billing
+// service. The section is still parsed (and its settings ignored) so existing
+// TOML files that set [Billing] keep loading.
 type Billing struct {
 	URL        *string
 	TLSEnabled *bool
@@ -3405,15 +3425,6 @@ func (b *Billing) setFrom(f *Billing) {
 }
 
 func (b *Billing) ValidateConfig() error {
-	if b.URL == nil || *b.URL == "" {
-		return configutils.InvalidError{Name: "URL", Value: "", Msg: "billing service url must be set"}
-	}
-
-	if b.TLSEnabled == nil {
-		val := true
-		b.TLSEnabled = &val
-	}
-
 	return nil
 }
 

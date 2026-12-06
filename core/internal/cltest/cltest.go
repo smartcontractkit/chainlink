@@ -38,6 +38,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting/types"
+	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3_1types"
 
 	commonkeystore "github.com/smartcontractkit/chainlink-common/keystore"
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/aptoskey"
@@ -84,11 +85,11 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
 	"github.com/smartcontractkit/chainlink/v2/core/services/keystore"
 	"github.com/smartcontractkit/chainlink/v2/core/services/llo"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr2"
 	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/pg"
 	"github.com/smartcontractkit/chainlink/v2/core/services/pipeline"
 	"github.com/smartcontractkit/chainlink/v2/core/services/standardcapabilities"
-	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
 	wftypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 	clsessions "github.com/smartcontractkit/chainlink/v2/core/sessions"
 	"github.com/smartcontractkit/chainlink/v2/core/store/models"
@@ -291,6 +292,17 @@ func NewApplicationWithConfig(t testing.TB, cfg chainlink.GeneralConfig, flagsAn
 		}
 	}
 
+	var lloKVFactory ocr3_1types.KeyValueDatabaseFactory
+	var lloNetWrapper ocr2.LLONetworkEndpointWrapper
+	for _, dep := range flagsAndDeps {
+		if f, ok := dep.(ocr3_1types.KeyValueDatabaseFactory); ok {
+			lloKVFactory = f
+		}
+		if w, ok := dep.(ocr2.LLONetworkEndpointWrapper); ok {
+			lloNetWrapper = w
+		}
+	}
+
 	var capabilitiesRegistry *registry.Registry
 	capabilitiesRegistry = registry.NewRegistry(lggr)
 	for _, dep := range flagsAndDeps {
@@ -324,15 +336,6 @@ func NewApplicationWithConfig(t testing.TB, cfg chainlink.GeneralConfig, flagsAn
 			break
 		}
 	}
-
-	var billingClient metering.BillingClient
-	for _, dep := range flagsAndDeps {
-		billingClient, _ = dep.(metering.BillingClient)
-		if billingClient != nil {
-			break
-		}
-	}
-
 	url := cfg.Database().URL()
 	db, err := pg.NewConnection(ctx, url.String(), cfg.Database().DriverName(), cfg.Database())
 	require.NoError(t, err)
@@ -394,7 +397,6 @@ func NewApplicationWithConfig(t testing.TB, cfg chainlink.GeneralConfig, flagsAn
 			CapabilitiesDispatcher: dispatcher,
 			CapabilitiesSharedPeer: sharedPeer,
 			FetcherFunc:            syncerFetcherFunc,
-			BillingClient:          billingClient,
 			UseLocalTimeProvider:   cfg.CRE().UseLocalTimeProvider(),
 		},
 		Config:   cfg,
@@ -403,18 +405,20 @@ func NewApplicationWithConfig(t testing.TB, cfg chainlink.GeneralConfig, flagsAn
 		Logger:   lggr,
 		// Don't use global registry here since otherwise multiple apps can create name conflicts.
 		// Could also potentially give a mock registry to test prometheus.
-		Registerer:             prometheus.NewRegistry(),
-		AuditLogger:            auditLogger,
-		CloseLogger:            lggr.Sync,
-		RestrictedHTTPClient:   c,
-		UnrestrictedHTTPClient: c,
-		SecretGenerator:        MockSecretGenerator{},
-		MercuryPool:            mercuryPool,
-		NewOracleFactoryFn:     newOracleFactoryFn,
-		RetirementReportCache:  retirement.NewRetirementReportCache(lggr, ds),
-		LLOTransmissionReaper:  llo.NewTransmissionReaper(ds, lggr, cfg.Mercury().Transmitter().ReaperFrequency(), cfg.Mercury().Transmitter().ReaperMaxAge()),
-		EVMFactoryConfigFn:     evmFactoryConfigFn,
-		DonTimeStore:           dontime.NewStore(dontime.DefaultRequestTimeout),
+		Registerer:                 prometheus.NewRegistry(),
+		AuditLogger:                auditLogger,
+		CloseLogger:                lggr.Sync,
+		RestrictedHTTPClient:       c,
+		UnrestrictedHTTPClient:     c,
+		SecretGenerator:            MockSecretGenerator{},
+		MercuryPool:                mercuryPool,
+		NewOracleFactoryFn:         newOracleFactoryFn,
+		RetirementReportCache:      retirement.NewRetirementReportCache(lggr, ds),
+		LLOTransmissionReaper:      llo.NewTransmissionReaper(ds, lggr, cfg.Mercury().Transmitter().ReaperFrequency(), cfg.Mercury().Transmitter().ReaperMaxAge()),
+		EVMFactoryConfigFn:         evmFactoryConfigFn,
+		DonTimeStore:               dontime.NewStore(dontime.DefaultRequestTimeout),
+		LLOKeyValueDatabaseFactory: lloKVFactory,
+		LLONetworkEndpointWrapper:  lloNetWrapper,
 	})
 
 	require.NoError(t, err)

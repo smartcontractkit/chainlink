@@ -15,16 +15,23 @@ const (
 	TriggerDropReasonShardDeniedOrchestrator          = "shard_denied_orchestrator"
 	TriggerDropReasonShardDeniedNotOwner              = "shard_denied_not_owner"
 	TriggerDropReasonAdmissionDenied                  = "admission_denied"
-	TriggerDropReasonMeteringReserveFailed            = "metering_reserve_failed"
 	TriggerDropReasonExecutionTimeLimitReadFailed     = "execution_time_limit_read_failed"
 	TriggerDropReasonLogEventLimitReadFailed          = "log_event_limit_read_failed"
 	TriggerDropReasonTriggerIndexInvalid              = "trigger_index_invalid"
 	TriggerDropReasonExecutionResponseLimitReadFailed = "execution_response_limit_read_failed"
 	TriggerDropReasonExecutionResponseLimitInvalid    = "execution_response_limit_invalid"
-	TriggerDropReasonCentralQueueFull                 = "central_queue_full"
 	TriggerDropReasonUnregistered                     = "unregistered"
 	TriggerDropReasonEngineGone                       = "engine_gone"
 	TriggerDropReasonEngineNotCoordinated             = "engine_not_coordinated"
 	TriggerDropReasonObservedAtMissing                = "observed_at_missing"
+	TriggerDropReasonCentralQueueFull                 = "central_queue_full"
+	TriggerDropReasonCentralPutFailed                 = "central_put_failed"
 	TriggerDropReasonUnknown                          = "unknown"
+)
+
+// Reason values for platform_engine_trigger_event_shadow_failed_total (low cardinality).
+const (
+	ShadowFailReasonWindowCheckFailed = "window_check_failed"
+	ShadowFailReasonQueueFull         = "queue_full"
+	ShadowFailReasonPutFailed         = "put_failed"
 )

@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shopspring/decimal"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -55,9 +54,8 @@ var (
 	ErrEngineDraining     = triggers.ErrEngineDraining
 	ErrEngineClosed       = triggers.ErrEngineClosed
 
-	ErrShardDeniedNotOwner     = fmt.Errorf("shard ownership denied: not owner: %w", triggers.ErrAdmissionDenied)
-	ErrShardDeniedOrchestrator = fmt.Errorf("shard ownership denied: orchestrator error: %w", triggers.ErrAdmissionDenied)
-	ErrMeteringReserveFailed   = errors.New("metering reserve failed")
+	ErrShardDeniedNotOwner     = triggers.ErrShardDeniedNotOwner
+	ErrShardDeniedOrchestrator = triggers.ErrShardDeniedOrchestrator
 	ErrAdmissionCache          = triggers.ErrAdmissionCached
 
 	ErrQueueFull     = errors.New("trigger event queue is full")
@@ -114,9 +112,9 @@ type baseEngine struct {
 	// tracer is the OTel tracer for this engine. It's a noop tracer when DebugMode is false.
 	tracer trace.Tracer
 
-	usageMeter    *resourcemanager.ResourceManager
-	usageIdentity resourcemanager.ResourceIdentity
-	orgID         string
+	usageMeter        *resourcemanager.ResourceManager
+	baseUsageIdentity resourcemanager.ResourceIdentity
+	orgID             string
 	// orgIDMissingReason records why orgID is empty ("resolver_nil",
 	// "resolver_error", or "empty_response"). It is set once in startWith() and
 	// read by startExecution() to label the org_id_missing counter. It is only
@@ -193,13 +191,11 @@ func newBaseEngine(cfg *EngineConfig, engineMode string) (*baseEngine, logger.Su
 
 	// Store logger and other fields
 	engine.setLogger(beholderLogger)
-	engine.meterReports = metering.NewReports(cfg.BillingClient, cfg.WorkflowOwner, cfg.WorkflowID, beholderLogger, labelsMap, metricsLabeler, cfg.WorkflowRegistryAddress, cfg.WorkflowRegistryChainSelector, metering.EngineVersionV2, metering.WithEventEmitter(cfg.EventEmitter))
+	engine.meterReports = metering.NewReports(cfg.WorkflowOwner, cfg.WorkflowID, beholderLogger, labelsMap, metricsLabeler, cfg.WorkflowRegistryAddress, cfg.WorkflowRegistryChainSelector, metering.EngineVersionV2, metering.WithEventEmitter(cfg.EventEmitter))
 	engine.metrics = metricsLabeler
 	// Disabled metering is a no-op inside the resource manager.
-	engine.usageMeter = resourcemanager.NewResourceManager(cfg.Lggr, resourcemanager.ResourceManagerConfig{MeterRecordsEnabled: cfg.MeterRecordsEnabled, Emitter: cfg.UsageEmitter})
-	engine.usageIdentity = resourcemanager.WithWorkflowUsagePool(
-		resourcemanager.NewBaseIdentity(cfg.MeteringIdentity, resourcemanager.EmittingServiceWorkflowEngine, ""),
-		resourcemanager.ResourceTypeWorkflowCompute)
+	engine.usageMeter = resourcemanager.NewResourceManager(cfg.Lggr, resourcemanager.ResourceManagerConfig{MeterRecordsEnabled: cfg.MeterRecordsEnabled, Emitter: cfg.UsageEmitter, Settings: cfg.LocalLimiters.Settings})
+	engine.baseUsageIdentity = resourcemanager.NewBaseIdentity(cfg.MeteringIdentity, resourcemanager.EmittingServiceWorkflowEngine, "")
 	engine.loggerLabels.Store(&labelsMap)
 	engine.localNode.Store(&localNode)
 
@@ -353,10 +349,17 @@ func (e *baseEngine) Subscribe(ctx context.Context) ([]*sdkpb.TriggerSubscriptio
 	if moduleExecuteMaxResponseSizeBytes < 0 {
 		return nil, fmt.Errorf("invalid moduleExecuteMaxResponseSizeBytes; must not be negative: %d", moduleExecuteMaxResponseSizeBytes)
 	}
+
+	// No executionID exists unless startExecution is called.
+	// Hence, we initialize it as an empty string.
+	executionID := ""
+	// Subscribe has no execution timestamp, so the node's clock gates the metadata.
+	subscribeMetadata := e.executionMetadata(ctx, e.cfg.Clock.Now(), executionID)
 	result, err := e.cfg.Module.Execute(subCtx, &sdkpb.ExecuteRequest{
-		Request:         &sdkpb.ExecuteRequest_Subscribe{},
-		MaxResponseSize: uint64(moduleExecuteMaxResponseSizeBytes),
-		Config:          e.cfg.WorkflowConfig,
+		Request:           &sdkpb.ExecuteRequest_Subscribe{},
+		ExecutionMetadata: subscribeMetadata,
+		MaxResponseSize:   uint64(moduleExecuteMaxResponseSizeBytes),
+		Config:            e.cfg.WorkflowConfig,
 	}, NewDisallowedExecutionHelper(e.logger(), userLogChan, timeProvider))
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute subscribe: %w", err)
@@ -554,25 +557,10 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 	loggerLabels := e.eventLabels()
 	lggr := e.logger().With(platform.KeyOrganizationID, e.orgID)
 
-	var executionTimestamp time.Time
-	var executionDonTimeProvider TimeProvider
-	if tsErr := e.cfg.LocalLimiters.ExecutionTimestampsEnabled.AllowErr(ctx); tsErr == nil {
-		executionDonTimeProvider = NewDonTimeProvider(e.cfg.DonTimeStore, executionID, e.donTimeRequestTimeout(ctx, e.cfg.LocalLimiters.DONTimeRequestTimeout), lggr, e.metrics, e.cfg.Clock)
-		donTime, dtErr := executionDonTimeProvider.GetDONTime()
-		if dtErr != nil {
-			executionTimestamp = e.cfg.Clock.Now()
-			lggr.Warnw("Failed to get DON time for execution timestamp, falling back to local time", "err", dtErr, "executionTimestamp", executionTimestamp)
-			e.metrics.IncrementExecutionTimestampFallbackCounter(ctx)
-		} else {
-			executionTimestamp = donTime
-			lggr.Debugw("Execution timestamp assigned", "executionTimestamp", executionTimestamp)
-			e.metrics.IncrementExecutionTimestampAssignedCounter(ctx)
-		}
-	}
-
 	triggerEvent := event.Event.Event
 
-	// disallow duplicate executions
+	// Disallow duplicate executions. This comes first, before anything with a cost or a side effect (like requesting DON
+	// time), because events are started more than once on purpose by the consensus queue, and the repeats must be cheap.
 	_, addErr := e.cfg.ExecutionsStore.Add(ctx, nil, executionID, e.cfg.WorkflowID, store.StatusStarted)
 	if addErr != nil {
 		if errors.Is(addErr, store.ErrDuplicateExecution) {
@@ -589,6 +577,22 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 			return ErrDuplicateExecution
 		}
 		lggr.Errorw("Failed to register execution in store, proceeding anyway", "executionID", executionID, "err", addErr)
+	}
+
+	var executionTimestamp time.Time
+	var executionDonTimeProvider TimeProvider
+	if tsErr := e.cfg.LocalLimiters.ExecutionTimestampsEnabled.AllowErr(ctx); tsErr == nil {
+		executionDonTimeProvider = NewDonTimeProvider(e.cfg.DonTimeStore, executionID, e.donTimeRequestTimeout(ctx, e.cfg.LocalLimiters.DONTimeRequestTimeout), lggr, e.metrics, e.cfg.Clock)
+		donTime, dtErr := executionDonTimeProvider.GetDONTime()
+		if dtErr != nil {
+			executionTimestamp = e.cfg.Clock.Now()
+			lggr.Warnw("Failed to get DON time for execution timestamp, falling back to local time", "err", dtErr, "executionTimestamp", executionTimestamp)
+			e.metrics.IncrementExecutionTimestampFallbackCounter(ctx)
+		} else {
+			executionTimestamp = donTime
+			lggr.Debugw("Execution timestamp assigned", "executionTimestamp", executionTimestamp)
+			e.metrics.IncrementExecutionTimestampAssignedCounter(ctx)
+		}
 	}
 
 	var executionStatus string
@@ -623,14 +627,9 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 
 	isMetering := meteringErr == nil
 	if isMetering {
-		mrErr := meteringReport.Reserve(ctx)
-		if mrErr != nil {
-			lggr.Errorw("could not reserve metering", "err", mrErr)
-			triggerDrop(monitoring.TriggerDropReasonMeteringReserveFailed)
-			return ErrMeteringReserveFailed
-		}
+		meteringReport.Reserve()
 
-		e.deductStandardBalances(ctx, meteringReport)
+		e.deductStandardBalances(meteringReport)
 	}
 
 	// WithTimeout returns a usable ctx/cancel even on a read failure; err is advisory.
@@ -775,14 +774,16 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 	}
 	execHelper = &ExecutionHelper{
 		base: e, WorkflowExecutionID: executionID, ExecutionTimestamp: executionTimestamp,
-		UserLogChan: userLogChan, TimeProvider: timeProvider, SecretsFetcher: e.secretsFetcher(executionID),
+		UserLogChan: userLogChan, TimeProvider: timeProvider, SecretsFetcher: e.secretsFetcher(executionID, executionTimestamp),
 		executionProfile: newExecutionProfileCollector(),
 	}
 
 	execHelper.initLimiters(e.cfg.LocalLimiters)
 	e.metrics.With(platform.KeyTriggerID, event.TriggerCapID).RecordTriggerPayloadBytes(ctx, int64(proto.Size(triggerEvent.Payload)))
+	executionMetadata := e.executionMetadata(ctx, executionTimestamp, executionID)
 	var result *sdkpb.ExecutionResult
 	result, execErr = e.cfg.Module.Execute(execCtx, &sdkpb.ExecuteRequest{
+		ExecutionMetadata: executionMetadata,
 		Request: &sdkpb.ExecuteRequest_Trigger{
 			Trigger: &sdkpb.Trigger{
 				Id:      tid,
@@ -804,7 +805,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 		computeDuration = time.Duration(result.GetComputeDurationMs()) * time.Millisecond
 	}
 
-	e.emitComputeUsage(ctx, executionLogger, executionID, computeDuration)
+	e.emitComputeUsage(ctx, executionLogger, tid, executionID, computeDuration)
 
 	if isMetering {
 		computeUnit := billing.ResourceType_name[int32(billing.ResourceType_RESOURCE_TYPE_COMPUTE)]
@@ -869,7 +870,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 	return nil
 }
 
-func (e *baseEngine) secretsFetcher(executionID string) SecretsFetcher {
+func (e *baseEngine) secretsFetcher(executionID string, executionTimestamp time.Time) SecretsFetcher {
 	if e.cfg.SecretsFetcher != nil {
 		return e.cfg.SecretsFetcher
 	}
@@ -886,6 +887,7 @@ func (e *baseEngine) secretsFetcher(executionID string) SecretsFetcher {
 		e.cfg.WorkflowName.String(),
 		e.cfg.WorkflowID,
 		executionID,
+		executionTimestamp,
 		e.cfg.WorkflowEncryptionKey,
 		e.cfg.OverrideFetcher,
 	)
@@ -910,26 +912,13 @@ func (e *baseEngine) heartbeatLoop(ctx context.Context) {
 	}
 }
 
-func (e *baseEngine) deductStandardBalances(ctx context.Context, meteringReport *metering.Report) {
-	// V2Engine runs the entirety of a module's execution as compute. Ensure that the max execution time can run.
-	// Add an extra second of metering padding for context cancel propagation
-	ctxCancelPadding := (time.Millisecond * 1000).Milliseconds()
-	// Limit is always usable even on a read failure; err is advisory.
-	workflowExecutionTimeout, err := e.cfg.LocalLimiters.ExecutionTime.Limit(ctx)
-	if err != nil {
-		if !limits.IsErrRecoverable(err) {
-			e.logger().Errorw("Failed to get execution time limit with no usable value; skipping compute deduction", "err", err)
-			return
-		}
-		e.logger().Errorw("Failed to get execution time limit; continuing with the value the limiter returned", "err", err)
-		e.metrics.IncrementLimitReadFallbackCounter(ctx, cresettings.Default.PerWorkflow.ExecutionTimeout.Key)
-	}
-	compMs := decimal.NewFromInt(workflowExecutionTimeout.Milliseconds() + ctxCancelPadding)
+func (e *baseEngine) deductStandardBalances(meteringReport *metering.Report) {
+	// V2Engine runs the entirety of a module's execution as compute.
 	computeUnit := billing.ResourceType_RESOURCE_TYPE_COMPUTE.String()
 
 	if _, err := meteringReport.Deduct(
 		computeUnit,
-		metering.ByResource(computeUnit, "v2-standard-deduction-compute", compMs),
+		"v2-standard-deduction-compute",
 	); err != nil {
 		e.logger().Errorw("could not deduct balance for capability request", "capReq", "standard-deduction-compute", "err", err)
 	}
@@ -1073,6 +1062,8 @@ func (e *baseEngine) buildLabels(localNode *capabilities.Node) []any {
 		platform.KeyWorkflowName, e.cfg.WorkflowName.String(),
 		platform.KeyWorkflowVersion, platform.ValueWorkflowVersionV2,
 		platform.KeyDonID, strconv.Itoa(int(localNode.WorkflowDON.ID)),
+		platform.KeyWorkflowDonID, strconv.Itoa(int(localNode.WorkflowDON.ID)),
+		platform.KeyShardIndex, strconv.FormatUint(uint64(e.cfg.ShardIndex), 10),
 		platform.KeyDonF, strconv.Itoa(int(localNode.WorkflowDON.F)),
 		platform.KeyDonN, strconv.Itoa(len(localNode.WorkflowDON.Members)),
 		platform.KeyDonQ, strconv.Itoa(aggregation.ByzantineQuorum(
@@ -1151,11 +1142,18 @@ func resolveOrgID(ctx context.Context, resolver orgresolver.OrgResolver, workflo
 	return resolvedOrg{ID: orgID}
 }
 
-// emitComputeUsage emits the cre:workflow:compute usage MeterRecord for one
-// execution and logs the emission. The log line is a contract consumed by the
-// billing reconciler (fields: executionID, eventID, resourceType, value, orgID)
-// and must stay stable. Fail-open: never returns an error to the execution.
-func (e *baseEngine) emitComputeUsage(ctx context.Context, lggr logger.Logger, executionID string, computeDuration time.Duration) {
+// computeResourceTyper is implemented by modules whose executions bill under
+// a non-default compute resource type.
+type computeResourceTyper interface {
+	ComputeResourceType() string
+}
+
+// emitComputeUsage emits the compute usage MeterRecord for one execution and
+// logs the emission. The record carries the routed runner's usage identity
+// when it declares one. The log line is a contract consumed by the billing
+// reconciler (fields: executionID, eventID, resourceType, value, orgID) and
+// must stay stable. Fail-open: never returns an error to the execution.
+func (e *baseEngine) emitComputeUsage(ctx context.Context, lggr logger.Logger, triggerIndex uint64, executionID string, computeDuration time.Duration) {
 	if !e.cfg.MeterRecordsEnabled {
 		return
 	}
@@ -1164,7 +1162,20 @@ func (e *baseEngine) emitComputeUsage(ctx context.Context, lggr logger.Logger, e
 		lggr.Errorw("Compute usage meter record not emitted", "err", err)
 		return
 	}
-	identity := e.usageIdentity
+	// The routed module's compute resource type, when it declares one.
+	resourceType := resourcemanager.ResourceTypeWorkflowCompute
+	if router, ok := e.cfg.Module.(workflowhost.TriggerRouter); ok {
+		if m, found := router.RoutedModule(triggerIndex); found {
+			if t, ok := m.(computeResourceTyper); ok {
+				resourceType = t.ComputeResourceType()
+			}
+		} else {
+			// Trigger events only flow after Subscribe, so this should be
+			// unreachable; a miss would mislabel the record as ordinary compute.
+			lggr.Errorw("Execution's trigger has no routed module; metering as ordinary compute", "triggerIndex", triggerIndex)
+		}
+	}
+	identity := resourcemanager.WithWorkflowUsagePool(e.baseUsageIdentity, resourceType)
 	if node := e.localNode.Load(); node != nil {
 		identity = identity.WithDonID(strconv.FormatUint(uint64(node.WorkflowDON.ID), 10))
 	}
@@ -1172,14 +1183,39 @@ func (e *baseEngine) emitComputeUsage(ctx context.Context, lggr logger.Logger, e
 	// The capability event id for compute is the execution id itself: one
 	// compute record per execution, identical on every node of the DON.
 	e.usageMeter.EmitUsage(ctx, identity, executionID, valueMs, resourcemanager.UtilizationFields{
-		ResourceType: resourcemanager.ResourceTypeWorkflowCompute,
+		ResourceType: resourceType,
 		ResourceID:   resourceID,
 		OrgID:        e.orgID,
 	})
 	lggr.Infow("Emitted capability usage meter record",
 		"eventID", executionID,
-		"resourceType", resourcemanager.ResourceTypeWorkflowCompute,
+		"resourceType", resourceType,
 		"value", valueMs,
 		"orgID", e.orgID,
 	)
+}
+
+// executionMetadata returns execution metadata for an ExecuteRequest, or nil when
+// the execution timestamp is outside FeatureExecutionMetadataActivePeriod.
+// The metadata changes the request bytes, which confidential workflows hash across nodes,
+// therefore, timestamp (featureGateTime) is used to switch a feature
+// together across all nodes (and avoid mixed-version environment inconsistencies).
+// An execution without a timestamp (zero time, when ExecutionTimestampsEnabled is off)
+// stays off unless the window reaches back to year 1.
+func (e *baseEngine) executionMetadata(ctx context.Context, featureGateTime time.Time, executionID string) *sdkpb.WorkflowExecutionMetadata {
+	if err := e.cfg.LocalLimiters.ExecutionMetadata.Check(ctx, commonconfig.Timestamp(featureGateTime.Unix())); err != nil {
+		return nil
+	}
+	return e.getExecutionMetadata(executionID)
+}
+
+func (e *baseEngine) getExecutionMetadata(executionID string) *sdkpb.WorkflowExecutionMetadata {
+	node := e.localNode.Load()
+	return &sdkpb.WorkflowExecutionMetadata{
+		WorkflowId:    e.cfg.WorkflowID,
+		ExecutionId:   executionID,
+		WorkflowOwner: e.cfg.WorkflowOwner,
+		DonId:         node.WorkflowDON.ID,
+		DonF:          uint32(node.WorkflowDON.F),
+	}
 }
