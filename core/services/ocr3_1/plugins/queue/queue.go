@@ -897,6 +897,7 @@ func (c *consensusQueuePlugin) StateTransition(
 	state.pruneBlobHandlesToFit(c.onchainCfg.F, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes, true)
 	state.pruneQueuedToFit(queuedTimelessHashes, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
 	state.pruneConsensusToFit(queuedTimelessHashes, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
+	state.recordDecided(obs.medianExpiration, c.limits.MaxKeyValueModifiedKeysPlusValuesBytes)
 
 	writer := &stateWriter{kv: kvReaderWriter}
 	if err := state.writeTo(writer); err != nil {

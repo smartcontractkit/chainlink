@@ -987,6 +987,37 @@ func TestStateTransition_QuorumInOneRound(t *testing.T) {
 	assert.Empty(t, loadState(t, kv).observedEvents)
 }
 
+// TestStateTransition_RemembersDecidedEvents asserts that an event stays in the decided events after it leaves the
+// consensus events, so a node that skipped the deciding round can still drop it, and that it goes once it expires.
+func TestStateTransition_RemembersDecidedEvents(t *testing.T) {
+	t.Parallel()
+
+	c := newSTPlugin(t)
+	kv := memKV{}
+	e := mkEvents(t, 1, 2000)
+	decided := func() []string {
+		events, _, err := readDecidedEvents(kv)
+		require.NoError(t, err)
+		return decidedIDs(events)
+	}
+
+	// round 1: decided
+	require.NoError(t, stateTransition(t, c, kv,
+		ao(t, 0, nodeObs(t, stdNode, e...)), ao(t, 1, nodeObs(t, stdNode, e...)), ao(t, 2, nodeObs(t, stdNode, e...))))
+	assert.Equal(t, []string{execIDOf(t, "evt-00")}, consensusIDs(t, kv))
+	assert.Equal(t, []string{execIDOf(t, "evt-00")}, decided())
+
+	// round 2: gone from the consensus events, still decided
+	require.NoError(t, stateTransition(t, c, kv, ao(t, 0, nodeObs(t, stdNode)), ao(t, 1, nodeObs(t, stdNode)), ao(t, 2, nodeObs(t, stdNode))))
+	assert.Empty(t, consensusIDs(t, kv))
+	assert.Equal(t, []string{execIDOf(t, "evt-00")}, decided())
+
+	// round 3: the median expiration passes its deadline, and the key goes
+	expired := nodeOpts{capacity: 10, wfCaps: map[string]uint32{testWF: 10}, expiration: 2001}
+	require.NoError(t, stateTransition(t, c, kv, ao(t, 0, nodeObs(t, expired)), ao(t, 1, nodeObs(t, expired)), ao(t, 2, nodeObs(t, expired))))
+	assert.NotContains(t, kv, decidedEventsKey)
+}
+
 func TestStateTransition_SingleObserverIsIgnored(t *testing.T) {
 	t.Parallel()
 
