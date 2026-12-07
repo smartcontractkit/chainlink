@@ -25,6 +25,7 @@ import (
 	"github.com/smartcontractkit/chainlink/deployment"
 	"github.com/smartcontractkit/chainlink/deployment/common/view"
 	"github.com/smartcontractkit/chainlink/deployment/cre/ocr3"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuelimits"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb"
 )
 
@@ -457,7 +458,7 @@ func Test_GenerateOCR3_1Config_ConsensusQueueOffchainConfig(t *testing.T) {
 			MaxReportsPlusPrecursorBytes:                    3,
 			MaxReportBytes:                                  4,
 			MaxReportCount:                                  5,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 			MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 			MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,
@@ -479,7 +480,7 @@ func Test_GenerateOCR3_1Config_ConsensusQueueOffchainConfig(t *testing.T) {
 		MaxReportsPlusPrecursorBytes:                    3,
 		MaxReportBytes:                                  4,
 		MaxReportCount:                                  5,
-		MaxKeyValueModifiedKeys:                         4,
+		MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 		MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 		MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 		MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,
@@ -502,7 +503,7 @@ func Test_GenerateOCR3_1Config_ConsensusQueueOffchainConfig(t *testing.T) {
 		// plus 60 rounds of reaping slack. Ten blobs per round, and 1 MiB of payload per round.
 		want := ocr3_1types.ReportingPluginLimits{
 			MaxObservationBytes:                             512 * 1024,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 			MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 			MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 786_432_000,

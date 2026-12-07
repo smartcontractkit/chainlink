@@ -161,7 +161,7 @@ func DefaultConsensusQueueOffchainConfigForRoundInterval(roundDur time.Duration)
 	return &ConsensusQueueOffchainConfig{
 		Limits: ConsensusQueueLimits{
 			MaxObservationBytes:                             512 * 1024,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 			MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 			MaxPerOracleUnexpiredBlobCumulativePayloadBytes: blobPayloadBytes,
