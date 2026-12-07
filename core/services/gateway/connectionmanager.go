@@ -345,9 +345,10 @@ func (m *connectionManager) GetPort() int {
 	return m.wsServer.GetPort()
 }
 
-// ReadyForTraffic returns nil when every configured DON shard has at least
-// 2F+1 active authenticated connections. Since each shard contains at least
-// 3F+1 nodes, readiness tolerates F disconnected nodes per shard.
+// ReadyForTraffic returns nil when at least one configured DON shard has at least
+// 2F+1 active authenticated connections. Nodes connect to every gateway, so an
+// unhealthy shard fails readiness on all gateways at once and must not take the
+// healthy shards down with it.
 func (m *connectionManager) ReadyForTraffic(ctx context.Context) error {
 	if len(m.dons) == 0 {
 		m.gMetrics.RecordUserReady(ctx, false)
@@ -361,6 +362,7 @@ func (m *connectionManager) ReadyForTraffic(ctx context.Context) error {
 	sort.Strings(donIDs)
 
 	var readinessErrs []error
+	anyReady := false
 	for _, donID := range donIDs {
 		don := m.dons[donID]
 		connected := 0
@@ -386,11 +388,15 @@ func (m *connectionManager) ReadyForTraffic(ctx context.Context) error {
 				"disconnectedNodeAddresses", disconnectedNodeAddresses,
 			)
 			readinessErrs = append(readinessErrs, fmt.Errorf("DON %s has %d connected nodes; requires %d", donID, connected, required))
+		} else {
+			anyReady = true
 		}
 	}
 
-	ready := len(readinessErrs) == 0
-	m.gMetrics.RecordUserReady(ctx, ready)
+	m.gMetrics.RecordUserReady(ctx, anyReady)
+	if anyReady {
+		return nil
+	}
 	return errors.Join(readinessErrs...)
 }
 
