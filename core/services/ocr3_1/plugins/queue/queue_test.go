@@ -189,7 +189,7 @@ func (n noopQueue) Sorted(context.Context, int, int) iter.Seq2[[]byte, *pb.Coord
 	return nil
 }
 
-func (n noopQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) {}
+func (n noopQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) int { return 0 }
 
 func newCoordinatedEvent(t testing.TB, wf, eventID string) (hash []byte, event *pb.CoordinatedEvent) {
 	t.Helper()
@@ -1346,12 +1346,14 @@ func (q *recQueue) Sorted(ctx context.Context, limit, maxEventBytes int) iter.Se
 	return q.sliceQueue.Sorted(ctx, limit, maxEventBytes)
 }
 
-func (q *recQueue) Remove(_ context.Context, ids iter.Seq[string]) {
+// Remove records the IDs and, holding no events of its own, reports none removed.
+func (q *recQueue) Remove(_ context.Context, ids iter.Seq[string]) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for id := range ids {
 		q.removed = append(q.removed, id)
 	}
+	return 0
 }
 
 func (q *recQueue) removedIDs() []string {
@@ -2689,10 +2691,12 @@ type removalQueue struct {
 	removed []string
 }
 
-func (q *removalQueue) Remove(_ context.Context, executionIDs iter.Seq[string]) {
+// Remove records the IDs and, holding no events of its own, reports none removed.
+func (q *removalQueue) Remove(_ context.Context, executionIDs iter.Seq[string]) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.removed = slices.AppendSeq(q.removed, executionIDs)
+	return 0
 }
 
 func (q *removalQueue) removedIDs() []string {
