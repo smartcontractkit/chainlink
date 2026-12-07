@@ -91,7 +91,7 @@ func TestConsensusQueuePluginFactory_NewReportingPlugin(t *testing.T) {
 		small, err := proto.Marshal(&queuepb.ReportingPluginConfig{
 			Limits: &queuepb.ReportingPluginLimits{
 				MaxObservationBytes:                             1024,
-				MaxKeyValueModifiedKeys:                         4,
+				MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 				MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 				MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 				MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,

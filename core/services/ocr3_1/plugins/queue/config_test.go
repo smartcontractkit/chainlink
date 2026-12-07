@@ -224,9 +224,10 @@ func TestCalibration_KVState(t *testing.T) {
 		assert.LessOrEqual(t, handles, maxKeyValueValueBytes, "N=%d: a round's blob handles must fit in the blob handles value", n)
 	}
 
-	// All four keys can be full at once: observed, queued and consensus events, and blob handles.
-	total := numKVKeys*maxKeyValueValueBytes + numKVKeys*len(consensusEventsKey) + len(observedEventsKey)
-	t.Logf("all %d KV values full: %dMiB of libocr's %dMiB modified-keys-plus-values limit", numKVKeys, total>>20, ocr3_1types.MaxMaxKeyValueModifiedKeysPlusValuesBytes>>20)
+	// The four keys written every round can be full at once: observed, queued and consensus events, and blob handles.
+	const fullKeys = 4
+	total := fullKeys*maxKeyValueValueBytes + fullKeys*len(consensusEventsKey) + len(observedEventsKey)
+	t.Logf("all %d KV values full: %dMiB of libocr's %dMiB modified-keys-plus-values limit", fullKeys, total>>20, ocr3_1types.MaxMaxKeyValueModifiedKeysPlusValuesBytes>>20)
 	assert.LessOrEqual(t, total, ocr3_1types.MaxMaxKeyValueModifiedKeysPlusValuesBytes)
 	assert.LessOrEqual(t, maxKeyValueValueBytes, ocr3_1types.MaxMaxKeyValueValueBytes)
 	assert.LessOrEqual(t, numKVKeys, ocr3_1types.MaxMaxKeyValueModifiedKeys)

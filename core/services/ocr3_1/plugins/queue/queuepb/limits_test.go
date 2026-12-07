@@ -7,6 +7,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3_1types"
+
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuelimits"
 )
 
 func validLimits() *ReportingPluginLimits {
@@ -16,7 +18,7 @@ func validLimits() *ReportingPluginLimits {
 		MaxReportsPlusPrecursorBytes:                    3,
 		MaxReportBytes:                                  4,
 		MaxReportCount:                                  5,
-		MaxKeyValueModifiedKeys:                         4,
+		MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 		MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 		MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 		MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,
@@ -119,7 +121,7 @@ func TestDecode(t *testing.T) {
 			MaxReportsPlusPrecursorBytes:                    3,
 			MaxReportBytes:                                  4,
 			MaxReportCount:                                  5,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 			MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 			MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,
