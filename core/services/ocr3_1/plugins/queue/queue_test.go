@@ -1446,7 +1446,7 @@ func TestCommitted(t *testing.T) {
 
 	t.Run("corrupt state is an error and starts nothing", func(t *testing.T) {
 		t.Parallel()
-		for _, key := range []string{consensusEventsKey, queuedEventsKey, blobHandlesKey} {
+		for _, key := range []string{consensusEventsKey, queuedEventsKey, blobHandlesKey, decidedEventsKey} {
 			coord := &recCoordinator{}
 			c := newCommitPlugin(t, coord, &recQueue{}, &memBlobs{})
 			require.Error(t, c.Committed(t.Context(), 1, memKV{key: {0xff, 0xff, 0xff}}), key)

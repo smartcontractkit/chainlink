@@ -1046,6 +1046,10 @@ func (c *consensusQueuePlugin) Committed(ctx context.Context, _ uint64, kvReader
 // Starting an execution is best effort: once an event is in consensus, it leaves the local queue whether or not starting
 // it succeeds, and a failure is only logged. (Committed and the next Observation each try, as consensus events stay in
 // KV until the next StateTransition, but the queue never holds an event to retry it.)
+//
+// It also removes the decided events. consensus_events holds only the latest round, so without them a node that skipped
+// the rounds deciding an event (a follower that lost a round to state sync sits out its epoch) would keep it, and
+// observe it again every round until its deadline.
 func (c *consensusQueuePlugin) commitState(ctx context.Context, kvReader ocr3_1types.KeyValueStateReader) ([]*pb.ConsensusQueueEvent, error) {
 	consensusEvents, blobHandles, err := readConsensusState(kvReader)
 	if err != nil {
@@ -1070,6 +1074,18 @@ func (c *consensusQueuePlugin) commitState(ctx context.Context, kvReader ocr3_1t
 	c.triggerQueue.Remove(ctx, func(yield func(string) bool) {
 		for _, e := range queuedEvents {
 			if !yield(e.ExecutionID) {
+				break
+			}
+		}
+	})
+
+	decidedEvents, _, err := readDecidedEvents(kvReader)
+	if err != nil {
+		return nil, err
+	}
+	c.triggerQueue.Remove(ctx, func(yield func(string) bool) {
+		for _, e := range decidedEvents {
+			if !yield(e.ExecutionId) {
 				break
 			}
 		}
