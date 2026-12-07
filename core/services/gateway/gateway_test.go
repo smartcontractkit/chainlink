@@ -654,11 +654,11 @@ func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 	}
 
 	wantCounts := map[string]int64{
-		"vault.UnSupported":     int64(len(unsupportedVaultMethods)),
+		"vault.unsupported":     int64(len(unsupportedVaultMethods)),
 		"workflows.execute":     1,
-		"workflows.UnSupported": 1,
+		"workflows.unsupported": 1,
 		"request":               1,
-		"testDON.UnSupported":   2, // "legacy.anything" through the service name -> DON ID fallback, and "made_up"
+		"testDON.unsupported":   2, // "legacy.anything" through the service name -> DON ID fallback, and "made_up"
 	}
 	for _, method := range vaulttypes.Methods {
 		wantCounts[method] = 1

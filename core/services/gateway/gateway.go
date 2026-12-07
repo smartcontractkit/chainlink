@@ -323,8 +323,8 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 }
 
 // unsupportedMethodLabelSuffix follows the service name (or legacy DON ID) in the method label
-// recorded on user message metrics for a method its handler does not support, e.g. "vault.UnSupported".
-const unsupportedMethodLabelSuffix = ".UnSupported"
+// recorded on user message metrics for a method its handler does not support, e.g. "vault.unsupported".
+const unsupportedMethodLabelSuffix = ".unsupported"
 
 // userMsgMetricMethod returns the method label to record on user message metrics.
 // Callers choose the method name, so recording methods the handler does not support as-is
