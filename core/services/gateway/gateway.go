@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
+	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/api"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers"
@@ -281,18 +283,39 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 
 	response, err := callback.Wait(ctx)
 	duration := time.Since(startTime)
+	metricMethod := g.userMsgMetricMethod(method, jsonRequest.ID)
 	if err != nil {
 		response := api.RequestTimeoutError
-		g.gMetrics.RecordUserMsgHandlerDuration(ctx, method, response.String(), duration)
-		g.gMetrics.RecordUserMsgHandlerInvocation(ctx, method, response.String())
+		g.gMetrics.RecordUserMsgHandlerDuration(ctx, metricMethod, response.String(), duration)
+		g.gMetrics.RecordUserMsgHandlerInvocation(ctx, metricMethod, response.String())
 		return newError(jsonRequest.ID, response, "handler timeout: "+err.Error())
 	}
-	g.gMetrics.RecordUserMsgHandlerDuration(ctx, method, response.ErrorCode.String(), duration)
-	g.gMetrics.RecordUserMsgHandlerInvocation(ctx, method, response.ErrorCode.String())
+	g.gMetrics.RecordUserMsgHandlerDuration(ctx, metricMethod, response.ErrorCode.String(), duration)
+	g.gMetrics.RecordUserMsgHandlerInvocation(ctx, metricMethod, response.ErrorCode.String())
 
 	g.lggr.Debugw("received response from handler", "handler", handlerKey, "response", response, "requestID", jsonRequest.ID)
 	promRequest.WithLabelValues(response.ErrorCode.String()).Inc()
 	return response.RawResponse, api.ToHTTPErrorCode(response.ErrorCode)
+}
+
+const (
+	vaultServiceName = "vault"
+	// vaultUnsupportedMethodLabel is the method label recorded on user message metrics
+	// for any vault method the gateway does not support.
+	vaultUnsupportedMethodLabel = "vault.UnSupported"
+)
+
+// userMsgMetricMethod returns the method label to record on user message metrics.
+// Callers choose the method name, so recording unknown vault methods as-is would let
+// anyone create an unbounded number of metric series. Those are collapsed into
+// vaultUnsupportedMethodLabel, and the original name is logged so it can still be traced.
+func (g *gateway) userMsgMetricMethod(method string, requestID string) string {
+	serviceName, _, _ := strings.Cut(method, ".")
+	if serviceName != vaultServiceName || slices.Contains(vaulttypes.Methods, method) {
+		return method
+	}
+	g.lggr.Warnw("recording unsupported vault method as "+vaultUnsupportedMethodLabel, "method", method, "requestID", requestID)
+	return vaultUnsupportedMethodLabel
 }
 
 func newError(id string, errCode api.ErrorCode, errMsg string) ([]byte, int) {
