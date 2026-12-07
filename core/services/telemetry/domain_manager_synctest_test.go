@@ -73,11 +73,9 @@ func TestDomainManager_OfferedEventsAllGetFates(t *testing.T) {
 
 		const workers, perWorker = 4, 25
 		var wg sync.WaitGroup
-		for range workers {
+		for range workers * perWorker {
 			wg.Go(func() {
-				for range perWorker {
-					ep.SendLog([]byte("p"))
-				}
+				ep.SendLog([]byte("p"))
 			})
 		}
 		synctest.Wait() // all 100 sends are now parked inside the emitter

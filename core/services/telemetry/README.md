@@ -1,10 +1,9 @@
 # Telemetry lifecycle verification with Quint
 
-This package uses three complementary checks for the Beholder telemetry `DomainManager`:
+This package uses two complementary checks for the Beholder telemetry `DomainManager`:
 
 1. **Quint model checking** proves the abstract lifecycle protocol within a bounded state space.
 2. **Model-based testing (MBT)** replays Quint-generated actions against the real Go `DomainManager` and compares state after every action.
-3. **Runtime trace validation** records real Beholder executions and checks them against the same lifecycle rules.
 
 The production manager is not replaced by the model. The model is a small, reviewable description of its shutdown and delivery contract.
 
@@ -15,7 +14,6 @@ The production manager is not replaced by the model. The model is a small, revie
 | `telemetry_manager.qnt` | Source of truth for the lifecycle states, actions, guards, and five invariants |
 | `domain_manager_mbt_test.go` | ITF trace parser, Go replay driver, controllable emitter, and double-fate negative control |
 | `run_quint_mbt.sh` | Generates fresh traces and runs MBT plus its negative control |
-| `domain_manager_trace_validation_test.go` | Real Beholder tracer and the Go runtime model checker |
 | `domain_manager_synctest_test.go` | Deterministic in-memory close races using `testing/synctest` |
 | `domain_manager_goleak_test.go` | Checks that manager close leaves no goroutines |
 | `domain_manager_beholder_test.go` | Real Beholder client, real gRPC, buffer and drain integration tests |
@@ -106,68 +104,28 @@ Ordinary committed-trace replay needs no Node or Quint installation:
 go test ./core/services/telemetry -run ModelBasedTraces -count=1 -v
 ```
 
-### Runtime trace validation: real code → model rules
-
-`domain_manager_trace_validation_test.go` wraps the real Beholder emitter with a test-only tracer. It assigns small integer IDs to real CloudEvents, records send results and close calls, and records publication when the real chip server receives the RPC. A small Go checker mirrors the Quint transitions and invariants.
-
-The valid real execution is:
-
-```text
-send(1)[accepted] → send(2)[accepted] → managerClose
-→ send(3)[refused] → publish(1) → publish(2) → clientClose
-```
-
-The injected illegal ordering is:
-
-```text
-send(1)[accepted] → publish(1) → clientClose → managerClose
-```
-
-It fails with:
-
-```text
-step 3 (clientClose): clientClose before managerClose
-```
-
-Run:
-
-```bash
-go test ./core/services/telemetry -run RuntimeTraceValidation -count=1 -v
-```
-
-Quint does not consume these runtime traces directly. The Go checker mirrors `telemetry_manager.qnt`, so both that checker and this document must be updated when the model changes.
-
 ## Model checking
 
 Random simulation and invariant checking:
 
 ```bash
-npx -y @informalsystems/quint run core/services/telemetry/telemetry_manager.qnt \
+npx -y @informalsystems/quint@0.35.0 run core/services/telemetry/telemetry_manager.qnt \
   --invariant=safety --max-samples=10000 --max-steps=15
 ```
 
 Exhaustive bounded verification:
 
 ```bash
-npx -y @informalsystems/quint verify core/services/telemetry/telemetry_manager.qnt \
+npx -y @informalsystems/quint@0.35.0 verify core/services/telemetry/telemetry_manager.qnt \
   --invariant=safety --max-steps=15
 ```
 
 `run` samples random action sequences. `verify` explores every execution up to the bound. Message IDs are abstract integers, not real telemetry payloads; payload and routing contracts are covered by Go unit tests and the CRE e2e.
 
-## Current verified state
-
-- Fresh MBT: **1,000 traces / 15,000 transitions passed**, including buffer-full, close-with-queued, and client-drain cases.
-- Double-fate negative control: caught as `sent counter = 2, model sent = [1]`.
-- Runtime trace validation: valid real execution accepted; client-close-first execution rejected.
-- Exhaustive `quint verify --max-steps=15`: no violation.
-- Full local `Test_CRE_TelemetryManagerDomainEmitters`: passed in **16.67s** against nine Chainlink nodes and `local-cre-chip-router:v1.0.6`.
-- CI includes a `Telemetry Quint & MBT` job for telemetry changes.
-
 ## Keeping this document, the diagram, and the model in sync
 
-`telemetry_manager.qnt` is the source of truth. Change it first, then update this README and `runtimeModel` in `domain_manager_trace_validation_test.go` in the same PR. Review guard changes in the action table and run the model checker plus MBT whenever the FSM changes. If the model grows beyond this small lifecycle, generating the Mermaid transitions from the model will be safer than maintaining them by hand.
+`telemetry_manager.qnt` is the source of truth. Change it first, then update this README in the same PR. Review guard changes in the action table and run the model checker plus MBT whenever the FSM changes. If the model grows beyond this small lifecycle, generating the Mermaid transitions from the model will be safer than maintaining them by hand.
 
 ## Current boundaries
 
-The current model intentionally covers one emitter, capacity 2, successful no-ack publication, buffer-full and post-close drops, and manager/client shutdown. It does not yet model concurrent in-flight batches, transport-failure recovery, DurableEmitter persistence/retry/crash recovery, or sends that start before manager close but are refused afterward. Runtime transport failures are rejected as outside the current model rather than silently accepted.
+The current model intentionally covers one emitter, capacity 2, successful no-ack publication, buffer-full and post-close drops, and manager/client shutdown. It does not yet model concurrent in-flight batches, transport-failure recovery, DurableEmitter persistence/retry/crash recovery, or sends that start before manager close but are refused afterward.

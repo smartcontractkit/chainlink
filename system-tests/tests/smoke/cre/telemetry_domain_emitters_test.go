@@ -69,7 +69,7 @@ func startUnsupportedTelemetryAnvil(t *testing.T) {
 // every 0.5s on both chains). Chains 1337 and 2337 resolve in chain-selectors,
 // so their head reports must arrive at the sink via PublishBatchNoAck with the
 // ccip domain header, the ccip source, and exactly the OTI-parity extensions.
-// The node-only chain 4337 reads the second Anvil but has no chain-selectors
+// The node-only chain 4337 uses a separate Anvil but has no chain-selectors
 // entry, so its head reports are dropped and counted in the manager's Beholder
 // (OTel) unsupported metric. Unflagged nodes must produce no domain-emitter
 // traffic, asserted via OTel resource attributes.
@@ -117,22 +117,26 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnviro
 	)
 	t.Cleanup(func() { sink.Shutdown(context.Background()) })
 
-	// Every workflow-DON node must publish, and at least one event must come from 1337.
+	// Every workflow-DON node must publish, and both registered chains must be observed.
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		seenKeys := make(map[string]struct{}, len(workflowCSAKeys))
 		seen1337 := false
+		seen2337 := false
 		for _, e := range noAckEvents {
 			key := ceAttr(e.event, "csapublickey")
 			if _, expected := workflowCSAKeys[key]; expected {
 				seenKeys[key] = struct{}{}
 			}
-			if ceAttr(e.event, "chainselector") == "3379446385462418246" {
+			switch ceAttr(e.event, "chainselector") {
+			case "3379446385462418246":
 				seen1337 = true
+			case "12922642891491394802":
+				seen2337 = true
 			}
 		}
-		return len(seenKeys) == len(workflowCSAKeys) && seen1337
+		return len(seenKeys) == len(workflowCSAKeys) && seen1337 && seen2337
 	}, 3*time.Minute, 5*time.Second,
 		"no head-report telemetry via PublishBatchNoAck — is the chip-router image no-ack capable (see the env config's chip_router note)?")
 

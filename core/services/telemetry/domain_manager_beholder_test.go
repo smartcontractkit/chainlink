@@ -34,19 +34,13 @@ type receivedEvent struct {
 // a positional success, as chip ingress does. With hold set, it answers nothing until released.
 type capturingChipServer struct {
 	pb.UnimplementedChipIngressServer
-	hold    chan struct{}
-	onEvent func(*cepb.CloudEvent) // called when publishing starts, before hold
+	hold chan struct{}
 
 	mu     sync.Mutex
 	events []receivedEvent
 }
 
 func (s *capturingChipServer) record(ctx context.Context, method string, in *pb.CloudEventBatch) (*pb.PublishResponse, error) {
-	if s.onEvent != nil {
-		for _, ev := range in.Events {
-			s.onEvent(ev)
-		}
-	}
 	if s.hold != nil {
 		select {
 		case <-s.hold:
@@ -225,8 +219,8 @@ func TestDomainManager_ThroughRealBeholderClient_BufferFull(t *testing.T) {
 
 // The production shutdown choreography: the manager closes first (new sends are
 // refused and counted), then the Beholder client closes and drains what is still
-// queued. This is the ordering the Quint model (telemetry_manager.qnt) shows is
-// load-bearing — reversing it strands queued events without a fate.
+// queued. This is the ordering the Quint model (telemetry_manager.qnt) encodes;
+// reversing it makes later sends fail as client-shutdown drops.
 func TestDomainManager_ManagerCloseThenClientCloseDrainsQueued(t *testing.T) {
 	t.Parallel()
 	chip := &capturingChipServer{hold: make(chan struct{})}

@@ -95,6 +95,7 @@ jobs:
           filters: |
             quint:
               - 'core/services/telemetry/**'
+              - '.github/workflows/ci-core.yml'
 
       - name: Decide which tests to run (rollout-only)
         # To validate that this properly tests, we will run this beside the dorny/paths-filter actions
@@ -654,7 +655,7 @@ jobs:
       - name: Replay fresh model traces
         run: core/services/telemetry/run_quint_mbt.sh
       - name: Exhaustively verify the lifecycle model
-        run: npx -y @informalsystems/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
+        run: npx -y @informalsystems/quint@0.35.0 verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
 
   clean:
     name: Clean Go Tidy & Generate

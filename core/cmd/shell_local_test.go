@@ -745,13 +745,16 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			// Purge fixture users to test assumption of single admin
 			pgtest.MustExec(t, db, "DELETE FROM users;")
 
+			var closeOrder []string
 			app := mocks.NewApplication(t)
 			app.On("AuthenticationProvider").Return(authProviderORM).Maybe()
 			app.On("BasicAdminUsersORM").Return(authProviderORM).Maybe()
 			app.On("GetKeyStore").Return(keyStore).Maybe()
 			app.On("GetRelayers").Return(testRelayers).Maybe()
 			app.On("Start", mock.Anything).Maybe().Return(nil)
-			app.On("Stop").Maybe().Return(nil)
+			app.On("Stop").Run(func(mock.Arguments) {
+				closeOrder = append(closeOrder, "app")
+			}).Maybe().Return(nil)
 			app.On("ID").Maybe().Return(uuid.New())
 
 			ethClient := clienttest.NewClient(t)
@@ -793,6 +796,10 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 				assert.NotNil(t, shell.KeyStore)
 				assert.NotNil(t, shell.DS)
 				assert.NotNil(t, shell.LDB)
+				shell.BeholderClient.OnClose = func() error {
+					closeOrder = append(closeOrder, "client")
+					return nil
+				}
 
 				// Now test RunNode with pre-authenticated keystore
 				// Note: RunNode will start the app but we expect it to work since keystore is authenticated
@@ -805,6 +812,8 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			}
 			// Clean up database if it was opened
 			cleanupShell(t, &shell, c)
+			assert.Equal(t, []string{"app", "client"}, closeOrder,
+				"the application must stop before the Beholder client drains and closes")
 		})
 	}
 }

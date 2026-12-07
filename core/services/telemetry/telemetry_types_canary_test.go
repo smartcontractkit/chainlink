@@ -89,7 +89,7 @@ func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 	var found []string
 	for _, file := range files {
 		base := filepath.Base(file)
-		if base == "doc.go" || strings.HasSuffix(base, "_test.go") {
+		if strings.HasSuffix(base, "_test.go") {
 			continue
 		}
 		src, err := os.ReadFile(file)
@@ -106,20 +106,47 @@ func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 			if !ok || gen.Tok != token.CONST {
 				continue
 			}
+			var previousType ast.Expr
+			var previousValues []ast.Expr
 			for _, rawSpec := range gen.Specs {
 				spec, ok := rawSpec.(*ast.ValueSpec)
 				if !ok {
 					continue
 				}
-				ident, ok := spec.Type.(*ast.Ident)
-				if !ok || ident.Name != "TelemetryType" {
+				typ, values := spec.Type, spec.Values
+				if len(values) == 0 && previousValues != nil {
+					typ, values = previousType, previousValues
+				}
+				if len(values) == 0 {
 					continue
 				}
-				if len(spec.Values) != len(spec.Names) {
-					return nil, fmt.Errorf("TelemetryType constants must have explicit string literal values: %v", spec.Names)
+				if len(values) != len(spec.Names) {
+					if ident, ok := typ.(*ast.Ident); ok && ident.Name == "TelemetryType" {
+						return nil, fmt.Errorf("TelemetryType constants must have explicit string literal values: %v", spec.Names)
+					}
+					previousType, previousValues = typ, values
+					continue
 				}
 				for i, name := range spec.Names {
-					lit, ok := spec.Values[i].(*ast.BasicLit)
+					rawValue := values[i]
+					typed := false
+					if ident, ok := typ.(*ast.Ident); ok && ident.Name == "TelemetryType" {
+						typed = true
+					} else if typ == nil {
+						call, ok := rawValue.(*ast.CallExpr)
+						if !ok {
+							continue
+						}
+						ident, ok := call.Fun.(*ast.Ident)
+						if !ok || ident.Name != "TelemetryType" || len(call.Args) != 1 {
+							continue
+						}
+						rawValue, typed = call.Args[0], true
+					}
+					if !typed {
+						continue
+					}
+					lit, ok := rawValue.(*ast.BasicLit)
 					if !ok || lit.Kind != token.STRING {
 						return nil, fmt.Errorf("constant %s must have a string literal value so the canary cannot silently skip it", name.Name)
 					}
@@ -129,6 +156,7 @@ func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 					}
 					found = append(found, value)
 				}
+				previousType, previousValues = typ, values
 			}
 		}
 	}
@@ -157,6 +185,26 @@ const TestOnly TelemetryType = "test-only"
 	got, err := telemetryTypesFromSource(dir, "synchronization")
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"a", "b"}, got)
+}
+
+func TestTelemetryTypesFromSourceIncludesConversionsInheritedAndDoc(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pkgDir := filepath.Join(dir, "synchronization")
+	writeTelemetryTypeSource(t, pkgDir, "common.go", `package synchronization
+const Converted = TelemetryType("converted")
+const (
+	First TelemetryType = "first"
+	Second
+)
+`)
+	writeTelemetryTypeSource(t, pkgDir, "doc.go", `package synchronization
+const Documented TelemetryType = "documented"
+`)
+
+	got, err := telemetryTypesFromSource(dir, "synchronization")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"converted", "first", "first", "documented"}, got)
 }
 
 func TestTelemetryTypesFromSourceRejectsNonLiteralConstants(t *testing.T) {

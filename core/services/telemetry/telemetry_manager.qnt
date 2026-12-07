@@ -1,12 +1,10 @@
 // Abstract model of the chainlink DomainManager + one Beholder domain emitter lifecycle.
 //
 // Run (from the repo root, requires Node for the simulator, Java for the model checker):
-//   npx -y @informalsystems/quint run core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-samples=10000 --max-steps=15
-//   npx -y @informalsystems/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
+//   npx -y @informalsystems/quint@0.35.0 run core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-samples=10000 --max-steps=15
+//   npx -y @informalsystems/quint@0.35.0 verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
 // Model-based replay against the real DomainManager (1,000 traces + a bug-injection control):
 //   core/services/telemetry/run_quint_mbt.sh
-// Reverse direction: validate real Beholder executions against the same rules:
-//   go test ./core/services/telemetry -run RuntimeTraceValidation -v
 // The simulator samples random traces; verify explores ALL executions up to the step
 // bound (3 messages, capacity 2 — every distinct behavior of this protocol).
 //
@@ -100,8 +98,8 @@ module telemetryManager {
 
   // Client Close drains everything still queued, then closes. Queued events are not lost.
   // Requires the manager to be closed first: the shell runs app.Stop() (manager Close)
-  // before afterNode (client Close). This ordering is load-bearing — without it, sends
-  // after client Close would be queued behind a dead publisher and never get a fate.
+  // before afterNode (client Close). Reversed ordering is outside the intended
+  // choreography; later sends are refused by the shutdown client and counted as dropped.
   action clientClose = all {
     clientOpen,
     not(managerOpen),

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	collogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	colmetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	otlpcommon "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/grpc"
@@ -29,6 +30,16 @@ type OTLPMetricsSink struct {
 	series map[string]*otlpSeries
 }
 
+// Nodes share the OTLP endpoint for logs and metrics; acknowledge logs so the
+// metrics-only test receiver does not cause unknown-service error loops.
+type otlpLogsSink struct {
+	collogs.UnimplementedLogsServiceServer
+}
+
+func (otlpLogsSink) Export(context.Context, *collogs.ExportLogsServiceRequest) (*collogs.ExportLogsServiceResponse, error) {
+	return &collogs.ExportLogsServiceResponse{}, nil
+}
+
 type otlpSeries struct {
 	name          string
 	metricAttrs   map[string]string
@@ -45,6 +56,7 @@ func StartOTLPMetricsSink(t *testing.T, addr string) *OTLPMetricsSink {
 	require.NoError(t, err, "OTLP metrics sink listen (is something else on this port, e.g. the observability stack?)")
 	srv := grpc.NewServer()
 	colmetrics.RegisterMetricsServiceServer(srv, sink)
+	collogs.RegisterLogsServiceServer(srv, otlpLogsSink{})
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 	return sink
