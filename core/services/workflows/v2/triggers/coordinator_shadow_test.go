@@ -339,7 +339,7 @@ func (q *failingQueue) Sorted(context.Context, int, int) iter.Seq2[[]byte, *pb.C
 	return func(yield func([]byte, *pb.CoordinatedEvent) bool) {}
 }
 
-func (q *failingQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) {}
+func (q *failingQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) int { return 0 }
 
 func (q *failingQueue) Put(context.Context, CoordinatedEvent) error {
 	q.puts.Add(1)

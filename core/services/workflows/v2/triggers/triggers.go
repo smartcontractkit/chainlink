@@ -97,8 +97,6 @@ type EventSink interface {
 	//     The implementation should ACKs the duplicate internally before returning.
 	//   - ErrEngineDraining, ErrEngineClosed — the engine stopped accepting
 	//     events after the caller already resolved it. Neither is retried.
-	//   - ErrMeteringReserveFailed — metering report reservation failed.
-	//     Implementation should not ACK; the caller may retry.
 	//
 	// Any other error is unexpected and should be logged as a failure.
 	ExecuteTrigger(ctx context.Context, event CoordinatedEvent) error

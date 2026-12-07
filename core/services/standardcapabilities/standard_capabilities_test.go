@@ -351,3 +351,53 @@ func (g *gatewayConnectorMock) DonID(ctx context.Context) (string, error) {
 func (g *gatewayConnectorMock) AwaitConnection(ctx context.Context, gatewayID string) error {
 	return nil
 }
+
+// TestStandardCapabilities_HealthFollowsPlugin checks that the health of a started
+// capability is the answer of its plugin process, and that a failed start is
+// reported as before, without a call to the plugin.
+func TestStandardCapabilities_HealthFollowsPlugin(t *testing.T) {
+	t.Parallel()
+	newStd := func(pluginReady func() error) *StandardCapabilities {
+		std := NewStandardCapabilities(logger.TestLogger(t), "not/found/path/to/binary", "{}",
+			&capturingRegistrar{}, &staticCapDonIDResolver{}, core.StandardCapabilitiesDependencies{})
+		std.pluginReady = pluginReady
+		return std
+	}
+
+	t.Run("healthy while the plugin answers", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, newStd(func() error { return nil }).healthErr(nil))
+	})
+
+	t.Run("unhealthy while the plugin does not answer, healthy again after", func(t *testing.T) {
+		t.Parallel()
+		pluginErr := errors.New("connection refused")
+		answer := pluginErr
+		std := newStd(func() error { return answer })
+
+		err := std.healthErr(nil)
+		require.ErrorIs(t, err, pluginErr)
+		require.ErrorContains(t, err, "plugin does not answer")
+
+		answer = nil // the plugin was started again
+		require.NoError(t, std.healthErr(nil))
+	})
+
+	t.Run("a failed start is reported without a call to the plugin", func(t *testing.T) {
+		t.Parallel()
+		startErr := errors.New("initialising standard capabilities service: timeout")
+		std := newStd(func() error {
+			t.Error("the plugin must not be asked when the start failed")
+			return nil
+		})
+		require.Equal(t, startErr, std.healthErr(startErr))
+	})
+
+	t.Run("a capability that was never started reports its start state", func(t *testing.T) {
+		t.Parallel()
+		std := newStd(nil)
+		report := std.HealthReport()
+		require.Len(t, report, 1, "the health checker keeps one status for each service")
+		require.Error(t, report[std.Name()])
+	})
+}

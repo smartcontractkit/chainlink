@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"bytes"
 	"cmp"
 	"container/heap"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuelimits"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb"
 )
 
 // numKVKeys is the number of KV keys written each round.
@@ -34,7 +36,13 @@ const (
 	consensusEventsKey = queuelimits.ConsensusEventsKey // pb.ConsensusQueueEventList { []*pb.ConsensusQueueEvent }
 	// blob handles referenced from events in the PQ and consensus set
 	blobHandlesKey = queuelimits.BlobHandlesKey // pb.ConsensusQueueBlobHandleList{ [][]byte }
+	// events decided recently, until their deadline, so a node that skipped the round deciding one still drops it
+	decidedEventsKey = queuelimits.DecidedEventsKey // queuepb.DecidedEvents { []*queuepb.DecidedEvent }
 )
+
+// decidedEventsShare is the most of MaxKeyValueModifiedKeysPlusValuesBytes the decided events may take: 1/16, which
+// is 640KiB at 10MiB, or about 8000 events. They only get the bytes the other keys leave, so they never crowd them out.
+const decidedEventsShare = 16
 
 type stateWriter struct {
 	kv    ocr3_1types.KeyValueStateReadWriter
@@ -46,12 +54,23 @@ func (s *stateWriter) writeValue[M proto.Message](key string, m M) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal %T: %w", m, err)
 	}
+	return s.writeBytes(key, val)
+}
 
+func (s *stateWriter) writeBytes(key string, val []byte) error {
 	if s.sizes == nil {
 		s.sizes = make(map[string]int)
 	}
 	s.sizes[key] = len(val)
 	return s.kv.Write([]byte(key), val)
+}
+
+func (s *stateWriter) delete(key string) error {
+	if s.sizes == nil {
+		s.sizes = make(map[string]int)
+	}
+	s.sizes[key] = 0
+	return s.kv.Delete([]byte(key))
 }
 
 var _ heap.Interface = (*priorityQueue)(nil)
@@ -226,6 +245,13 @@ type kvState struct {
 	// blobHandlesKey
 	queuedBlobs       blobHandleMap
 	queuedBlobHandles [][]byte // only populated before write
+
+	// decidedEventsKey, sorted by deadline and then execution ID
+	decidedEvents []*queuepb.DecidedEvent
+	// decidedValue is the decided events as loaded, so they are written only when they change.
+	decidedValue []byte
+	// keepDecided is set when the round has no room left to modify the decided events, so they stay as loaded.
+	keepDecided bool
 }
 
 // loadFrom loads the kvState from the KV store, excluding consensus events, which are not required to transition.
@@ -260,7 +286,26 @@ func (s *kvState) loadFrom(kv ocr3_1types.KeyValueStateReadWriter) error {
 		}
 	}
 
-	return nil
+	s.decidedEvents, s.decidedValue, err = readDecidedEvents(kv)
+	return err
+}
+
+// readDecidedEvents reads the decided events and the value they were read from. A missing key holds none, as in a
+// state written before the key existed.
+func readDecidedEvents(kv ocr3_1types.KeyValueStateReader) ([]*queuepb.DecidedEvent, []byte, error) {
+	v, err := kv.Read([]byte(decidedEventsKey))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read decided events: %w", err)
+	}
+	if v == nil {
+		return nil, nil, nil
+	}
+
+	var decided queuepb.DecidedEvents
+	if err = proto.Unmarshal(v, &decided); err != nil {
+		return nil, nil, fmt.Errorf("failed to unmarshal decided events: %w", err)
+	}
+	return decided.GetEvents(), v, nil
 }
 
 func readQueuedEvents(kv ocr3_1types.KeyValueStateReader) ([]*pb.ConsensusQueueEvent, error) {
@@ -662,6 +707,59 @@ func (s *kvState) pruneConsensusToFit(newlyQueued []string, maxTotalBytes int) {
 	s.stats.prunedQueued += n
 }
 
+// recordDecided adds this round's consensus events to the decided events, and drops those whose deadline is before
+// expiration, the same cutoff as for every other expired event. Call it once the consensus events are final.
+//
+// The decided events get only the bytes that the rest of the state leaves, and at most 1/decidedEventsShare of
+// maxTotalBytes. Those with the earliest deadlines are dropped to fit, as they are the first to stop mattering. A node
+// that skipped the round deciding a dropped event keeps it until its deadline, as it did before the key existed.
+func (s *kvState) recordDecided(expiration time.Time, maxTotalBytes int) {
+	recorded := make(map[string]struct{}, len(s.decidedEvents))
+	for _, e := range s.decidedEvents {
+		recorded[e.ExecutionId] = struct{}{}
+	}
+	decided := slices.Clone(s.decidedEvents)
+	for _, e := range s.consensusEvents {
+		if _, ok := recorded[e.ExecutionID]; ok {
+			continue
+		}
+		recorded[e.ExecutionID] = struct{}{}
+		decided = append(decided, &queuepb.DecidedEvent{ExecutionId: e.ExecutionID, Deadline: e.Deadline})
+	}
+	slices.SortFunc(decided, func(a, b *queuepb.DecidedEvent) int {
+		return cmp.Or(a.Deadline.AsTime().Compare(b.Deadline.AsTime()), cmp.Compare(a.ExecutionId, b.ExecutionId))
+	})
+
+	// a deadline equal to the expiration is not expired, consistent with popEligible
+	expired, _ := slices.BinarySearchFunc(decided, expiration, func(e *queuepb.DecidedEvent, t time.Time) int {
+		if e.Deadline.AsTime().Before(t) {
+			return -1
+		}
+		return 1
+	})
+	decided = decided[expired:]
+
+	budget := min(maxTotalBytes/decidedEventsShare, maxKeyValueValueBytes, maxTotalBytes-s.sizeOf()-len(decidedEventsKey))
+	if budget < 0 {
+		s.keepDecided = true // no room to modify the key at all this round
+		return
+	}
+	size := 0
+	for _, e := range decided {
+		size += decidedEntrySize(e)
+	}
+	for size > budget {
+		size -= decidedEntrySize(decided[0])
+		decided = decided[1:]
+	}
+	s.decidedEvents = decided
+}
+
+// decidedEntrySize is the bytes an entry takes as an element of queuepb.DecidedEvents.
+func decidedEntrySize(e *queuepb.DecidedEvent) int {
+	return protowire.SizeTag(1) + protowire.SizeBytes(proto.Size(e))
+}
+
 // writeAll writes full state to the KV store, including consensus events.
 // prepareWrite must be called to include blob handles.
 func (s *kvState) writeTo(w *stateWriter) error {
@@ -688,6 +786,35 @@ func (s *kvState) writeTo(w *stateWriter) error {
 		return fmt.Errorf("failed to write blob handles: %w", err)
 	}
 
+	return s.writeDecided(w)
+}
+
+// writeDecided writes the decided events only if they changed, and deletes the key once there are none. A round in
+// which nothing is decided or expires then writes the same keys and values as before the key existed.
+func (s *kvState) writeDecided(w *stateWriter) error {
+	if s.keepDecided {
+		return nil
+	}
+	if len(s.decidedEvents) == 0 {
+		if s.decidedValue == nil {
+			return nil
+		}
+		if err := w.delete(decidedEventsKey); err != nil {
+			return fmt.Errorf("failed to delete decided events: %w", err)
+		}
+		return nil
+	}
+
+	val, err := proto.MarshalOptions{Deterministic: true}.Marshal(&queuepb.DecidedEvents{Events: s.decidedEvents})
+	if err != nil {
+		return fmt.Errorf("failed to marshal decided events: %w", err)
+	}
+	if bytes.Equal(val, s.decidedValue) {
+		return nil
+	}
+	if err = w.writeBytes(decidedEventsKey, val); err != nil {
+		return fmt.Errorf("failed to write decided events: %w", err)
+	}
 	return nil
 }
 

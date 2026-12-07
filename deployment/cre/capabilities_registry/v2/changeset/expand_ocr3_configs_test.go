@@ -29,6 +29,7 @@ import (
 	"github.com/smartcontractkit/chainlink-protos/job-distributor/v1/shared/ptypes"
 
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuelimits"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb"
 )
 
@@ -267,7 +268,7 @@ func v3_1ConsensusQueueConfigMap(numNodes int) map[string]any {
 	m["consensusQueueOffchainConfig"] = map[string]any{
 		"limits": map[string]any{
 			"maxObservationBytes":                             524288,
-			"maxKeyValueModifiedKeys":                         4,
+			"maxKeyValueModifiedKeys":                         queuelimits.NumKVKeys,
 			"maxKeyValueModifiedKeysPlusValuesBytes":          10485760,
 			"maxBlobPayloadBytes":                             5242880,
 			"maxPerOracleUnexpiredBlobCumulativePayloadBytes": 104857600,
@@ -728,7 +729,7 @@ func TestExpandOCR3Configs(t *testing.T) {
 
 		want := ocr3_1types.ReportingPluginLimits{
 			MaxObservationBytes:                             512 * 1024,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 			MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 			MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,

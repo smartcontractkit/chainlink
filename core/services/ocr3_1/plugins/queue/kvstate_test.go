@@ -11,9 +11,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb"
 )
 
 // memKV is an in-memory ocr3_1types.KeyValueStateReadWriter.
@@ -524,7 +526,7 @@ func TestReadFunctions(t *testing.T) {
 func TestLoadFrom_Errors(t *testing.T) {
 	t.Parallel()
 
-	for _, key := range []string{observedEventsKey, queuedEventsKey, blobHandlesKey} {
+	for _, key := range []string{observedEventsKey, queuedEventsKey, blobHandlesKey, decidedEventsKey} {
 		t.Run("read error "+key, func(t *testing.T) {
 			t.Parallel()
 			var s kvState
@@ -1024,4 +1026,189 @@ func TestKVState_Stats(t *testing.T) {
 		assert.Positive(t, naiveObserved, "some of the cases prune observed events")
 		assert.Positive(t, naiveQueued, "some of the cases prune queued events")
 	})
+}
+
+func dEvent(execID string, deadlineSec int64) *queuepb.DecidedEvent {
+	return &queuepb.DecidedEvent{ExecutionId: execID, Deadline: ts(deadlineSec)}
+}
+
+func decidedIDs(events []*queuepb.DecidedEvent) []string {
+	ids := make([]string, 0, len(events))
+	for _, e := range events {
+		ids = append(ids, e.ExecutionId)
+	}
+	return ids
+}
+
+// TestRecordDecided asserts which events the decided events hold after a round: this round's consensus events and
+// those already recorded, in deadline order, without the expired ones, and within their byte budget.
+func TestRecordDecided(t *testing.T) {
+	t.Parallel()
+
+	const roomy = 10 << 20
+	entry := decidedEntrySize(dEvent("a", 100)) // every entry below is this size
+	tests := []struct {
+		name       string
+		recorded   []*queuepb.DecidedEvent
+		consensus  []*pb.ConsensusQueueEvent
+		expiration int64
+		maxTotal   int
+		want       []string
+	}{
+		{
+			name:      "records consensus events by deadline, then execution ID",
+			consensus: []*pb.ConsensusQueueEvent{qEvent(testWF, "b", "hb", 102), qEvent(testWF, "c", "hc", 101), qEvent(testWF, "a", "ha", 102)},
+			maxTotal:  roomy,
+			want:      []string{"c", "a", "b"},
+		},
+		{
+			name:      "keeps what earlier rounds recorded",
+			recorded:  []*queuepb.DecidedEvent{dEvent("a", 102)},
+			consensus: []*pb.ConsensusQueueEvent{qEvent(testWF, "b", "hb", 101)},
+			maxTotal:  roomy,
+			want:      []string{"b", "a"},
+		},
+		{
+			name:      "does not record an event twice",
+			recorded:  []*queuepb.DecidedEvent{dEvent("a", 102)},
+			consensus: []*pb.ConsensusQueueEvent{qEvent(testWF, "a", "ha", 102)},
+			maxTotal:  roomy,
+			want:      []string{"a"},
+		},
+		{
+			name:       "drops entries whose deadline is before the expiration, but not at it",
+			recorded:   []*queuepb.DecidedEvent{dEvent("a", 100), dEvent("b", 101), dEvent("c", 102)},
+			expiration: 101,
+			maxTotal:   roomy,
+			want:       []string{"b", "c"},
+		},
+		{
+			name:     "drops the earliest deadlines to stay within its share of the budget",
+			recorded: []*queuepb.DecidedEvent{dEvent("a", 100), dEvent("b", 101), dEvent("c", 102)},
+			maxTotal: decidedEventsShare * 2 * entry,
+			want:     []string{"b", "c"},
+		},
+		{
+			name:     "an empty budget drops them all",
+			recorded: []*queuepb.DecidedEvent{dEvent("a", 100)},
+			maxTotal: newKVState().sizeOf() + len(decidedEventsKey),
+			want:     []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newKVState()
+			s.decidedEvents = tt.recorded
+			s.consensusEvents = tt.consensus
+			s.recordDecided(time.Unix(tt.expiration, 0), tt.maxTotal)
+			assert.Equal(t, tt.want, decidedIDs(s.decidedEvents))
+			assert.False(t, s.keepDecided)
+		})
+	}
+
+	t.Run("gets only the bytes the rest of the state leaves", func(t *testing.T) {
+		t.Parallel()
+		s := newKVState()
+		for i := range 40 {
+			s.queuedEvents.push(qEvent(testWF, fmt.Sprintf("q%02d", i), fmt.Sprintf("hq%02d", i), 500))
+		}
+		s.decidedEvents = []*queuepb.DecidedEvent{dEvent("a", 100), dEvent("b", 101), dEvent("c", 102)}
+		maxTotal := s.sizeOf() + len(decidedEventsKey) + entry // room for one entry
+		require.Greater(t, maxTotal/decidedEventsShare, 3*entry, "the share alone must not be what limits it")
+
+		s.recordDecided(time.Unix(0, 0), maxTotal)
+		assert.Equal(t, []string{"c"}, decidedIDs(s.decidedEvents))
+	})
+
+	t.Run("left as loaded when the round has no room to modify the key", func(t *testing.T) {
+		t.Parallel()
+		s := newKVState()
+		s.decidedEvents = []*queuepb.DecidedEvent{dEvent("a", 100)}
+		s.consensusEvents = []*pb.ConsensusQueueEvent{qEvent(testWF, "b", "hb", 101)}
+		s.recordDecided(time.Unix(0, 0), s.sizeOf()+len(decidedEventsKey)-1)
+		assert.True(t, s.keepDecided)
+		assert.Equal(t, []string{"a"}, decidedIDs(s.decidedEvents))
+	})
+}
+
+// opLogKV records the keys written and deleted, in order.
+type opLogKV struct {
+	memKV
+	ops []string
+}
+
+func (o *opLogKV) Write(k, v []byte) error {
+	o.ops = append(o.ops, "write "+string(k))
+	return o.memKV.Write(k, v)
+}
+
+func (o *opLogKV) Delete(k []byte) error {
+	o.ops = append(o.ops, "delete "+string(k))
+	return o.memKV.Delete(k)
+}
+
+// TestWriteDecided asserts the decided events are written only when they change and deleted once empty, so a round
+// in which nothing is decided or expires writes the same keys as before the key existed.
+func TestWriteDecided(t *testing.T) {
+	t.Parallel()
+
+	fourKeys := []string{"write " + observedEventsKey, "write " + queuedEventsKey, "write " + consensusEventsKey, "write " + blobHandlesKey}
+	tests := []struct {
+		name       string
+		stored     []*queuepb.DecidedEvent // nil leaves the key missing
+		consensus  []*pb.ConsensusQueueEvent
+		expiration int64
+		wantOps    []string
+		wantStored []string // nil means the key is missing
+	}{
+		{
+			name:    "nothing decided and none stored: only the four keys",
+			wantOps: fourKeys,
+		},
+		{
+			name:       "nothing changes: only the four keys",
+			stored:     []*queuepb.DecidedEvent{dEvent("a", 100)},
+			wantOps:    fourKeys,
+			wantStored: []string{"a"},
+		},
+		{
+			name:       "an event is decided: the key is written",
+			consensus:  []*pb.ConsensusQueueEvent{qEvent(testWF, "a", "ha", 100)},
+			wantOps:    append(slices.Clone(fourKeys), "write "+decidedEventsKey),
+			wantStored: []string{"a"},
+		},
+		{
+			name:       "the last entry expires: the key is deleted",
+			stored:     []*queuepb.DecidedEvent{dEvent("a", 100)},
+			expiration: 101,
+			wantOps:    append(slices.Clone(fourKeys), "delete "+decidedEventsKey),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			kv := &opLogKV{memKV: memKV{}}
+			if tt.stored != nil {
+				b, err := proto.Marshal(&queuepb.DecidedEvents{Events: tt.stored})
+				require.NoError(t, err)
+				kv.memKV[decidedEventsKey] = b
+			}
+
+			var s kvState
+			require.NoError(t, s.loadFrom(kv.memKV))
+			s.consensusEvents = tt.consensus
+			s.recordDecided(time.Unix(tt.expiration, 0), 10<<20)
+			require.NoError(t, s.writeTo(&stateWriter{kv: kv}))
+			assert.Equal(t, tt.wantOps, kv.ops)
+
+			stored, raw, err := readDecidedEvents(kv.memKV)
+			require.NoError(t, err)
+			if tt.wantStored == nil {
+				assert.Nil(t, raw, "the key should be missing")
+			} else {
+				assert.Equal(t, tt.wantStored, decidedIDs(stored))
+			}
+		})
+	}
 }
