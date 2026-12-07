@@ -62,7 +62,7 @@ type httpTriggerHandler struct {
 	nodeAddrToShard         map[string]*handlers.ShardEndpoint
 	lggr                    logger.Logger
 	callbacksMu             sync.Mutex
-	callbacks               map[string]savedCallback // requestID -> savedCallback
+	callbacks               map[string]map[string]savedCallback // requestID -> workflowID -> savedCallback
 	stopCh                  services.StopChan
 	workflowMetadataHandler *WorkflowMetadataHandler
 	userRateLimiter         limits.RateLimiter
@@ -80,7 +80,7 @@ type HTTPTriggerHandler interface {
 func NewHTTPTriggerHandler(lggr logger.Logger, cfg ServiceConfig, shards []*handlers.ShardEndpoint, nodeAddrToShard map[string]*handlers.ShardEndpoint, workflowMetadataHandler *WorkflowMetadataHandler, userRateLimiter limits.RateLimiter, metrics *metrics.Metrics, orgResolver orgresolver.OrgResolver) *httpTriggerHandler {
 	return &httpTriggerHandler{
 		lggr:                    logger.Named(lggr, "RequestCallbacks"),
-		callbacks:               make(map[string]savedCallback),
+		callbacks:               make(map[string]map[string]savedCallback),
 		config:                  cfg,
 		shards:                  shards,
 		nodeAddrToShard:         nodeAddrToShard,
@@ -324,13 +324,16 @@ func (h *httpTriggerHandler) validateWorkflowTag(ctx context.Context, workflowTa
 	return nil
 }
 
-// normalizeHex normalizes a hex string by stripping 0x prefix, padding with leading zeros, and adding 0x prefix back
+// normalizeHex lowercases a hex string and left-pads it with zeros to length (including the 0x prefix).
+// Oversized input is returned lowercased but otherwise unchanged.
 func normalizeHex(input string, length int) string {
+	input = strings.ToLower(input)
 	hexStr := strings.TrimPrefix(input, "0x")
-	// length-2 because we'll add "0x" prefix
 	expectedHexLength := length - 2
-	paddedHex := strings.Repeat("0", expectedHexLength-len(hexStr)) + hexStr
-	return "0x" + paddedHex
+	if len(hexStr) > expectedHexLength {
+		return input
+	}
+	return "0x" + strings.Repeat("0", expectedHexLength-len(hexStr)) + hexStr
 }
 
 func (h *httpTriggerHandler) resolveWorkflowID(ctx context.Context, triggerReq *jsonrpc.Request[gateway_common.HTTPTriggerRequest], requestID string, callback handlers.Callback) (string, error) {
@@ -414,7 +417,8 @@ func (h *httpTriggerHandler) setupCallback(ctx context.Context, requestID string
 	h.callbacksMu.Lock()
 	defer h.callbacksMu.Unlock()
 
-	if _, found := h.callbacks[requestID]; found {
+	workflowKey := normalizeHex(workflowID, workflowIDLength)
+	if _, found := h.callbacks[requestID][workflowKey]; found {
 		h.handleUserError(ctx, requestID, jsonrpc.ErrConflict, fmt.Sprintf("requestID: %s has already been used. Ensure the requestID is unique for each request.", requestID), callback)
 		return nil, fmt.Errorf("in-flight request ID: %s", requestID)
 	}
@@ -439,7 +443,12 @@ func (h *httpTriggerHandler) setupCallback(ctx context.Context, requestID string
 	}
 
 	doneCh := make(chan struct{})
-	h.callbacks[requestID] = savedCallback{
+	byWorkflow, ok := h.callbacks[requestID]
+	if !ok {
+		byWorkflow = make(map[string]savedCallback)
+		h.callbacks[requestID] = byWorkflow
+	}
+	byWorkflow[workflowKey] = savedCallback{
 		Callback:            callback,
 		requestStartTime:    requestStartTime,
 		createdAt:           time.Now(),
@@ -454,15 +463,73 @@ func (h *httpTriggerHandler) setupCallback(ctx context.Context, requestID string
 // processed, doneCh was closed by markCallbackProcessed, so it is only
 // deleted here.
 // Must be called while holding callbacksMu lock.
-func (h *httpTriggerHandler) cleanupCallback(requestID string) {
-	saved, exists := h.callbacks[requestID]
+func (h *httpTriggerHandler) cleanupCallback(requestID, workflowID string) {
+	byWorkflow := h.callbacks[requestID]
+	saved, exists := byWorkflow[workflowID]
 	if !exists {
 		return
 	}
 	if !saved.processed {
 		close(saved.doneCh)
 	}
-	delete(h.callbacks, requestID)
+	delete(byWorkflow, workflowID)
+	if len(byWorkflow) == 0 {
+		delete(h.callbacks, requestID)
+	}
+}
+
+// lookupCallback finds the pending callback for a node response. The workflow ID comes from the
+// response; older nodes don't include it in error responses, in which case the request ID alone
+// is used as long as it's unambiguous.
+// Must be called while holding callbacksMu lock.
+func (h *httpTriggerHandler) lookupCallback(requestID, workflowID string) (savedCallback, string, error) {
+	byWorkflow := h.callbacks[requestID]
+	if workflowID != "" {
+		saved, ok := byWorkflow[workflowID]
+		if !ok {
+			return savedCallback{}, "", fmt.Errorf("callback not found for request ID %s and workflow ID %s", requestID, workflowID)
+		}
+		return saved, workflowID, nil
+	}
+	switch len(byWorkflow) {
+	case 0:
+		return savedCallback{}, "", errors.New("callback not found for request ID: " + requestID)
+	case 1:
+		for id, saved := range byWorkflow {
+			return saved, id, nil
+		}
+	}
+	return savedCallback{}, "", fmt.Errorf("response for request ID %s has no workflow ID and the request ID is pending for %d workflows", requestID, len(byWorkflow))
+}
+
+// responseWorkflowID returns the workflow ID carried in a node response (result or error data),
+// or "" if absent.
+func responseWorkflowID(resp *jsonrpc.Response[json.RawMessage]) string {
+	payload := resp.Result
+	if resp.Error != nil {
+		payload = resp.Error.Data
+	}
+	if payload == nil {
+		return ""
+	}
+	var triggerResp gateway_common.HTTPTriggerResponse
+	if err := json.Unmarshal(*payload, &triggerResp); err != nil || triggerResp.WorkflowID == "" {
+		return ""
+	}
+	return normalizeHex(triggerResp.WorkflowID, workflowIDLength)
+}
+
+// withoutErrorData returns a copy of the response with error data removed, so that it doesn't
+// affect aggregation or reach the user.
+func withoutErrorData(resp *jsonrpc.Response[json.RawMessage]) *jsonrpc.Response[json.RawMessage] {
+	if resp.Error == nil || resp.Error.Data == nil {
+		return resp
+	}
+	stripped := *resp
+	wireErr := *resp.Error
+	wireErr.Data = nil
+	stripped.Error = &wireErr
+	return &stripped
 }
 
 func (h *httpTriggerHandler) HandleNodeTriggerResponse(ctx context.Context, resp *jsonrpc.Response[json.RawMessage], nodeAddr string) error {
@@ -471,11 +538,13 @@ func (h *httpTriggerHandler) HandleNodeTriggerResponse(ctx context.Context, resp
 		result = string(*resp.Result)
 	}
 	h.lggr.Debugw("handling trigger response", "requestID", resp.ID, "nodeAddr", nodeAddr, "error", resp.Error, "result", result)
+	workflowID := responseWorkflowID(resp)
+	resp = withoutErrorData(resp)
 	h.callbacksMu.Lock()
 	defer h.callbacksMu.Unlock()
-	saved, exists := h.callbacks[resp.ID]
-	if !exists {
-		return errors.New("callback not found for request ID: " + resp.ID)
+	saved, workflowID, err := h.lookupCallback(resp.ID, workflowID)
+	if err != nil {
+		return err
 	}
 	if saved.processed {
 		h.lggr.Debugw("request already processed, ignoring late response", "requestID", resp.ID, "nodeAddr", nodeAddr)
@@ -520,7 +589,7 @@ func (h *httpTriggerHandler) HandleNodeTriggerResponse(ctx context.Context, resp
 	// is removed later by the periodic reaper.
 	saved.processed = true
 	close(saved.doneCh)
-	h.callbacks[resp.ID] = saved
+	h.callbacks[resp.ID][workflowID] = saved
 	latencyMs := time.Since(saved.requestStartTime).Milliseconds()
 	h.metrics.RecordRequestHandlerLatency(ctx, latencyMs, h.lggr)
 	h.metrics.IncrementRequestSuccess(ctx, h.lggr)
@@ -561,21 +630,25 @@ func (h *httpTriggerHandler) reapExpiredCallbacks(ctx context.Context) {
 	h.callbacksMu.Lock()
 	defer h.callbacksMu.Unlock()
 	now := time.Now()
-	var expiredCount int
-	for reqID, callback := range h.callbacks {
-		if now.Sub(callback.createdAt) > time.Duration(h.config.CleanUpPeriodMs)*time.Millisecond {
-			if !callback.processed {
-				h.metrics.IncrementRequestErrors(ctx, jsonrpc.ErrInternal, h.lggr)
+	var expiredCount, remaining int
+	for reqID, byWorkflow := range h.callbacks {
+		for workflowID, callback := range byWorkflow {
+			if now.Sub(callback.createdAt) > time.Duration(h.config.CleanUpPeriodMs)*time.Millisecond {
+				if !callback.processed {
+					h.metrics.IncrementRequestErrors(ctx, jsonrpc.ErrInternal, h.lggr)
+				}
+				h.cleanupCallback(reqID, workflowID)
+				expiredCount++
+			} else {
+				remaining++
 			}
-			h.cleanupCallback(reqID)
-			expiredCount++
 		}
 	}
 	if expiredCount > 0 {
 		h.metrics.IncrementPendingRequestsCleanUpCount(ctx, int64(expiredCount), h.lggr)
-		h.lggr.Infow("Removed expired callbacks", "count", expiredCount, "remaining", len(h.callbacks))
+		h.lggr.Infow("Removed expired callbacks", "count", expiredCount, "remaining", remaining)
 	}
-	h.metrics.RecordPendingRequestsCount(ctx, int64(len(h.callbacks)), h.lggr)
+	h.metrics.RecordPendingRequestsCount(ctx, int64(remaining), h.lggr)
 }
 
 func isValidJSON(data []byte) bool {
@@ -647,10 +720,11 @@ func (h *httpTriggerHandler) sendWithRetries(ctx context.Context, executionIDWit
 	if len(assigned) == 0 {
 		// this shouldn't happen because we checked it in authorizeRequest()
 		h.callbacksMu.Lock()
-		saved, exists := h.callbacks[req.ID]
+		workflowKey := normalizeHex(workflowID, workflowIDLength)
+		saved, exists := h.callbacks[req.ID][workflowKey]
 		if exists {
 			h.handleUserError(ctx, req.ID, jsonrpc.ErrInternal, fmt.Sprintf("Workflow %s is not assigned to any DONs", workflowID), saved.Callback)
-			h.cleanupCallback(req.ID)
+			h.cleanupCallback(req.ID, workflowKey)
 		}
 		h.callbacksMu.Unlock()
 		return fmt.Errorf("workflow %s not assigned to any shard", workflowID)
