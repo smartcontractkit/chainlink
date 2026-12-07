@@ -115,7 +115,10 @@ func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 				}
 				typ, values := spec.Type, spec.Values
 				if len(values) == 0 && previousValues != nil {
-					typ, values = previousType, previousValues
+					values = previousValues
+					if typ == nil {
+						typ = previousType
+					}
 				}
 				if len(values) == 0 {
 					continue
@@ -160,7 +163,8 @@ func telemetryTypesFromSource(dir, pkg string) ([]string, error) {
 			}
 		}
 	}
-	return found, nil
+	slices.Sort(found)
+	return slices.Compact(found), nil
 }
 
 func TestTelemetryTypesFromSourceSkipsTestsAndLocalVars(t *testing.T) {
@@ -197,6 +201,10 @@ const (
 	First TelemetryType = "first"
 	Second
 )
+const (
+	Untyped = "inherited"
+	Explicit TelemetryType
+)
 `)
 	writeTelemetryTypeSource(t, pkgDir, "doc.go", `package synchronization
 const Documented TelemetryType = "documented"
@@ -204,7 +212,23 @@ const Documented TelemetryType = "documented"
 
 	got, err := telemetryTypesFromSource(dir, "synchronization")
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"converted", "first", "first", "documented"}, got)
+	require.ElementsMatch(t, []string{"converted", "first", "documented", "inherited"}, got)
+}
+
+func TestTelemetryTypesFromSourceDeduplicatesAliases(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pkgDir := filepath.Join(dir, "synchronization")
+	writeTelemetryTypeSource(t, pkgDir, "common.go", `package synchronization
+const (
+	A TelemetryType = "a"
+	B TelemetryType = "a"
+)
+`)
+
+	got, err := telemetryTypesFromSource(dir, "synchronization")
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, got)
 }
 
 func TestTelemetryTypesFromSourceRejectsNonLiteralConstants(t *testing.T) {
