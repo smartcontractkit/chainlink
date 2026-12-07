@@ -924,6 +924,9 @@ func (c *consensusQueuePlugin) recordTransition(ctx context.Context, state *kvSt
 			stateBlobs:     writer.sizes[blobHandlesKey],
 		},
 	}
+	if n, ok := writer.sizes[decidedEventsKey]; ok { // only in rounds that change it
+		t.stateBytes[stateDecided] = n
+	}
 	for _, event := range state.queuedEvents {
 		t.queuedByWF[event.WorkflowID]++
 	}
@@ -1083,13 +1086,15 @@ func (c *consensusQueuePlugin) commitState(ctx context.Context, kvReader ocr3_1t
 	if err != nil {
 		return nil, err
 	}
-	c.triggerQueue.Remove(ctx, func(yield func(string) bool) {
+	// This round's consensus events are already gone, so what this removes was decided in a round this node skipped.
+	caughtUp := c.triggerQueue.Remove(ctx, func(yield func(string) bool) {
 		for _, e := range decidedEvents {
 			if !yield(e.ExecutionId) {
 				break
 			}
 		}
 	})
+	c.metrics.recordCaughtUp(ctx, caughtUp)
 	return queuedEvents, nil
 }
 

@@ -10,10 +10,14 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"google.golang.org/protobuf/proto"
 
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
+	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2/triggers"
 )
 
@@ -203,6 +207,37 @@ func TestPluginMetrics_DepthOfAnOrgThatEmpties(t *testing.T) {
 	m.mu.Lock()
 	assert.Empty(t, m.depthOrgs, "orgs at zero are not tracked, so the set is bounded by the orgs with events")
 	m.mu.Unlock()
+}
+
+// TestPluginMetrics_CaughtUp asserts that commitState counts the events it removes from the local queue only because
+// they were decided in rounds this node skipped, and not those decided in the round it is committing.
+func TestPluginMetrics_CaughtUp(t *testing.T) {
+	t.Parallel()
+
+	lggr := logger.Test(t)
+	q, blobs, kv := newCentralQueue(t, 100, lggr), &memBlobs{}, memKV{}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		require.NoError(t, q.Put(t.Context(), triggers.CoordinatedEvent{
+			WorkflowID: testWF, TriggerCapID: "trigger@1.0.0", ObservedAt: time.Unix(1, 0), Deadline: time.Unix(5000, 0),
+			Event: capabilities.TriggerResponse{Event: capabilities.TriggerEvent{ID: id}},
+		}))
+	}
+	c := newCommitPlugin(t, &recCoordinator{}, q, blobs)
+	m, reader := readerMetrics(t)
+	c.metrics = m
+
+	seedKV(t, kv, blobs, []string{"a"}, nil) // a is decided in this round
+	decided, err := proto.Marshal(&queuepb.DecidedEvents{Events: []*queuepb.DecidedEvent{
+		dEvent(execIDOf(t, "a"), 5000), dEvent(execIDOf(t, "b"), 5000), dEvent(execIDOf(t, "missing"), 5000),
+	}})
+	require.NoError(t, err)
+	kv[decidedEventsKey] = decided
+
+	require.NoError(t, c.Committed(t.Context(), 1, kv))
+	stats, err := q.Stats(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), stats.Len, "a and b leave the queue, c and d stay")
+	assert.Equal(t, int64(1), total(t, reader, "caught_up_events_total", nil), "only b was decided in a skipped round")
 }
 
 func TestMetricViews(t *testing.T) {
