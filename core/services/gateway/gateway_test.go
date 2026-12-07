@@ -608,10 +608,8 @@ func TestGateway_ProcessRequest_HandlerError(t *testing.T) {
 	require.Equal(t, 400, statusCode)
 }
 
-// TestGateway_ProcessRequest_UnsupportedMethodMetricLabel verifies that caller-chosen methods
-// the routed handler does not list in Methods() are recorded under one method label per
-// service (or legacy DON ID), so they cannot create unbounded metric series, and that the
-// original method name is logged.
+// TestGateway_ProcessRequest_UnsupportedMethodMetricLabel checks that methods a handler doesn't
+// list in Methods() are recorded as "<service>.unsupported" and logged by name.
 func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 	t.Parallel()
 
@@ -657,7 +655,7 @@ func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 		"workflows.execute":     1,
 		"workflows.unsupported": 1,
 		"request":               1,
-		"testDON.unsupported":   2, // "legacy.anything" through the service name -> DON ID fallback, and "made_up"
+		"testDON.unsupported":   2, // "legacy.anything" (service name -> DON ID fallback) and "made_up"
 	}
 	for _, method := range vaulttypes.Methods {
 		wantCounts[method] = 1
@@ -674,8 +672,8 @@ func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 	require.ElementsMatch(t, slices.Concat(unsupportedVaultMethods, []string{"workflows.debug", "legacy.anything", "made_up"}), loggedMethods)
 }
 
-// userMsgCountsByMethod returns the platform_gateway_user_msgs_handled_total count per method label,
-// after checking that the user message duration histogram carries the same method labels.
+// userMsgCountsByMethod returns the user message count per method label, and checks that the
+// duration histogram has the same labels.
 func userMsgCountsByMethod(t *testing.T, resourceMetrics metricdata.ResourceMetrics) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}

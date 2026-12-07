@@ -65,8 +65,7 @@ type gateway struct {
 	gMetrics              *monitoring.GatewayMetrics
 	lggr                  logger.Logger
 
-	// Methods each handler supports, keyed like handlers and serviceToMultiHandler.
-	// Handlers are fixed once the gateway is built, so these are computed once rather than per request.
+	// Supported methods per handler, computed once in NewGateway.
 	donIDToMethods       map[string]methodSet
 	serviceNameToMethods map[string]methodSet
 }
@@ -192,7 +191,7 @@ func NewGateway(codec api.Codec, httpServer gw_net.HTTPServer, handlers map[stri
 
 type methodSet map[string]struct{}
 
-// supportedMethods returns the methods each handler supports, as given by its Methods(), under the handler's key.
+// supportedMethods maps each handler key to its handler's Methods().
 func supportedMethods(handlersByKey map[string]handlers.Handler) map[string]methodSet {
 	methodsByKey := make(map[string]methodSet, len(handlersByKey))
 	for key, handler := range handlersByKey {
@@ -322,15 +321,10 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 	return response.RawResponse, api.ToHTTPErrorCode(response.ErrorCode)
 }
 
-// unsupportedMethodLabelSuffix follows the service name (or legacy DON ID) in the method label
-// recorded on user message metrics for a method its handler does not support, e.g. "vault.unsupported".
 const unsupportedMethodLabelSuffix = ".unsupported"
 
-// userMsgMetricMethod returns the method label to record on user message metrics.
-// Callers choose the method name, so recording methods the handler does not support as-is
-// would let anyone create an unbounded number of metric series. Those are collapsed into
-// one label per handler key, which comes from gateway config, and the original name is
-// logged so it can still be traced.
+// userMsgMetricMethod returns the metric label for a user method. Methods the handler doesn't
+// support become "<handlerKey>.unsupported", so callers can't create unbounded metric series.
 func (g *gateway) userMsgMetricMethod(handlerKey string, handlerMethods methodSet, method string, requestID string) string {
 	if _, ok := handlerMethods[method]; ok {
 		return method
