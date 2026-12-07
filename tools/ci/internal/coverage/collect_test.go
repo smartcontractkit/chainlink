@@ -293,7 +293,7 @@ func TestFetchCollectionDiffDoesNotCheckoutTarget(t *testing.T) {
 	head := strings.TrimSpace(runGitTest(t, remoteRepo, "rev-parse", "HEAD"))
 
 	trusted := filepath.Join(t.TempDir(), "trusted")
-	cmd := exec.Command("git", "clone", "--branch", "develop", "--single-branch", remoteRepo, trusted)
+	cmd := exec.CommandContext(t.Context(), "git", "clone", "--branch", "develop", "--single-branch", remoteRepo, trusted)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
@@ -394,7 +394,7 @@ func makeTestCovdata(t *testing.T) string {
 	writeTestFile(t, filepath.Join(moduleDir, "fixture.go"), "package coveragefixture\n\nfunc Value() int { return 1 }\n")
 	writeTestFile(t, filepath.Join(moduleDir, "fixture_test.go"), "package coveragefixture\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) { if Value() != 1 { t.Fatal() } }\n")
 	covdata := t.TempDir()
-	cmd := exec.Command("go", "test", "-cover", "-args", "-test.gocoverdir="+covdata)
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-cover", "-args", "-test.gocoverdir="+covdata) //nolint:gosec // fixed Go command with a test-owned temp directory
 	cmd.Dir = moduleDir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("create coverage fixture: %v\n%s", err, output)
@@ -425,7 +425,7 @@ func writeTestFile(t *testing.T, path, content string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil { //nolint:gosec // test paths are beneath t.TempDir
 		t.Fatal(err)
 	}
 }

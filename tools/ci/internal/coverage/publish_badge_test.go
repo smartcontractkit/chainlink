@@ -21,7 +21,7 @@ func TestPublishBadgeCreatesAndUpdatesOrphanBranch(t *testing.T) {
 	remote := filepath.Join(root, "remote.git")
 	repo := filepath.Join(root, "repo")
 	for _, args := range [][]string{{"init", "--bare", remote}, {"init", repo}} {
-		cmd := exec.Command("git", args...)
+		cmd := exec.CommandContext(t.Context(), "git", args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -58,7 +58,7 @@ func TestPublishBadgeCreatesAndUpdatesOrphanBranch(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("first publish changed=%v err=%v", changed, err)
 	}
-	cmd := exec.Command("git", "--git-dir", remote, "show", "coverage:latest/report.json")
+	cmd := exec.CommandContext(t.Context(), "git", "--git-dir", remote, "show", "coverage:latest/report.json")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "\"one\"") {
 		t.Fatalf("published state=%s err=%v", out, err)
@@ -72,7 +72,7 @@ func TestPublishBadgeCreatesAndUpdatesOrphanBranch(t *testing.T) {
 		t.Fatal("unchanged badge should not create a commit")
 	}
 
-	if err := os.WriteFile(state, []byte("{\"sha\":\"two\"}\n"), 0o600); err != nil {
+	if err = os.WriteFile(state, []byte("{\"sha\":\"two\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	opts.SHA = "two"

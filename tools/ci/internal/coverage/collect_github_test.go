@@ -20,10 +20,10 @@ func TestRunsForCommitAndDownloadArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := entry.Write([]byte("coverage")); err != nil {
+	if _, err = entry.Write([]byte("coverage")); err != nil {
 		t.Fatal(err)
 	}
-	if err := zw.Close(); err != nil {
+	if err = zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,7 +53,7 @@ func TestRunsForCommitAndDownloadArtifact(t *testing.T) {
 		t.Fatalf("unexpected runs: %+v", runs)
 	}
 	destination := filepath.Join(t.TempDir(), "artifact")
-	if err := client.DownloadArtifact(context.Background(), Artifact{ID: 10, Name: "coverage-unit"}, destination); err != nil {
+	if err = client.DownloadArtifact(context.Background(), Artifact{ID: 10, Name: "coverage-unit"}, destination); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(destination, "nested", "covmeta.test"))
@@ -71,7 +71,7 @@ func TestDownloadArtifactRejectsZipSlip(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = entry.Write([]byte("bad"))
-	if err := zw.Close(); err != nil {
+	if err = zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

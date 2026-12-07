@@ -91,6 +91,7 @@ func TestGenerateBadgeFallsBackToGlobalAndUsesColorThresholds(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			reportPath := filepath.Join(dir, "any.json")
 			svgPath := filepath.Join(dir, "badge.svg")
@@ -99,7 +100,7 @@ func TestGenerateBadgeFallsBackToGlobalAndUsesColorThresholds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(reportPath, data, 0o600); err != nil {
+			if err = os.WriteFile(reportPath, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			state, err := GenerateBadge(BadgeOptions{ReportPath: reportPath, SVGPath: svgPath, StatePath: statePath, Now: time.Unix(0, 0)})
@@ -145,6 +146,7 @@ func TestGenerateBadgeValidatesRequiredPaths(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := GenerateBadge(test.opts); err == nil {
 				t.Fatal("GenerateBadge returned nil error")
 			}
@@ -164,7 +166,7 @@ func TestFullReportGuard(t *testing.T) {
 		t.Fatal("empty directory reported as full")
 	}
 	for _, name := range []string{"unit.txt", "integration.txt", "e2e.txt"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("coverage"), 0o600); err != nil {
+		if err = os.WriteFile(filepath.Join(dir, name), []byte("coverage"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,7 +177,7 @@ func TestFullReportGuard(t *testing.T) {
 	if full {
 		t.Fatal("report without any.json reported as full")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "any.json"), []byte(`{}`), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "any.json"), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	full, err = FullReport(dir)

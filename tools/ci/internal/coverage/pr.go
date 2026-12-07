@@ -61,8 +61,8 @@ func RunPR(ctx context.Context, opts PROptions) (result PRResult, retErr error) 
 	} else if !filepath.IsAbs(opts.OutDir) {
 		opts.OutDir = filepath.Join(opts.RepoRoot, opts.OutDir)
 	}
-	clean, err := filepath.Abs(opts.OutDir)
-	if err != nil || clean == opts.RepoRoot || clean == string(filepath.Separator) {
+	clean, absErr := filepath.Abs(opts.OutDir)
+	if absErr != nil || clean == opts.RepoRoot || clean == string(filepath.Separator) {
 		return result, errors.New("unsafe coverage output directory")
 	}
 	opts.OutDir = clean
@@ -77,12 +77,12 @@ func RunPR(ctx context.Context, opts PROptions) (result PRResult, retErr error) 
 	}
 	writeResult = true
 
-	changedOut, err := commandOutput(ctx, opts.RepoRoot, "git", "diff", "--name-only", "--diff-filter=ACMR", opts.BaseSHA+"..."+opts.HeadSHA, "--", "*.go")
-	if err != nil {
-		return result, fmt.Errorf("list changed Go files: %w", err)
+	changedOut, diffErr := commandOutput(ctx, opts.RepoRoot, "git", "diff", "--name-only", "--diff-filter=ACMR", opts.BaseSHA+"..."+opts.HeadSHA, "--", "*.go")
+	if diffErr != nil {
+		return result, fmt.Errorf("list changed Go files: %w", diffErr)
 	}
 	var changed []string
-	for _, path := range strings.Split(changedOut, "\n") {
+	for path := range strings.SplitSeq(changedOut, "\n") {
 		path = filepath.ToSlash(strings.TrimSpace(path))
 		if productionGoFile(path) {
 			changed = append(changed, path)
@@ -110,9 +110,9 @@ func RunPR(ctx context.Context, opts PROptions) (result PRResult, retErr error) 
 	sort.Strings(moduleNames)
 
 	logPath := filepath.Join(opts.OutDir, "test.log")
-	logFile, err := os.Create(logPath)
-	if err != nil {
-		return result, err
+	logFile, logErr := os.Create(logPath)
+	if logErr != nil {
+		return result, logErr
 	}
 	defer logFile.Close()
 
@@ -143,7 +143,7 @@ func RunPR(ctx context.Context, opts PROptions) (result PRResult, retErr error) 
 		args = append(args, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(packages, ","))
 		args = append(args, packages...)
 		args = append(args, "-args", "-test.gocoverdir="+covDir)
-		cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // arguments are passed without a shell
+		cmd := exec.CommandContext(ctx, "go", args...)
 		cmd.Dir = module
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
@@ -363,7 +363,7 @@ func affectedPackages(ctx context.Context, module string, dirs []string) ([]stri
 		return nil, err
 	}
 	byDir := make(map[string]string)
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		parts := strings.SplitN(line, "\t", 2)
 		if len(parts) == 2 {
 			byDir[filepath.Clean(parts[0])] = parts[1]
@@ -406,7 +406,7 @@ func hasCovdata(root string) bool {
 }
 
 func commandOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // arguments are passed without a shell
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {

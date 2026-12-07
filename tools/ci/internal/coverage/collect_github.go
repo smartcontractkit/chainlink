@@ -3,6 +3,7 @@ package coverage
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 // RunsForCommit lists workflow runs for a commit, newest first.
 func (c *GitHubClient) RunsForCommit(ctx context.Context, sha string) ([]WorkflowRun, error) {
 	if sha == "" {
-		return nil, fmt.Errorf("commit SHA is required")
+		return nil, errors.New("commit SHA is required")
 	}
 	var runs []WorkflowRun
 	seen := 0
@@ -71,11 +72,11 @@ func (c *GitHubClient) DownloadArtifact(ctx context.Context, artifact Artifact, 
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmp, response.Body); err != nil {
-		tmp.Close()
+	if _, err = io.Copy(tmp, response.Body); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err = tmp.Close(); err != nil {
 		return err
 	}
 	archive, err := zip.OpenReader(tmpPath)
@@ -83,41 +84,45 @@ func (c *GitHubClient) DownloadArtifact(ctx context.Context, artifact Artifact, 
 		return fmt.Errorf("open artifact %s: %w", artifact.Name, err)
 	}
 	defer archive.Close()
-	if err := os.MkdirAll(destination, 0o755); err != nil {
+	if err = os.MkdirAll(destination, 0o755); err != nil {
 		return err
 	}
 	root, err := filepath.Abs(destination)
 	if err != nil {
 		return err
 	}
+	const maxArtifactEntrySize = 1 << 30 // 1 GiB per file bounds decompression.
 	for _, entry := range archive.File {
 		path := filepath.Join(root, filepath.Clean(entry.Name))
 		if path != root && !strings.HasPrefix(path, root+string(filepath.Separator)) {
 			return fmt.Errorf("artifact %s contains unsafe path %q", artifact.Name, entry.Name)
 		}
 		if entry.FileInfo().IsDir() {
-			if err := os.MkdirAll(path, 0o755); err != nil {
-				return err
+			if mkdirErr := os.MkdirAll(path, 0o755); mkdirErr != nil {
+				return mkdirErr
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
+		if mkdirErr := os.MkdirAll(filepath.Dir(path), 0o755); mkdirErr != nil {
+			return mkdirErr
 		}
-		input, err := entry.Open()
-		if err != nil {
-			return err
+		input, openErr := entry.Open()
+		if openErr != nil {
+			return openErr
 		}
-		output, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if err != nil {
-			input.Close()
-			return err
+		output, openErr := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if openErr != nil {
+			_ = input.Close()
+			return openErr
 		}
-		_, copyErr := io.Copy(output, input)
+		written, copyErr := io.CopyN(output, input, maxArtifactEntrySize+1)
 		closeErr := output.Close()
 		inputErr := input.Close()
-		if copyErr != nil {
+		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
 			return copyErr
+		}
+		if written > maxArtifactEntrySize {
+			return fmt.Errorf("artifact %s entry %q exceeds the 1 GiB limit", artifact.Name, entry.Name)
 		}
 		if closeErr != nil {
 			return closeErr

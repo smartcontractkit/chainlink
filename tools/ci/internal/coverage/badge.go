@@ -56,7 +56,7 @@ func GenerateBadge(opts BadgeOptions) (BadgeState, error) {
 		return state, fmt.Errorf("read coverage report: %w", err)
 	}
 	var report badgeReport
-	if err := json.Unmarshal(data, &report); err != nil {
+	if err = json.Unmarshal(data, &report); err != nil {
 		return state, fmt.Errorf("decode coverage report: %w", err)
 	}
 
@@ -85,7 +85,7 @@ func GenerateBadge(opts BadgeOptions) (BadgeState, error) {
 	value := fmt.Sprintf("%.1f%%", percent)
 	color := badgeColor(percent)
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="160" height="20" role="img" aria-label="coverage: %s"><rect width="160" height="20" rx="3" fill="#555"/><rect x="80" width="80" height="20" rx="3" fill="%s"/><rect x="80" width="4" height="20" fill="%s"/><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11"><text x="40" y="14">coverage</text><text x="120" y="14">%s</text></g></svg>`, value, color, color, value) + "\n"
-	if err := os.WriteFile(opts.SVGPath, []byte(svg), 0o644); err != nil {
+	if err = os.WriteFile(opts.SVGPath, []byte(svg), 0o600); err != nil {
 		return BadgeState{}, fmt.Errorf("write coverage badge: %w", err)
 	}
 	stateData, err := json.MarshalIndent(state, "", "  ")
@@ -93,7 +93,7 @@ func GenerateBadge(opts BadgeOptions) (BadgeState, error) {
 		return BadgeState{}, fmt.Errorf("encode coverage state: %w", err)
 	}
 	stateData = append(stateData, '\n')
-	if err := os.WriteFile(opts.StatePath, stateData, 0o644); err != nil {
+	if err := os.WriteFile(opts.StatePath, stateData, 0o600); err != nil {
 		return BadgeState{}, fmt.Errorf("write coverage state: %w", err)
 	}
 	return state, nil

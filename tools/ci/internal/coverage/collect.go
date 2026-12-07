@@ -108,9 +108,9 @@ func Collect(ctx context.Context, opts CollectOptions) (CollectResult, error) {
 	if opts.Client == nil {
 		return result, errors.New("collect client is required")
 	}
-	outDir, artifactsDir, err := prepareCollectionDirs(opts)
-	if err != nil {
-		return result, err
+	outDir, artifactsDir, setupErr := prepareCollectionDirs(opts)
+	if setupErr != nil {
+		return result, setupErr
 	}
 	opts.OutDir = outDir
 	opts.ArtifactsDir = artifactsDir
@@ -122,12 +122,12 @@ func Collect(ctx context.Context, opts CollectOptions) (CollectResult, error) {
 
 	var runs []WorkflowRun
 	if opts.Wait {
-		runs, err = waitForCoverageWorkflows(ctx, opts.Client, opts.TargetSHA, opts.WaitTimeout, opts.PollInterval)
+		runs, setupErr = waitForCoverageWorkflows(ctx, opts.Client, opts.TargetSHA, opts.WaitTimeout, opts.PollInterval)
 	} else {
-		runs, err = opts.Client.RunsForCommit(ctx, opts.TargetSHA)
+		runs, setupErr = opts.Client.RunsForCommit(ctx, opts.TargetSHA)
 	}
-	if err != nil {
-		return result, fmt.Errorf("list workflow runs for %s: %w", opts.TargetSHA, err)
+	if setupErr != nil {
+		return result, fmt.Errorf("list workflow runs for %s: %w", opts.TargetSHA, setupErr)
 	}
 	sort.SliceStable(runs, func(i, j int) bool { return runs[i].ID < runs[j].ID })
 
@@ -240,9 +240,9 @@ func Collect(ctx context.Context, opts CollectOptions) (CollectResult, error) {
 	if err := writeCollectionJSON(filepath.Join(outDir, "test-results.json"), result.TestResults); err != nil {
 		return result, err
 	}
-	result.Full, err = FullReport(outDir)
-	if err != nil {
-		return result, fmt.Errorf("check full coverage report: %w", err)
+	result.Full, setupErr = FullReport(outDir)
+	if setupErr != nil {
+		return result, fmt.Errorf("check full coverage report: %w", setupErr)
 	}
 	if err := writeCollectionSummary(outDir, &result); err != nil {
 		return result, err

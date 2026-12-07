@@ -152,7 +152,7 @@ func (c *GitHubClient) LatestNightlyArtifacts(ctx context.Context, branch string
 			// Raw coverage and race data are trusted only from scheduled runs.
 			// Full reports are trusted only from the collector's workflow_run hook;
 			// manual recalculations are not presented as the nightly baseline.
-			if run.Event != "schedule" && !(run.Name == "Coverage Collector" && run.Event == "workflow_run") {
+			if run.Event != "schedule" && (run.Name != "Coverage Collector" || run.Event != "workflow_run") {
 				continue
 			}
 			artifacts, err := c.ArtifactsForRun(ctx, run.ID)

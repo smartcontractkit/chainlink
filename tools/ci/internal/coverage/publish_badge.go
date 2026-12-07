@@ -60,7 +60,7 @@ func PublishBadge(ctx context.Context, opts PublishBadgeOptions) (bool, error) {
 		_, _ = cmd.CombinedOutput()
 	}
 	defer func() {
-		cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", "--force", opts.WorktreeDir)
+		cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", "--force", opts.WorktreeDir) //nolint:gosec // fixed git command; worktree is an explicit CI path
 		cmd.Dir = opts.RepoRoot
 		_, _ = cmd.CombinedOutput()
 	}()
@@ -106,5 +106,5 @@ func copyCoverageFile(source, destination string) error {
 	if !strings.HasSuffix(filepath.Base(source), ".svg") && !strings.HasSuffix(filepath.Base(source), ".json") {
 		return fmt.Errorf("unsupported badge file %q", source)
 	}
-	return os.WriteFile(destination, data, 0o600)
+	return os.WriteFile(destination, data, 0o600) //nolint:gosec // callers fix destinations beneath the badge worktree
 }
