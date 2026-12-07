@@ -19,6 +19,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/orgresolver"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
+	"github.com/smartcontractkit/chainlink-common/pkg/timeutil"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
 	"github.com/smartcontractkit/chainlink/v2/core/config/env"
 	"github.com/smartcontractkit/chainlink/v2/core/services/standardcapabilities/conversions"
@@ -33,6 +34,9 @@ const (
 
 	defaultStartRetryMinDelay = 5 * time.Second
 	defaultStartRetryMaxDelay = time.Minute
+	// startRetryJitter spreads the retries of capabilities that failed together, for
+	// example all capabilities of a node whose database was slow at start.
+	startRetryJitter = timeutil.JitterPct(0.2)
 )
 
 var (
@@ -205,11 +209,13 @@ func (s *StandardCapabilities) initialiseDependencies(capDonID uint32) core.Stan
 
 func (s *StandardCapabilities) Start(ctx context.Context) error {
 	return s.StartOnce("StandardCapabilities", func() error {
-		startFailures, err := newStartFailuresCounter()
-		if err != nil {
-			return fmt.Errorf("failed to create start failures counter: %w", err)
+		if s.startFailures == nil {
+			startFailures, err := newStartFailuresCounter()
+			if err != nil {
+				return fmt.Errorf("failed to create start failures counter: %w", err)
+			}
+			s.startFailures = startFailures
 		}
-		s.startFailures = startFailures
 
 		envVars, err := plugins.ParseEnvFile(env.CapabilitiesPlugin.Env.Get())
 		if err != nil {
@@ -259,7 +265,9 @@ func (s *StandardCapabilities) startUntilReady() {
 	if s.startRetryMaxDelay == 0 {
 		s.startRetryMaxDelay = defaultStartRetryMaxDelay
 	}
-	retryDelay := backoff.Backoff{Min: s.startRetryMinDelay, Max: s.startRetryMaxDelay, Factor: 2, Jitter: true}
+	// The jitter of the backoff package leaves the first delay and a delay at the maximum
+	// without jitter, so startRetryJitter is used.
+	retryDelay := backoff.Backoff{Min: s.startRetryMinDelay, Max: s.startRetryMaxDelay, Factor: 2}
 
 	ctx, cancel := s.stopChan.NewCtx()
 	defer cancel()
@@ -280,8 +288,14 @@ func (s *StandardCapabilities) startUntilReady() {
 			attribute.String("capability_id", s.capabilityID),
 			attribute.String("command", filepath.Base(s.command)),
 		))
-		delay := retryDelay.Duration()
+		delay := startRetryJitter.Apply(retryDelay.Duration())
 		s.log.Warnw("Standard capabilities start failed, will retry", "command", s.command, "attempt", attempt, "retryIn", delay, "newPluginProcess", initialiseCalled)
+
+		// A plugin whose start failed may have added its capabilities already. They
+		// are removed now, not after the wait, so that nothing uses them meanwhile.
+		if initialiseCalled {
+			s.registered.removeAll(s.log, s.registryRemoveTimeout)
+		}
 
 		select {
 		case <-ctx.Done():
@@ -294,6 +308,14 @@ func (s *StandardCapabilities) startUntilReady() {
 		// until now so that its logs and metrics for the failure are exported.
 		if initialiseCalled {
 			s.closePluginLoop()
+		}
+		// Close can arrive during the wait or while the process is stopped. The next
+		// attempt would launch a process that Close then has to wait for. The stop
+		// channel is read, not ctx: ctx is cancelled a moment after the channel closes.
+		select {
+		case <-s.stopChan:
+			return
+		default:
 		}
 	}
 }

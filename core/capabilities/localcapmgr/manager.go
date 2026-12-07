@@ -157,8 +157,8 @@ func (m *localCapabilityManager) Name() string {
 // It starts new capabilities, stops removed ones, and restarts those with changed config.
 // With the cutover on and no offchain payload applied, it leaves running capabilities untouched
 // rather than launching them without config.
-// After Close it does nothing: a registry sync that arrives during shutdown must not start
-// capabilities that nothing will stop.
+// After a Close that returned no error it does nothing: a registry sync that arrives during
+// shutdown must not start capabilities that nothing will stop.
 func (m *localCapabilityManager) Reconcile(
 	ctx context.Context,
 	allMyDONs []registry.DON,

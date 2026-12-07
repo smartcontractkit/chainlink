@@ -15,6 +15,9 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/connectivity"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
@@ -492,6 +495,24 @@ func TestStandardCapabilities_RemovesCapabilitiesBeforeItReplacesThePluginProces
 	require.Equal(t, slices.Concat(wantEvents, []string{"registry remove err=false", "loop2 close"}), loops.recorded())
 }
 
+// The registry entry of a failed start is removed before the wait for the next attempt,
+// so that nothing on the node uses the capability of a plugin whose start failed.
+func TestStandardCapabilities_RemovesCapabilitiesOfAFailedStartBeforeTheRetryDelay(t *testing.T) {
+	t.Parallel()
+	added := readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo("evm:ChainSelector:16015286601757825753@1.0.0", capabilities.CapabilityTypeAction, "test")}
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{adds: added, initialiseErr: errors.New("failed after the capability was added")}}}
+	reg := &recordingRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), loops: loops}
+	std := newStandardCapabilitiesWithFakeLoopsAndRegistry(t, loops, &staticCapDonIDResolver{}, reg)
+	std.startRetryMinDelay = time.Hour
+	std.startRetryMaxDelay = time.Hour
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForEvent(t, loops, "registry remove err=false")
+	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0", "registry add err=false", "registry remove err=false"}, loops.recorded())
+
+	require.NoError(t, std.Close())
+}
+
 func TestStandardCapabilities_CloseStopsRetryingTheStart(t *testing.T) {
 	t.Parallel()
 	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{initialiseErr: errors.New("database timeout")}}}
@@ -512,6 +533,180 @@ func TestStandardCapabilities_CloseStopsRetryingTheStart(t *testing.T) {
 	}
 
 	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0", "loop1 close"}, loops.recorded())
+}
+
+// After a retried start, the health of the job is the answer of the plugin process
+// that the good start ran on.
+func TestStandardCapabilities_HealthFollowsThePluginProcessOfTheGoodStart(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var pluginErr error
+	ready := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return pluginErr
+	}
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{
+		{initialiseErr: errors.New("database timeout")},
+		{ready: ready},
+	}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForStartToFinish(t, std)
+	require.NoError(t, std.HealthReport()[std.Name()])
+
+	mu.Lock()
+	pluginErr = errors.New("connection refused")
+	mu.Unlock()
+	require.ErrorContains(t, std.HealthReport()[std.Name()], "plugin does not answer: connection refused")
+
+	require.NoError(t, std.Close())
+}
+
+// Every failed start attempt is counted, with the capability and the plugin binary.
+func TestStandardCapabilities_CountsFailedStartAttempts(t *testing.T) {
+	t.Parallel()
+	failing := fakePluginLoop{initialiseErr: errors.New("database timeout")}
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{failing, failing, {}}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+	startFailures := countStartFailures(t, std)
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForStartToFinish(t, std)
+
+	require.Equal(t, map[attribute.Set]int64{
+		attribute.NewSet(attribute.String("capability_id", std.capabilityID), attribute.String("command", "binary")): 2,
+	}, startFailures())
+	require.NoError(t, std.Close())
+}
+
+// Close ends an attempt that waits in the plugin. That attempt is not a failed start, and
+// Close returns only after the start goroutine has ended.
+func TestStandardCapabilities_CloseCancelsAStartAttemptInFlight(t *testing.T) {
+	t.Parallel()
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{blocksInitialise: true}}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+	startFailures := countStartFailures(t, std)
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForEvent(t, loops, "loop1 initialise donID=0")
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- std.Close() }()
+	select {
+	case err := <-closeErr:
+		require.NoError(t, err)
+	case <-time.After(tests.WaitTimeout(t)):
+		require.FailNow(t, "Close did not end the start attempt in flight")
+	}
+
+	select {
+	case <-std.readyChan:
+	default:
+		require.FailNow(t, "Close returned before the start goroutine ended")
+	}
+	require.Empty(t, startFailures())
+	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0", "loop1 close"}, loops.recorded())
+}
+
+// Close can arrive while the failed plugin process is stopped. No new process may be
+// launched after it: Close would have to wait for that process.
+func TestStandardCapabilities_CloseWhileThePluginProcessIsReplacedLaunchesNoProcess(t *testing.T) {
+	t.Parallel()
+	stopped := make(chan struct{})
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{
+		{initialiseErr: errors.New("database timeout"), closeGate: stopped},
+		{},
+	}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForEvent(t, loops, "loop1 close")
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- std.Close() }()
+	tests.RequireSignal(t, std.stopChan, "Close did not signal the stop")
+	close(stopped)
+	select {
+	case err := <-closeErr:
+		require.NoError(t, err)
+	case <-time.After(tests.WaitTimeout(t)):
+		require.FailNow(t, "Close did not return")
+	}
+
+	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0", "loop1 close"}, loops.recorded())
+}
+
+// A plugin process that cannot be launched is not kept: the next attempt launches a new one.
+func TestStandardCapabilities_DoesNotKeepAPluginProcessThatFailedToLaunch(t *testing.T) {
+	t.Parallel()
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{
+		{initialiseErr: errors.New("database timeout")},
+		{startErr: errors.New("exec failed")},
+		{},
+	}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForStartToFinish(t, std)
+	require.NoError(t, std.Ready())
+
+	wantEvents := []string{
+		"loop1 start", "loop1 initialise donID=0", "loop1 close",
+		"loop2 start",
+		"loop3 start", "loop3 initialise donID=0", "loop3 infos",
+	}
+	require.Equal(t, wantEvents, loops.recorded())
+
+	require.NoError(t, std.Close())
+	require.Equal(t, slices.Concat(wantEvents, []string{"loop3 close"}), loops.recorded())
+}
+
+// The delay before a retry differs between capabilities from the first retry on, and
+// also when the delay has reached its maximum.
+func TestStartRetryJitter(t *testing.T) {
+	t.Parallel()
+	for _, delay := range []time.Duration{defaultStartRetryMinDelay, defaultStartRetryMaxDelay} {
+		seen := map[time.Duration]struct{}{}
+		for range 50 {
+			got := startRetryJitter.Apply(delay)
+			require.InDelta(t, float64(delay), float64(got), 0.2*float64(delay))
+			seen[got] = struct{}{}
+		}
+		require.Greater(t, len(seen), 10, "retries after %s must be spread", delay)
+	}
+}
+
+// countStartFailures gives std a counter that the test can read, and returns the read.
+func countStartFailures(t *testing.T, std *StandardCapabilities) func() map[attribute.Set]int64 {
+	t.Helper()
+	reader := sdkmetric.NewManualReader()
+	counter, err := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test").
+		Int64Counter("platform_standard_capability_start_failures_total")
+	require.NoError(t, err)
+	std.startFailures = counter
+	return func() map[attribute.Set]int64 {
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &rm))
+		counts := map[attribute.Set]int64{}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok)
+				for _, dp := range sum.DataPoints {
+					counts[dp.Attributes] = dp.Value
+				}
+			}
+		}
+		return counts
+	}
+}
+
+func waitForEvent(t *testing.T, loops *fakePluginLoops, event string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return slices.Contains(loops.recorded(), event) },
+		tests.WaitTimeout(t), time.Millisecond, "no event %q", event)
 }
 
 func newStandardCapabilitiesWithFakeLoops(t *testing.T, loops *fakePluginLoops, resolver CapDonIDResolver) *StandardCapabilities {
@@ -610,23 +805,38 @@ type fakePluginLoop struct {
 	loops *fakePluginLoops
 	id    int
 
+	startErr      error
 	initialiseErr error
 	infosErr      error
 	// adds is added to the registry in Initialise, as a plugin does.
 	adds capabilities.BaseCapability
+	// blocksInitialise makes Initialise wait until its context is done.
+	blocksInitialise bool
+	// closeGate, when set, makes Close wait until the channel is closed.
+	closeGate chan struct{}
+	// ready, when set, is the answer of Ready.
+	ready func() error
 }
 
 func (l *fakePluginLoop) Start(context.Context) error {
 	l.loops.record(l.id, "start")
-	return nil
+	return l.startErr
 }
 
 func (l *fakePluginLoop) Close() error {
 	l.loops.record(l.id, "close")
+	if l.closeGate != nil {
+		<-l.closeGate
+	}
 	return nil
 }
 
-func (l *fakePluginLoop) Ready() error { return nil }
+func (l *fakePluginLoop) Ready() error {
+	if l.ready != nil {
+		return l.ready()
+	}
+	return nil
+}
 
 func (l *fakePluginLoop) Name() string { return fmt.Sprintf("loop%d", l.id) }
 
@@ -634,8 +844,12 @@ func (l *fakePluginLoop) HealthReport() map[string]error {
 	return map[string]error{l.Name(): nil}
 }
 
-func (l *fakePluginLoop) Initialise(_ context.Context, dependencies core.StandardCapabilitiesDependencies) error {
+func (l *fakePluginLoop) Initialise(ctx context.Context, dependencies core.StandardCapabilitiesDependencies) error {
 	l.loops.record(l.id, fmt.Sprintf("initialise donID=%d", dependencies.CapabilityDonID))
+	if l.blocksInitialise {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if l.adds != nil {
 		if err := dependencies.CapabilityRegistry.Add(context.Background(), l.adds); err != nil {
 			return err
