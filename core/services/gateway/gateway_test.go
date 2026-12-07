@@ -434,6 +434,7 @@ func newGatewayWithMockHandler(t *testing.T) (gateway.Gateway, *handlermocks.Han
 	httpServer := netmocks.NewHTTPServer(t)
 	httpServer.On("SetHTTPRequestHandler", mock.Anything).Return(nil)
 	handler := handlermocks.NewHandler(t)
+	handler.On("Methods").Return([]string{"request", "testDON"})
 	handlersObj := map[string]handlers.Handler{
 		"testDON": handler,
 	}
@@ -607,10 +608,11 @@ func TestGateway_ProcessRequest_HandlerError(t *testing.T) {
 	require.Equal(t, 400, statusCode)
 }
 
-// TestGateway_ProcessRequest_UnsupportedVaultMethodMetricLabel verifies that caller-chosen
-// vault methods the gateway does not support are recorded under a single method label,
-// so they cannot create unbounded metric series, and that the original name is logged.
-func TestGateway_ProcessRequest_UnsupportedVaultMethodMetricLabel(t *testing.T) {
+// TestGateway_ProcessRequest_UnsupportedMethodMetricLabel verifies that caller-chosen methods
+// the routed handler does not list in Methods() are recorded under one method label per
+// service (or legacy DON ID), so they cannot create unbounded metric series, and that the
+// original method name is logged.
+func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 	t.Parallel()
 
 	reader := sdkmetric.NewManualReader()
@@ -619,31 +621,45 @@ func TestGateway_ProcessRequest_UnsupportedVaultMethodMetricLabel(t *testing.T) 
 	gMetrics, err := monitoring.NewGatewayMetrics(meterProvider.Meter("gateway-test"))
 	require.NoError(t, err)
 
-	handler := handlermocks.NewHandler(t)
-	handler.On("HandleJSONRPCUserMessage", mock.Anything, mock.Anything, mock.Anything).Return(nil).Run(func(args mock.Arguments) {
-		request := args.Get(1).(jsonrpc.Request[json.RawMessage])
+	respond := func(args mock.Arguments) {
 		callback := args.Get(2).(handlers.Callback)
-		errorCode := api.NoError
-		if strings.HasPrefix(request.Method, "vault") && !slices.Contains(vaulttypes.Methods, request.Method) {
-			errorCode = api.UnsupportedMethodError
-		}
-		require.NoError(t, callback.SendResponse(handlers.UserCallbackPayload{RawResponse: []byte(`{}`), ErrorCode: errorCode}))
-	})
+		require.NoError(t, callback.SendResponse(handlers.UserCallbackPayload{RawResponse: []byte(`{}`), ErrorCode: api.NoError}))
+	}
+	newHandler := func(methods []string) handlers.Handler {
+		handler := handlermocks.NewHandler(t)
+		handler.On("Methods").Return(methods)
+		handler.On("HandleJSONRPCUserMessage", mock.Anything, mock.Anything, mock.Anything).Return(nil).Run(respond).Maybe()
+		handler.On("HandleLegacyUserMessage", mock.Anything, mock.Anything, mock.Anything).Return(nil).Run(respond).Maybe()
+		return handler
+	}
 
 	httpServer := netmocks.NewHTTPServer(t)
 	httpServer.On("SetHTTPRequestHandler", mock.Anything).Return(nil)
 	lggr, logs := logger.TestObserved(t, zapcore.WarnLevel)
-	serviceToHandler := map[string]handlers.Handler{"vault": handler, "workflows": handler}
-	gw := gateway.NewGateway(&api.JSONRPCCodec{}, httpServer, nil, nil, serviceToHandler, nil, gMetrics, lggr)
+	serviceToHandler := map[string]handlers.Handler{
+		"vault":     newHandler(vaulttypes.Methods),
+		"workflows": newHandler([]string{"workflows.execute"}),
+	}
+	legacyHandlers := map[string]handlers.Handler{"testDON": newHandler([]string{"request"})}
+	gw := gateway.NewGateway(&api.JSONRPCCodec{}, httpServer, legacyHandlers, map[string]string{"legacy": "testDON"}, serviceToHandler, nil, gMetrics, lggr)
 
 	unsupportedVaultMethods := []string{"vault.ListSecrets", "vault.secrets.rotate", "vault.secrets.get", "vault"}
-	requestedMethods := append(slices.Clone(vaulttypes.Methods), unsupportedVaultMethods...)
-	requestedMethods = append(requestedMethods, "workflows.execute")
-	for i, method := range requestedMethods {
+	jsonRPCMethods := append(slices.Clone(vaulttypes.Methods), unsupportedVaultMethods...)
+	jsonRPCMethods = append(jsonRPCMethods, "workflows.execute", "workflows.debug", "legacy.anything")
+	for i, method := range jsonRPCMethods {
 		gw.ProcessRequest(t.Context(), newJSONRpcRequest(t, fmt.Sprintf("req-%d", i), method, []byte(`{}`)), "")
 	}
+	for i, method := range []string{"request", "made_up"} {
+		gw.ProcessRequest(t.Context(), newSignedLegacyRequest(t, fmt.Sprintf("legacy-%d", i), method, "testDON", []byte{}), "")
+	}
 
-	wantCounts := map[string]int64{"vault.UnSupported": int64(len(unsupportedVaultMethods)), "workflows.execute": 1}
+	wantCounts := map[string]int64{
+		"vault.UnSupported":     int64(len(unsupportedVaultMethods)),
+		"workflows.execute":     1,
+		"workflows.UnSupported": 1,
+		"request":               1,
+		"testDON.UnSupported":   2, // "legacy.anything" through the service name -> DON ID fallback, and "made_up"
+	}
 	for _, method := range vaulttypes.Methods {
 		wantCounts[method] = 1
 	}
@@ -651,12 +667,12 @@ func TestGateway_ProcessRequest_UnsupportedVaultMethodMetricLabel(t *testing.T) 
 	require.NoError(t, reader.Collect(t.Context(), &resourceMetrics))
 	require.Equal(t, wantCounts, userMsgCountsByMethod(t, resourceMetrics))
 
-	unsupportedLogs := logs.FilterMessage("recording unsupported vault method as vault.UnSupported").All()
+	unsupportedLogs := logs.FilterMessageSnippet("recording unsupported method under metric label").All()
 	loggedMethods := make([]string, 0, len(unsupportedLogs))
 	for _, entry := range unsupportedLogs {
 		loggedMethods = append(loggedMethods, entry.ContextMap()["method"].(string))
 	}
-	require.ElementsMatch(t, unsupportedVaultMethods, loggedMethods)
+	require.ElementsMatch(t, append(unsupportedVaultMethods, "workflows.debug", "legacy.anything", "made_up"), loggedMethods)
 }
 
 // userMsgCountsByMethod returns the platform_gateway_user_msgs_handled_total count per method label,

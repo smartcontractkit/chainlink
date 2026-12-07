@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
-	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/api"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers"
@@ -66,6 +64,11 @@ type gateway struct {
 	connMgr               ConnectionManager
 	gMetrics              *monitoring.GatewayMetrics
 	lggr                  logger.Logger
+
+	// Methods each handler supports, keyed like handlers and serviceToMultiHandler.
+	// Handlers are fixed once the gateway is built, so these are computed once rather than per request.
+	donIDToMethods       map[string]methodSet
+	serviceNameToMethods map[string]methodSet
 }
 
 func NewGatewayFromConfig(cfg *config.GatewayConfig, handlerFactory HandlerFactory, lggr logger.Logger, lf limits.Factory) (Gateway, error) {
@@ -180,9 +183,26 @@ func NewGateway(codec api.Codec, httpServer gw_net.HTTPServer, handlers map[stri
 		connMgr:               connMgr,
 		gMetrics:              gMetrics,
 		lggr:                  logger.Named(lggr, "Gateway"),
+		donIDToMethods:        supportedMethods(handlers),
+		serviceNameToMethods:  supportedMethods(serviceToMultiHandler),
 	}
 	httpServer.SetHTTPRequestHandler(gw)
 	return gw
+}
+
+type methodSet map[string]struct{}
+
+// supportedMethods returns the methods each handler supports, as given by its Methods(), under the handler's key.
+func supportedMethods(handlersByKey map[string]handlers.Handler) map[string]methodSet {
+	methodsByKey := make(map[string]methodSet, len(handlersByKey))
+	for key, handler := range handlersByKey {
+		methods := methodSet{}
+		for _, method := range handler.Methods() {
+			methods[method] = struct{}{}
+		}
+		methodsByKey[key] = methods
+	}
+	return methodsByKey
 }
 
 func (g *gateway) Start(ctx context.Context) error {
@@ -238,16 +258,19 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 	isLegacyRequest := false
 	var h handlers.Handler
 	var handlerKey string
+	var handlerMethods methodSet
 	if msg == nil || msg.Body.DonID == "" {
 		serviceName := jsonRequest.ServiceName()
 		if handler, ok := g.serviceToMultiHandler[serviceName]; ok {
 			h = handler
 			handlerKey = serviceName
+			handlerMethods = g.serviceNameToMethods[serviceName]
 		} else if donID, ok := g.serviceNameToDonID[serviceName]; ok {
 			// Fallback to legacy service name -> DON ID mapping
 			if handler, ok := g.handlers[donID]; ok {
 				h = handler
 				handlerKey = donID
+				handlerMethods = g.donIDToMethods[donID]
 			}
 		}
 		if h == nil {
@@ -265,6 +288,7 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 		if !ok {
 			return newError(jsonRequest.ID, api.UnsupportedDONIdError, "Unsupported DON ID: "+handlerKey)
 		}
+		handlerMethods = g.donIDToMethods[handlerKey]
 	}
 
 	startTime := time.Now()
@@ -283,7 +307,7 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 
 	response, err := callback.Wait(ctx)
 	duration := time.Since(startTime)
-	metricMethod := g.userMsgMetricMethod(method, jsonRequest.ID)
+	metricMethod := g.userMsgMetricMethod(handlerKey, handlerMethods, method, jsonRequest.ID)
 	if err != nil {
 		response := api.RequestTimeoutError
 		g.gMetrics.RecordUserMsgHandlerDuration(ctx, metricMethod, response.String(), duration)
@@ -298,24 +322,22 @@ func (g *gateway) ProcessRequest(ctx context.Context, rawRequest []byte, auth st
 	return response.RawResponse, api.ToHTTPErrorCode(response.ErrorCode)
 }
 
-const (
-	vaultServiceName = "vault"
-	// vaultUnsupportedMethodLabel is the method label recorded on user message metrics
-	// for any vault method the gateway does not support.
-	vaultUnsupportedMethodLabel = "vault.UnSupported"
-)
+// unsupportedMethodLabelSuffix follows the service name (or legacy DON ID) in the method label
+// recorded on user message metrics for a method its handler does not support, e.g. "vault.UnSupported".
+const unsupportedMethodLabelSuffix = ".UnSupported"
 
 // userMsgMetricMethod returns the method label to record on user message metrics.
-// Callers choose the method name, so recording unknown vault methods as-is would let
-// anyone create an unbounded number of metric series. Those are collapsed into
-// vaultUnsupportedMethodLabel, and the original name is logged so it can still be traced.
-func (g *gateway) userMsgMetricMethod(method string, requestID string) string {
-	serviceName, _, _ := strings.Cut(method, ".")
-	if serviceName != vaultServiceName || slices.Contains(vaulttypes.Methods, method) {
+// Callers choose the method name, so recording methods the handler does not support as-is
+// would let anyone create an unbounded number of metric series. Those are collapsed into
+// one label per handler key, which comes from gateway config, and the original name is
+// logged so it can still be traced.
+func (g *gateway) userMsgMetricMethod(handlerKey string, handlerMethods methodSet, method string, requestID string) string {
+	if _, ok := handlerMethods[method]; ok {
 		return method
 	}
-	g.lggr.Warnw("recording unsupported vault method as "+vaultUnsupportedMethodLabel, "method", method, "requestID", requestID)
-	return vaultUnsupportedMethodLabel
+	label := handlerKey + unsupportedMethodLabelSuffix
+	g.lggr.Warnw("recording unsupported method under metric label "+label, "method", method, "handler", handlerKey, "requestID", requestID)
+	return label
 }
 
 func newError(id string, errCode api.ErrorCode, errMsg string) ([]byte, int) {
