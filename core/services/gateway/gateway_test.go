@@ -644,8 +644,7 @@ func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 	gw := gateway.NewGateway(&api.JSONRPCCodec{}, httpServer, legacyHandlers, map[string]string{"legacy": "testDON"}, serviceToHandler, nil, gMetrics, lggr)
 
 	unsupportedVaultMethods := []string{"vault.ListSecrets", "vault.secrets.rotate", "vault.secrets.get", "vault"}
-	jsonRPCMethods := append(slices.Clone(vaulttypes.Methods), unsupportedVaultMethods...)
-	jsonRPCMethods = append(jsonRPCMethods, "workflows.execute", "workflows.debug", "legacy.anything")
+	jsonRPCMethods := slices.Concat(vaulttypes.Methods, unsupportedVaultMethods, []string{"workflows.execute", "workflows.debug", "legacy.anything"})
 	for i, method := range jsonRPCMethods {
 		gw.ProcessRequest(t.Context(), newJSONRpcRequest(t, fmt.Sprintf("req-%d", i), method, []byte(`{}`)), "")
 	}
@@ -672,7 +671,7 @@ func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
 	for _, entry := range unsupportedLogs {
 		loggedMethods = append(loggedMethods, entry.ContextMap()["method"].(string))
 	}
-	require.ElementsMatch(t, append(unsupportedVaultMethods, "workflows.debug", "legacy.anything", "made_up"), loggedMethods)
+	require.ElementsMatch(t, slices.Concat(unsupportedVaultMethods, []string{"workflows.debug", "legacy.anything", "made_up"}), loggedMethods)
 }
 
 // userMsgCountsByMethod returns the platform_gateway_user_msgs_handled_total count per method label,
