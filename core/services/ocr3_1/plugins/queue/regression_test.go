@@ -265,7 +265,7 @@ func TestStateTransitionRespectsKVLimits(t *testing.T) {
 		const maxTotalBytes = 256 << 10 // 256 KiB: valid under queuepb.ValidateConfig
 		cfgLimits := ocr3_1types.ReportingPluginLimits{
 			MaxObservationBytes:                             ocr3_1types.MaxMaxObservationBytes,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         numKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          maxTotalBytes,
 			MaxBlobPayloadBytes:                             ocr3_1types.MaxMaxBlobPayloadBytes,
 			MaxPerOracleUnexpiredBlobCount:                  1000,
@@ -344,7 +344,7 @@ func TestStateTransitionRespectsKVLimits(t *testing.T) {
 		const maxTotalBytes = 200 << 10 // 200 KiB: valid under queuepb.ValidateConfig
 		cfgLimits := ocr3_1types.ReportingPluginLimits{
 			MaxObservationBytes:                             ocr3_1types.MaxMaxObservationBytes,
-			MaxKeyValueModifiedKeys:                         4,
+			MaxKeyValueModifiedKeys:                         numKVKeys,
 			MaxKeyValueModifiedKeysPlusValuesBytes:          maxTotalBytes,
 			MaxBlobPayloadBytes:                             ocr3_1types.MaxMaxBlobPayloadBytes,
 			MaxPerOracleUnexpiredBlobCount:                  1000,

@@ -91,7 +91,7 @@ func TestConsensusQueuePluginFactory_NewReportingPlugin(t *testing.T) {
 		small, err := proto.Marshal(&queuepb.ReportingPluginConfig{
 			Limits: &queuepb.ReportingPluginLimits{
 				MaxObservationBytes:                             1024,
-				MaxKeyValueModifiedKeys:                         4,
+				MaxKeyValueModifiedKeys:                         queuelimits.NumKVKeys,
 				MaxKeyValueModifiedKeysPlusValuesBytes:          10 * 1024 * 1024,
 				MaxBlobPayloadBytes:                             5 * 1024 * 1024,
 				MaxPerOracleUnexpiredBlobCumulativePayloadBytes: 100 * 1024 * 1024,
@@ -189,7 +189,7 @@ func (n noopQueue) Sorted(context.Context, int, int) iter.Seq2[[]byte, *pb.Coord
 	return nil
 }
 
-func (n noopQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) {}
+func (n noopQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) int { return 0 }
 
 func newCoordinatedEvent(t testing.TB, wf, eventID string) (hash []byte, event *pb.CoordinatedEvent) {
 	t.Helper()
@@ -987,6 +987,37 @@ func TestStateTransition_QuorumInOneRound(t *testing.T) {
 	assert.Empty(t, loadState(t, kv).observedEvents)
 }
 
+// TestStateTransition_RemembersDecidedEvents asserts that an event stays in the decided events after it leaves the
+// consensus events, so a node that skipped the deciding round can still drop it, and that it goes once it expires.
+func TestStateTransition_RemembersDecidedEvents(t *testing.T) {
+	t.Parallel()
+
+	c := newSTPlugin(t)
+	kv := memKV{}
+	e := mkEvents(t, 1, 2000)
+	decided := func() []string {
+		events, _, err := readDecidedEvents(kv)
+		require.NoError(t, err)
+		return decidedIDs(events)
+	}
+
+	// round 1: decided
+	require.NoError(t, stateTransition(t, c, kv,
+		ao(t, 0, nodeObs(t, stdNode, e...)), ao(t, 1, nodeObs(t, stdNode, e...)), ao(t, 2, nodeObs(t, stdNode, e...))))
+	assert.Equal(t, []string{execIDOf(t, "evt-00")}, consensusIDs(t, kv))
+	assert.Equal(t, []string{execIDOf(t, "evt-00")}, decided())
+
+	// round 2: gone from the consensus events, still decided
+	require.NoError(t, stateTransition(t, c, kv, ao(t, 0, nodeObs(t, stdNode)), ao(t, 1, nodeObs(t, stdNode)), ao(t, 2, nodeObs(t, stdNode))))
+	assert.Empty(t, consensusIDs(t, kv))
+	assert.Equal(t, []string{execIDOf(t, "evt-00")}, decided())
+
+	// round 3: the median expiration passes its deadline, and the key goes
+	expired := nodeOpts{capacity: 10, wfCaps: map[string]uint32{testWF: 10}, expiration: 2001}
+	require.NoError(t, stateTransition(t, c, kv, ao(t, 0, nodeObs(t, expired)), ao(t, 1, nodeObs(t, expired)), ao(t, 2, nodeObs(t, expired))))
+	assert.NotContains(t, kv, decidedEventsKey)
+}
+
 func TestStateTransition_SingleObserverIsIgnored(t *testing.T) {
 	t.Parallel()
 
@@ -1315,12 +1346,14 @@ func (q *recQueue) Sorted(ctx context.Context, limit, maxEventBytes int) iter.Se
 	return q.sliceQueue.Sorted(ctx, limit, maxEventBytes)
 }
 
-func (q *recQueue) Remove(_ context.Context, ids iter.Seq[string]) {
+// Remove records the IDs and, holding no events of its own, reports none removed.
+func (q *recQueue) Remove(_ context.Context, ids iter.Seq[string]) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for id := range ids {
 		q.removed = append(q.removed, id)
 	}
+	return 0
 }
 
 func (q *recQueue) removedIDs() []string {
@@ -1415,7 +1448,7 @@ func TestCommitted(t *testing.T) {
 
 	t.Run("corrupt state is an error and starts nothing", func(t *testing.T) {
 		t.Parallel()
-		for _, key := range []string{consensusEventsKey, queuedEventsKey, blobHandlesKey} {
+		for _, key := range []string{consensusEventsKey, queuedEventsKey, blobHandlesKey, decidedEventsKey} {
 			coord := &recCoordinator{}
 			c := newCommitPlugin(t, coord, &recQueue{}, &memBlobs{})
 			require.Error(t, c.Committed(t.Context(), 1, memKV{key: {0xff, 0xff, 0xff}}), key)
@@ -2658,10 +2691,12 @@ type removalQueue struct {
 	removed []string
 }
 
-func (q *removalQueue) Remove(_ context.Context, executionIDs iter.Seq[string]) {
+// Remove records the IDs and, holding no events of its own, reports none removed.
+func (q *removalQueue) Remove(_ context.Context, executionIDs iter.Seq[string]) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.removed = slices.AppendSeq(q.removed, executionIDs)
+	return 0
 }
 
 func (q *removalQueue) removedIDs() []string {
