@@ -417,54 +417,50 @@ func TestStandardCapabilities_RetriesFailedStartOnNewPluginProcess(t *testing.T)
 	t.Parallel()
 	errNotReady := errors.New("registry not ready")
 
-	for _, tc := range []struct {
-		name       string
-		failing    fakePluginLoop
-		wantEvents []string
-	}{
-		{
-			name:    "Initialise fails",
-			failing: fakePluginLoop{initialiseErr: errNotReady},
-			wantEvents: []string{
-				"loop1 start", "loop1 initialise donID=1", "loop1 close",
-				"loop2 start", "loop2 initialise donID=2", "loop2 close",
-				"loop3 start", "loop3 initialise donID=3", "loop3 infos",
-			},
-		},
-		{
-			name:    "Infos fails",
-			failing: fakePluginLoop{infosErr: errNotReady},
-			wantEvents: []string{
-				"loop1 start", "loop1 initialise donID=1", "loop1 infos", "loop1 close",
-				"loop2 start", "loop2 initialise donID=2", "loop2 infos", "loop2 close",
-				"loop3 start", "loop3 initialise donID=3", "loop3 infos",
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			loops := &fakePluginLoops{behaviours: []fakePluginLoop{tc.failing, tc.failing, {}}}
-			resolver := &gatedCapDonIDResolver{donIDs: make(chan uint32)}
-			std := newStandardCapabilitiesWithFakeLoops(t, loops, resolver)
-
-			require.NoError(t, std.Start(t.Context()))
-			require.ErrorIs(t, std.Ready(), ErrServiceNotReady)
-
-			resolver.release(t, 1)
-			require.ErrorIs(t, std.Await(t.Context()), errNotReady)
-			require.ErrorIs(t, std.Ready(), errNotReady, "the service must be unhealthy while the start is retried")
-
-			resolver.release(t, 2)
-			resolver.release(t, 3)
-			waitForStartToFinish(t, std)
-
-			require.NoError(t, std.Ready(), "the service must turn healthy when a retried start succeeds")
-			require.Equal(t, tc.wantEvents, loops.recorded())
-
-			require.NoError(t, std.Close())
-			require.Equal(t, slices.Concat(tc.wantEvents, []string{"loop3 close"}), loops.recorded())
-		})
+	failing := fakePluginLoop{initialiseErr: errNotReady}
+	wantEvents := []string{
+		"loop1 start", "loop1 initialise donID=1", "loop1 close",
+		"loop2 start", "loop2 initialise donID=2", "loop2 close",
+		"loop3 start", "loop3 initialise donID=3", "loop3 infos",
 	}
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{failing, failing, {}}}
+	resolver := &gatedCapDonIDResolver{donIDs: make(chan uint32)}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, resolver)
+
+	require.NoError(t, std.Start(t.Context()))
+	require.ErrorIs(t, std.Ready(), ErrServiceNotReady)
+
+	resolver.release(t, 1)
+	require.ErrorIs(t, std.Await(t.Context()), errNotReady)
+	require.ErrorIs(t, std.Ready(), errNotReady, "the service must be unhealthy while the start is retried")
+
+	resolver.release(t, 2)
+	resolver.release(t, 3)
+	waitForStartToFinish(t, std)
+
+	require.NoError(t, std.Ready(), "the service must turn healthy when a retried start succeeds")
+	require.Equal(t, wantEvents, loops.recorded())
+
+	require.NoError(t, std.Close())
+	require.Equal(t, slices.Concat(wantEvents, []string{"loop3 close"}), loops.recorded())
+}
+
+// After a good Initialise the capability is started and can be in use. The infos are
+// only logged, so a failure to get them must not stop the plugin process.
+func TestStandardCapabilities_KeepsThePluginProcessWhenInfosFails(t *testing.T) {
+	t.Parallel()
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{infosErr: errors.New("infos failed")}}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForStartToFinish(t, std)
+	require.NoError(t, std.Ready())
+
+	wantEvents := []string{"loop1 start", "loop1 initialise donID=0", "loop1 infos"}
+	require.Equal(t, wantEvents, loops.recorded())
+
+	require.NoError(t, std.Close())
+	require.Equal(t, slices.Concat(wantEvents, []string{"loop1 close"}), loops.recorded())
 }
 
 // A plugin whose start fails after it has added its capability leaves a registry entry.
@@ -475,7 +471,7 @@ func TestStandardCapabilities_RemovesCapabilitiesBeforeItReplacesThePluginProces
 	const capabilityID = "evm:ChainSelector:16015286601757825753@1.0.0"
 	added := readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo(capabilityID, capabilities.CapabilityTypeAction, "test")}
 	loops := &fakePluginLoops{behaviours: []fakePluginLoop{
-		{adds: added, infosErr: errors.New("infos failed")},
+		{adds: added, initialiseErr: errors.New("failed after the capability was added")},
 		{adds: added},
 	}}
 	reg := &recordingRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), loops: loops}
@@ -486,7 +482,7 @@ func TestStandardCapabilities_RemovesCapabilitiesBeforeItReplacesThePluginProces
 	require.NoError(t, std.Ready())
 
 	wantEvents := []string{
-		"loop1 start", "loop1 initialise donID=0", "registry add err=false", "loop1 infos",
+		"loop1 start", "loop1 initialise donID=0", "registry add err=false",
 		"registry remove err=false", "loop1 close",
 		"loop2 start", "loop2 initialise donID=0", "registry add err=false", "loop2 infos",
 	}

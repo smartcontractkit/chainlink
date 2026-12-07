@@ -324,10 +324,13 @@ func (s *StandardCapabilities) attemptStart(ctx context.Context) (bool, error) {
 		return true, fmt.Errorf("initialising standard capabilities service: %w", err)
 	}
 
+	// Initialise succeeded, so the capability is started and can be in use already. The
+	// infos are only logged. A failure to get them is not a failed start: a retry would
+	// stop a plugin that works.
 	capabilityInfos, err := s.capabilitiesLoop.Infos(cctx)
 	if err != nil {
-		s.log.Errorf("error getting standard capabilities service info: %v", err)
-		return true, fmt.Errorf("getting standard capabilities service info: %w", err)
+		s.log.Warnw("Started standard capabilities, but could not get their info", "command", s.command, "err", err)
+		return true, nil
 	}
 
 	s.log.Info("Started standard capabilities", "command", s.command, "capabilities", capabilityInfos)
@@ -365,7 +368,7 @@ func (s *StandardCapabilities) Ready() error {
 	select {
 	case <-s.readyChan:
 		// The first start attempt has finished; surface the outcome of the
-		// latest attempt (nil on success, the Initialise/Infos error otherwise).
+		// latest attempt (nil on success, the Initialise error otherwise).
 		return s.getReadyErr()
 	case <-s.stopChan:
 		return ErrServiceStopped
