@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -11,7 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	gateway_common "github.com/smartcontractkit/chainlink-common/pkg/types/gateway"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers/capabilities/v2/metrics"
 )
@@ -20,6 +24,33 @@ func createCacheTestMetrics(t *testing.T) *metrics.Metrics {
 	m, err := metrics.NewMetrics(nil)
 	require.NoError(t, err)
 	return m
+}
+
+// testCacheLimiters returns fixed cache limiters with the given bounds.
+func testCacheLimiters(maxBytes, maxEntryBytes commonconfig.Size, maxEntries int) responseCacheLimiters {
+	return responseCacheLimiters{
+		Size:      limits.NewUpperBoundLimiter(maxBytes),
+		EntrySize: limits.NewUpperBoundLimiter(maxEntryBytes),
+		Entries:   limits.NewUpperBoundLimiter(maxEntries),
+	}
+}
+
+// newTestResponseCache returns a cache with the given TTL and the default cache bounds.
+func newTestResponseCache(t *testing.T, ttlMs int, m *metrics.Metrics) *responseCache {
+	limiters := testCacheLimiters(
+		cresettings.Default.GatewayHTTPActionCacheSizeLimit.DefaultValue,
+		cresettings.Default.GatewayHTTPActionCacheEntrySizeLimit.DefaultValue,
+		cresettings.Default.GatewayHTTPActionCacheEntryLimit.DefaultValue,
+	)
+	return newResponseCache(logger.Test(t), ttlMs, limiters, m)
+}
+
+// putEntry stores response under key as if it had been stored at storedAt.
+func putEntry(cache *responseCache, key string, response gateway_common.OutboundHTTPResponse, storedAt time.Time) {
+	bounds := cache.bounds(context.Background())
+	cache.cacheMu.Lock()
+	defer cache.cacheMu.Unlock()
+	cache.storeLocked(key, response, storedAt, bounds)
 }
 
 func createTestRequest(method, url string) gateway_common.OutboundHTTPRequest {
@@ -177,7 +208,7 @@ func TestRequestHash(t *testing.T) {
 
 func TestIsExpiredOrNotCached(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 1000, testMetrics) // 1 second TTL
+	cache := newTestResponseCache(t, 1000, testMetrics) // 1 second TTL
 
 	req := createTestRequest("GET", "https://example.com")
 
@@ -187,20 +218,14 @@ func TestIsExpiredOrNotCached(t *testing.T) {
 	})
 
 	t.Run("returns false for non-expired entry", func(t *testing.T) {
-		cache.cache[req.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "test"),
-			storedAt: time.Now(),
-		}
+		putEntry(cache, req.Hash(), createTestResponse(200, "test"), time.Now())
 
 		result := cache.isExpiredOrNotCached(req)
 		require.False(t, result)
 	})
 
 	t.Run("returns true for expired entry", func(t *testing.T) {
-		cache.cache[req.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "test"),
-			storedAt: time.Now().Add(-2 * time.Second),
-		}
+		putEntry(cache, req.Hash(), createTestResponse(200, "test"), time.Now().Add(-2*time.Second))
 
 		result := cache.isExpiredOrNotCached(req)
 		require.True(t, result)
@@ -209,7 +234,7 @@ func TestIsExpiredOrNotCached(t *testing.T) {
 
 func TestFetch(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics) // 10 seconds TTL
+	cache := newTestResponseCache(t, 10000, testMetrics) // 10 seconds TTL
 
 	t.Run("calls fetchFn when cache miss", func(t *testing.T) {
 		req := createTestRequest("GET", "https://example.com/miss")
@@ -232,10 +257,7 @@ func TestFetch(t *testing.T) {
 		cachedResp := createTestResponse(200, "cached data")
 
 		// Pre-populate cache
-		cache.cache[req.Hash()] = &cachedResponse{
-			response: cachedResp,
-			storedAt: time.Now(),
-		}
+		putEntry(cache, req.Hash(), cachedResp, time.Now())
 
 		var fetchCalled bool
 		fetchFn := func() gateway_common.OutboundHTTPResponse {
@@ -253,10 +275,7 @@ func TestFetch(t *testing.T) {
 		req := createTestRequest("GET", "https://example.com/expired")
 		req.CacheSettings.MaxAgeMs = 100
 
-		cache.cache[req.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "old data"),
-			storedAt: time.Now().Add(-200 * time.Millisecond),
-		}
+		putEntry(cache, req.Hash(), createTestResponse(200, "old data"), time.Now().Add(-200*time.Millisecond))
 
 		expectedResp := createTestResponse(200, "fresh data")
 		var fetchCalled bool
@@ -323,7 +342,7 @@ func TestFetch(t *testing.T) {
 
 func TestFetch_ConcurrentDifferentKeys_RunInParallel(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics)
+	cache := newTestResponseCache(t, 10000, testMetrics)
 
 	const n = 10
 
@@ -357,7 +376,7 @@ func TestFetch_ConcurrentDifferentKeys_RunInParallel(t *testing.T) {
 
 func TestFetch_ConcurrentSameKey_Deduplicated(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics)
+	cache := newTestResponseCache(t, 10000, testMetrics)
 
 	const n = 5
 	var fetchCount atomic.Int32
@@ -395,7 +414,7 @@ func TestFetch_ConcurrentSameKey_Deduplicated(t *testing.T) {
 // but it makes the contract explicit.
 func TestFetch_StoreOnFetch_FlightLeaderDecides(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics)
+	cache := newTestResponseCache(t, 10000, testMetrics)
 
 	req := createTestRequest("GET", "https://example.com/leader-store")
 	expectedResp := createTestResponse(200, "response")
@@ -444,7 +463,7 @@ func TestFetch_StoreOnFetch_FlightLeaderDecides(t *testing.T) {
 
 func TestFetch_PanicInFetchFn_PropagatedToCaller(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics)
+	cache := newTestResponseCache(t, 10000, testMetrics)
 
 	req := createTestRequest("GET", "https://example.com/panic")
 	fetchFn := func() gateway_common.OutboundHTTPResponse {
@@ -458,7 +477,7 @@ func TestFetch_PanicInFetchFn_PropagatedToCaller(t *testing.T) {
 
 func TestFetch_PanicInFetchFn_PropagatedToAllWaiters(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics)
+	cache := newTestResponseCache(t, 10000, testMetrics)
 
 	const n = 5
 	req := createTestRequest("GET", "https://example.com/panic-shared")
@@ -487,13 +506,13 @@ func TestFetch_PanicInFetchFn_PropagatedToAllWaiters(t *testing.T) {
 
 func TestSet(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 10000, testMetrics)
+	cache := newTestResponseCache(t, 10000, testMetrics)
 
 	t.Run("sets cacheable response", func(t *testing.T) {
 		req := createTestRequest("GET", "https://example.com/set")
 		response := createTestResponse(200, "response to cache")
 
-		cache.Set(req, response)
+		cache.Set(t.Context(), req, response)
 
 		cachedEntry, exists := cache.cache[req.Hash()]
 		require.True(t, exists)
@@ -504,7 +523,7 @@ func TestSet(t *testing.T) {
 		req := createTestRequest("GET", "https://example.com/nonset")
 		response := createTestResponse(500, "server error")
 
-		cache.Set(req, response)
+		cache.Set(t.Context(), req, response)
 
 		_, exists := cache.cache[req.Hash()]
 		require.False(t, exists, "5xx response should not be cached")
@@ -515,10 +534,10 @@ func TestSet(t *testing.T) {
 		originalResponse := createTestResponse(200, "original")
 		newResponse := createTestResponse(200, "new")
 
-		cache.Set(req, originalResponse)
+		cache.Set(t.Context(), req, originalResponse)
 
 		// Immediately try to set again
-		cache.Set(req, newResponse)
+		cache.Set(t.Context(), req, newResponse)
 
 		cachedEntry, exists := cache.cache[req.Hash()]
 		require.True(t, exists)
@@ -528,13 +547,10 @@ func TestSet(t *testing.T) {
 	t.Run("overwrites expired entry", func(t *testing.T) {
 		req := createTestRequest("GET", "https://example.com/overwrite")
 
-		cache.cache[req.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "expired"),
-			storedAt: time.Now().Add(-20 * time.Second),
-		}
+		putEntry(cache, req.Hash(), createTestResponse(200, "expired"), time.Now().Add(-20*time.Second))
 
 		newResponse := createTestResponse(200, "fresh")
-		cache.Set(req, newResponse)
+		cache.Set(t.Context(), req, newResponse)
 
 		cachedEntry, exists := cache.cache[req.Hash()]
 		require.True(t, exists)
@@ -544,7 +560,7 @@ func TestSet(t *testing.T) {
 
 func TestDeleteExpired(t *testing.T) {
 	testMetrics := createCacheTestMetrics(t)
-	cache := newResponseCache(logger.Test(t), 1000, testMetrics)
+	cache := newTestResponseCache(t, 1000, testMetrics)
 
 	t.Run("deletes expired entries and returns count", func(t *testing.T) {
 		expiredReq1 := createTestRequest("GET", "https://example.com/expired1")
@@ -554,18 +570,9 @@ func TestDeleteExpired(t *testing.T) {
 		expiredTime := time.Now().Add(-2 * time.Second)
 		validTime := time.Now()
 
-		cache.cache[expiredReq1.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "expired1"),
-			storedAt: expiredTime,
-		}
-		cache.cache[expiredReq2.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "expired2"),
-			storedAt: expiredTime,
-		}
-		cache.cache[validReq.Hash()] = &cachedResponse{
-			response: createTestResponse(200, "valid"),
-			storedAt: validTime,
-		}
+		putEntry(cache, expiredReq1.Hash(), createTestResponse(200, "expired1"), expiredTime)
+		putEntry(cache, expiredReq2.Hash(), createTestResponse(200, "expired2"), expiredTime)
+		putEntry(cache, validReq.Hash(), createTestResponse(200, "valid"), validTime)
 
 		count := cache.DeleteExpired(t.Context())
 
@@ -579,7 +586,7 @@ func TestDeleteExpired(t *testing.T) {
 
 	t.Run("returns zero when cache is empty", func(t *testing.T) {
 		testMetrics := createCacheTestMetrics(t)
-		emptyCache := newResponseCache(logger.Test(t), 1000, testMetrics)
+		emptyCache := newTestResponseCache(t, 1000, testMetrics)
 		count := emptyCache.DeleteExpired(t.Context())
 		require.Equal(t, 0, count)
 	})
@@ -588,20 +595,20 @@ func TestDeleteExpired(t *testing.T) {
 func TestEdgeCases(t *testing.T) {
 	t.Run("zero TTL cache", func(t *testing.T) {
 		testMetrics := createCacheTestMetrics(t)
-		cache := newResponseCache(logger.Test(t), 0, testMetrics)
+		cache := newTestResponseCache(t, 0, testMetrics)
 
 		req := createTestRequest("GET", "https://example.com/zero-ttl")
 
 		require.True(t, cache.isExpiredOrNotCached(req))
 
-		cache.Set(req, createTestResponse(200, "test"))
+		cache.Set(t.Context(), req, createTestResponse(200, "test"))
 		count := cache.DeleteExpired(t.Context())
 		require.Equal(t, 1, count, "entry should be immediately expired")
 	})
 
 	t.Run("handles nil response headers", func(t *testing.T) {
 		testMetrics := createCacheTestMetrics(t)
-		cache := newResponseCache(logger.Test(t), 5000, testMetrics)
+		cache := newTestResponseCache(t, 5000, testMetrics)
 
 		req := createTestRequest("GET", "https://example.com/nil-headers")
 
@@ -611,7 +618,7 @@ func TestEdgeCases(t *testing.T) {
 			MultiHeaders: nil,
 		}
 
-		cache.Set(req, resp)
+		cache.Set(t.Context(), req, resp)
 
 		result := cache.Fetch(t.Context(), req, func() gateway_common.OutboundHTTPResponse {
 			return resp
@@ -621,7 +628,7 @@ func TestEdgeCases(t *testing.T) {
 
 	t.Run("handles empty request", func(t *testing.T) {
 		testMetrics := createCacheTestMetrics(t)
-		cache := newResponseCache(logger.Test(t), 5000, testMetrics)
+		cache := newTestResponseCache(t, 5000, testMetrics)
 
 		emptyReq := gateway_common.OutboundHTTPRequest{
 			CacheSettings: gateway_common.CacheSettings{MaxAgeMs: 1000},
@@ -630,6 +637,6 @@ func TestEdgeCases(t *testing.T) {
 		hash := emptyReq.Hash()
 		require.NotEmpty(t, hash)
 
-		cache.Set(emptyReq, createTestResponse(200, "test"))
+		cache.Set(t.Context(), emptyReq, createTestResponse(200, "test"))
 	})
 }
