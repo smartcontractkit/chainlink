@@ -519,7 +519,7 @@ func TestConnectionManager_ReadyForTraffic(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "disconnect below 2F+1 must revoke readiness")
 }
 
-func TestConnectionManager_ReadyForTrafficRequiresEveryShard(t *testing.T) {
+func TestConnectionManager_ReadyForTrafficRequiresAnyShard(t *testing.T) {
 	t.Parallel()
 
 	cfg, nodes := newTestConfig(t, 8)
@@ -533,17 +533,19 @@ func TestConnectionManager_ReadyForTrafficRequiresEveryShard(t *testing.T) {
 	require.NoError(t, mgr.Start(t.Context()))
 	t.Cleanup(func() { require.NoError(t, mgr.Close()) })
 
+	require.Error(t, mgr.ReadyForTraffic(t.Context()), "no ready shards must not be ready")
+
+	for i := 4; i < 6; i++ {
+		serverConn, _ := newWebSocketPair(t)
+		doHandshakeForDON(t, mgr, clock, config.GatewayDONIDForShard("my_don_1", 1), nodes[i], serverConn)
+	}
+	require.Error(t, mgr.ReadyForTraffic(t.Context()), "2F connections in a single shard must not be ready")
+
 	for i := range 3 {
 		serverConn, _ := newWebSocketPair(t)
 		doHandshakeForDON(t, mgr, clock, "my_don_1", nodes[i], serverConn)
 	}
-	require.Error(t, mgr.ReadyForTraffic(t.Context()), "one ready shard must not mask an unready shard")
-
-	for i := 4; i < 7; i++ {
-		serverConn, _ := newWebSocketPair(t)
-		doHandshakeForDON(t, mgr, clock, config.GatewayDONIDForShard("my_don_1", 1), nodes[i], serverConn)
-	}
-	require.NoError(t, mgr.ReadyForTraffic(t.Context()))
+	require.NoError(t, mgr.ReadyForTraffic(t.Context()), "an unready shard must not mask a ready shard")
 }
 
 func TestConnectionManager_ReadyForTrafficLogsDisconnectedNodes(t *testing.T) {
