@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -ex
 OUTPUT_FILE=${OUTPUT_FILE:-"./output.txt"}
+# PR race pass: COUNT=5, no coverage. The scheduled big soak sets COUNT=50,
+# TIMEOUT=10m, and COVERAGE=true; its artifact is handled separately.
 TIMEOUT="${TIMEOUT:-10s}"
 COUNT="${COUNT:-5}"
 COVERAGE=${COVERAGE:-false}

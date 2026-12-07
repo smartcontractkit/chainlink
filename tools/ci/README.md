@@ -33,6 +33,13 @@ tools/ci/.bin/ci version
 tools/ci/.bin/ci version --json
 ```
 
+## Coverage modes
+
+- Every PR runs the lightweight affected-package diff report. It is a fast spot check, not a substitute for full CI coverage.
+- Scheduled `develop` runs collect the heavy unit, integration, and E2E profiles into a 30-day report artifact. The PR comment links the latest nightly baseline artifacts.
+- The PR race pass uses `COUNT=5` without coverage. The big nightly race soak uses `COUNT=50` and stores a separate 7-day artifact; race coverage is never merged into normal coverage.
+- For an on-demand full PR report, run the desired coverage-producing CI suites (including the `run-e2e-coverage` label when E2E is needed), then dispatch **Coverage Collector** with the PR head as `target_sha` and base as `base_sha`.
+
 ## Testing
 
 ```sh

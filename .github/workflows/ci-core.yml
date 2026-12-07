@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       race_coverage:
-        description: "Run the nightly race-coverage pass on this manual run (test hook)."
+        description: "Run the big nightly race soak (COUNT=50) with a separate coverage artifact."
         required: false
         default: false
         type: boolean
@@ -387,17 +387,18 @@ jobs:
             install-loopps: "false"
             build-cache-version: go_core_race_tests
             build-cache-write: always
-            # Nightly race runs also produce a coverage artifact so a race-
-            # instrumented run can be inspected later. It is deliberately not
-            # merged into the project coverage calculation; see ci coverage collect.
+            # PRs keep the fast COUNT=5 race pass without coverage. The big
+            # scheduled COUNT=50 soak (and its manual test hook) produces a
+            # separate artifact that is never merged into normal coverage.
             coverage_on_schedule: "true"
 
     name: Core Tests (${{ matrix.type.cmd }}) # Be careful modifying the job name, as it is used to fetch the job URL
     # We don't directly merge dependabot PRs, so let's not waste the resources
     if: ${{ github.actor != 'dependabot[bot]' }}
     needs: [filter]
-    # Scheduled race runs with coverage are much slower than PR runs.
-    timeout-minutes: 120
+    # Only the big nightly race soak needs the extended timeout. PR race tests
+    # retain the original 60-minute job / 50-minute test limits.
+    timeout-minutes: ${{ matrix.type.cmd == 'go_core_race_tests' && (github.event_name == 'schedule' || inputs.race_coverage) && 120 || 60 }}
     # Use ubuntu-latest for jobs that will be skipped
     runs-on: ${{ matrix.type.should-run == 'true' && matrix.type.os ||
       'ubuntu-latest' }}
@@ -489,8 +490,9 @@ jobs:
         uses: ./.github/actions/setup-loop-plugins
 
       - name: Increase Timeouts for Fuzz/Race
-        # Increase timeouts for scheduled runs only
-        if: ${{ github.event.schedule != '' && matrix.type.should-run == 'true' }}
+        # Scheduled runs soak all relevant suites. The manual race-coverage
+        # hook reproduces the big nightly race run only, not every matrix leg.
+        if: ${{ matrix.type.should-run == 'true' && (github.event_name == 'schedule' || (inputs.race_coverage && matrix.type.cmd == 'go_core_race_tests')) }}
         run: |
           {
             echo "TIMEOUT=10m"
@@ -500,7 +502,7 @@ jobs:
 
       - name: Run tests
         if: ${{ matrix.type.should-run == 'true' }}
-        timeout-minutes: 90
+        timeout-minutes: ${{ matrix.type.cmd == 'go_core_race_tests' && (github.event_name == 'schedule' || inputs.race_coverage) && 90 || 50 }}
         continue-on-error: ${{ matrix.type.trunk-auto-quarantine == 'true' }}
         id: run-tests
         shell: bash
