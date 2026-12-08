@@ -1391,6 +1391,8 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest_Validation(t *testing.T) {
 	})
 
 	t.Run("workflowID oversized without 0x prefix", func(t *testing.T) {
+		t.Parallel()
+
 		callback := hc.NewCallback()
 		triggerReq := gateway_common.HTTPTriggerRequest{
 			Workflow: gateway_common.WorkflowSelector{
