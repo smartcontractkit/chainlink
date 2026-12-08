@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,7 +80,7 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest(t *testing.T) {
 		require.NoError(t, err)
 
 		handler.callbacksMu.Lock()
-		saved, exists := handler.callbacks[requestID]
+		saved, exists := onlyCallback(handler.callbacks[requestID])
 		handler.callbacksMu.Unlock()
 
 		require.True(t, exists)
@@ -114,7 +115,7 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest(t *testing.T) {
 		require.NoError(t, err)
 
 		handler.callbacksMu.Lock()
-		saved, exists := handler.callbacks[requestID]
+		saved, exists := onlyCallback(handler.callbacks[requestID])
 		handler.callbacksMu.Unlock()
 
 		require.True(t, exists)
@@ -150,7 +151,7 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest(t *testing.T) {
 		require.NoError(t, err)
 
 		handler.callbacksMu.Lock()
-		saved, exists := handler.callbacks[requestID]
+		saved, exists := onlyCallback(handler.callbacks[requestID])
 		handler.callbacksMu.Unlock()
 
 		require.True(t, exists)
@@ -186,7 +187,7 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest(t *testing.T) {
 		require.NoError(t, err)
 
 		handler.callbacksMu.Lock()
-		saved, exists := handler.callbacks[requestID]
+		saved, exists := onlyCallback(handler.callbacks[requestID])
 		handler.callbacksMu.Unlock()
 
 		require.True(t, exists)
@@ -599,9 +600,9 @@ func TestHttpTriggerHandler_ReapExpiredCallbacks(t *testing.T) {
 
 		// Manually set the callback's createdAt to the past to simulate expiration
 		handler.callbacksMu.Lock()
-		if cb, exists := handler.callbacks[requestID]; exists {
+		for workflowID, cb := range handler.callbacks[requestID] {
 			cb.createdAt = time.Now().Add(-time.Duration(cfg.CleanUpPeriodMs+1) * time.Millisecond)
-			handler.callbacks[requestID] = cb
+			handler.callbacks[requestID][workflowID] = cb
 		}
 		handler.callbacksMu.Unlock()
 
@@ -625,9 +626,9 @@ func TestHttpTriggerHandler_ReapExpiredCallbacks(t *testing.T) {
 
 		// Optionally, set createdAt to now (should not be expired)
 		handler.callbacksMu.Lock()
-		if cb, exists := handler.callbacks[requestID]; exists {
+		for workflowID, cb := range handler.callbacks[requestID] {
 			cb.createdAt = time.Now()
-			handler.callbacks[requestID] = cb
+			handler.callbacks[requestID][workflowID] = cb
 		}
 		handler.callbacksMu.Unlock()
 
@@ -986,7 +987,7 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest_DeliversOnlyToRegisteredSha
 
 	// Assert the callback was set up with one aggregator per *registered* shard.
 	handler.callbacksMu.Lock()
-	saved, exists := handler.callbacks[req.ID]
+	saved, exists := onlyCallback(handler.callbacks[req.ID])
 	handler.callbacksMu.Unlock()
 	require.True(t, exists, "callback should be registered for the request ID")
 	require.Len(t, saved.responseAggregators, 2, "exactly 2 shards are registered for this workflow")
@@ -1383,6 +1384,35 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest_Validation(t *testing.T) {
 		err = handler.HandleUserTriggerRequest(t.Context(), req, callback, time.Now())
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "workflowID must be lowercase")
+
+		r, err := callback.Wait(t.Context())
+		require.NoError(t, err)
+		requireUserErrorSent(t, r, jsonrpc.ErrInvalidRequest)
+	})
+
+	t.Run("workflowID oversized without 0x prefix", func(t *testing.T) {
+		t.Parallel()
+
+		callback := hc.NewCallback()
+		triggerReq := gateway_common.HTTPTriggerRequest{
+			Workflow: gateway_common.WorkflowSelector{
+				WorkflowID: strings.Repeat("a", workflowIDLength),
+			},
+			Input: []byte(`{"key": "value"}`),
+		}
+		reqBytes, err := json.Marshal(triggerReq)
+		require.NoError(t, err)
+
+		rawParams := json.RawMessage(reqBytes)
+		req := &jsonrpc.Request[json.RawMessage]{
+			Version: "2.0",
+			ID:      "test-request-id-oversized-wf",
+			Method:  gateway_common.MethodWorkflowExecute,
+			Params:  &rawParams,
+		}
+
+		err = handler.HandleUserTriggerRequest(t.Context(), req, callback, time.Now())
+		require.Error(t, err)
 
 		r, err := callback.Wait(t.Context())
 		require.NoError(t, err)
@@ -2207,7 +2237,7 @@ func TestHttpTriggerHandler_HandleUserTriggerRequest_StopsRetriesOnQuorum(t *tes
 		// After the response is sent, the callback is kept and marked processed
 		// (rather than removed) so that late responses are recognized.
 		handler.callbacksMu.Lock()
-		saved, exists := handler.callbacks[req.ID]
+		saved, exists := onlyCallback(handler.callbacks[req.ID])
 		handler.callbacksMu.Unlock()
 		require.True(t, exists, "callback should be kept after response is sent so late responses are recognized")
 		require.True(t, saved.processed, "callback should be marked as processed after response is sent")
@@ -2327,7 +2357,7 @@ func TestHttpTriggerHandler_MultiShardQuorumRace(t *testing.T) {
 
 	// Callback is kept and marked processed until the periodic reaper removes it.
 	handler.callbacksMu.Lock()
-	saved, exists := handler.callbacks[req.ID]
+	saved, exists := onlyCallback(handler.callbacks[req.ID])
 	handler.callbacksMu.Unlock()
 	require.True(t, exists, "callback should be kept after processing so late responses are recognized")
 	require.True(t, saved.processed, "callback should be marked as processed")
@@ -2582,4 +2612,149 @@ func TestHttpTriggerHandler_WorkflowNotAssignedToAnyShard(t *testing.T) {
 	r, err := callback.Wait(t.Context())
 	require.NoError(t, err)
 	requireUserErrorSent(t, r, jsonrpc.ErrInternal)
+}
+
+// onlyCallback returns the callback when exactly one workflow is pending for a request ID.
+func onlyCallback(byWorkflow map[string]savedCallback) (savedCallback, bool) {
+	if len(byWorkflow) != 1 {
+		return savedCallback{}, false
+	}
+	for _, saved := range byWorkflow {
+		return saved, true
+	}
+	return savedCallback{}, false
+}
+
+func signedTriggerRequest(t *testing.T, wfID, requestID string, privateKey *ecdsa.PrivateKey) *jsonrpc.Request[json.RawMessage] {
+	t.Helper()
+	reqBytes, err := json.Marshal(createTestTriggerRequest(wfID))
+	require.NoError(t, err)
+	rawParams := json.RawMessage(reqBytes)
+	req := &jsonrpc.Request[json.RawMessage]{
+		Version: "2.0",
+		ID:      requestID,
+		Method:  gateway_common.MethodWorkflowExecute,
+		Params:  &rawParams,
+	}
+	req.Auth = createTestJWTToken(t, req, privateKey)
+	return req
+}
+
+func nodeErrorResponse(requestID string, code int64, message, dataWorkflowID string) *jsonrpc.Response[json.RawMessage] {
+	resp := &jsonrpc.Response[json.RawMessage]{
+		Version: "2.0",
+		ID:      requestID,
+		Error:   &jsonrpc.WireError{Code: code, Message: message},
+	}
+	if dataWorkflowID != "" {
+		data := json.RawMessage(fmt.Sprintf(`{"workflow_id":%q}`, dataWorkflowID))
+		resp.Error.Data = &data
+	}
+	return resp
+}
+
+// TestHttpTriggerHandler_SameRequestIDDifferentWorkflows verifies that request IDs only need to
+// be unique per workflow, and that node responses are routed by the workflow ID they carry.
+// Subtests share the two pending requests and run in order.
+func TestHttpTriggerHandler_SameRequestIDDifferentWorkflows(t *testing.T) {
+	t.Parallel()
+
+	handler, mockDons, shards := createMultiShardTriggerHandler(t, "don", [][]string{{"n1", "n2", "n3"}}, 1)
+	const otherWorkflowID = "0x00000000000000000000000000000000000000000000000000000000000000aa"
+	const requestID = "shared-id"
+	nodes := []string{"n1", "n2", "n3"}
+	privateKey := createTestPrivateKey(t)
+	registerWorkflowOnShards(t, handler, workflowID, privateKey, shards[0])
+	registerWorkflowOnShards(t, handler, otherWorkflowID, privateKey, shards[0])
+	mockDons[0].EXPECT().SendToNode(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+
+	ctx := t.Context()
+	require.NoError(t, handler.Start(ctx))
+	t.Cleanup(func() { _ = handler.Close() })
+
+	callback1, callback2 := hc.NewCallback(), hc.NewCallback()
+	require.NoError(t, handler.HandleUserTriggerRequest(ctx, signedTriggerRequest(t, workflowID, requestID, privateKey), callback1, time.Now()))
+	require.NoError(t, handler.HandleUserTriggerRequest(ctx, signedTriggerRequest(t, otherWorkflowID, requestID, privateKey), callback2, time.Now()))
+
+	t.Run("error without workflow ID is ambiguous", func(t *testing.T) { //nolint:paralleltest // subtests share pending requests and run in order
+		legacyErr := nodeErrorResponse(requestID, jsonrpc.ErrInvalidRequest, "legacy", "")
+		require.ErrorContains(t, handler.HandleNodeTriggerResponse(ctx, legacyErr, "n1"), "pending for 2 workflows")
+	})
+
+	t.Run("error is routed by workflow ID in data, data is stripped", func(t *testing.T) { //nolint:paralleltest // subtests share pending requests and run in order
+		errResp := nodeErrorResponse(requestID, jsonrpc.ErrServerOverloaded, "busy", otherWorkflowID)
+		for _, node := range nodes {
+			require.NoError(t, handler.HandleNodeTriggerResponse(ctx, errResp, node))
+		}
+		payload, err := callback2.Wait(ctx)
+		require.NoError(t, err)
+		var userResp jsonrpc.Response[json.RawMessage]
+		require.NoError(t, json.Unmarshal(payload.RawResponse, &userResp))
+		require.NotNil(t, userResp.Error)
+		require.Equal(t, "busy", userResp.Error.Message)
+		require.Nil(t, userResp.Error.Data, "routing data must not reach the user")
+	})
+
+	t.Run("result is routed by non-normalized workflow ID", func(t *testing.T) { //nolint:paralleltest // subtests share pending requests and run in order
+		result := json.RawMessage(fmt.Sprintf(`{"workflow_id":%q,"workflow_execution_id":"0x01","status":"ACCEPTED"}`, strings.ToUpper(workflowID[2:])))
+		okResp := &jsonrpc.Response[json.RawMessage]{Version: "2.0", ID: requestID, Result: &result}
+		for _, node := range nodes {
+			require.NoError(t, handler.HandleNodeTriggerResponse(ctx, okResp, node))
+		}
+		payload, err := callback1.Wait(ctx)
+		require.NoError(t, err)
+		require.Equal(t, api.NoError, payload.ErrorCode)
+	})
+
+	t.Run("same request ID for the same workflow is rejected", func(t *testing.T) { //nolint:paralleltest // subtests share pending requests and run in order
+		callback3 := hc.NewCallback()
+		require.Error(t, handler.HandleUserTriggerRequest(ctx, signedTriggerRequest(t, workflowID, requestID, privateKey), callback3, time.Now()))
+		payload, err := callback3.Wait(ctx)
+		require.NoError(t, err)
+		requireUserErrorSent(t, payload, jsonrpc.ErrConflict)
+	})
+}
+
+// TestHttpTriggerHandler_MixedVersionNodesReachErrorQuorum verifies that the same error reaches
+// quorum when only some nodes report the workflow ID in error data (staged node rollout).
+func TestHttpTriggerHandler_MixedVersionNodesReachErrorQuorum(t *testing.T) {
+	t.Parallel()
+
+	handler, mockDons, shards := createMultiShardTriggerHandler(t, "don", [][]string{{"n1", "n2", "n3"}}, 1)
+	const requestID = "mixed-id"
+	privateKey := createTestPrivateKey(t)
+	registerWorkflowOnShards(t, handler, workflowID, privateKey, shards[0])
+	mockDons[0].EXPECT().SendToNode(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+
+	ctx := t.Context()
+	require.NoError(t, handler.Start(ctx))
+	t.Cleanup(func() { _ = handler.Close() })
+
+	callback := hc.NewCallback()
+	require.NoError(t, handler.HandleUserTriggerRequest(ctx, signedTriggerRequest(t, workflowID, requestID, privateKey), callback, time.Now()))
+
+	// Quorum is 3 of 3: n1 is an old node (no error data), n2 and n3 are new.
+	require.NoError(t, handler.HandleNodeTriggerResponse(ctx, nodeErrorResponse(requestID, jsonrpc.ErrServerOverloaded, "busy", ""), "n1"))
+	for _, node := range []string{"n2", "n3"} {
+		require.NoError(t, handler.HandleNodeTriggerResponse(ctx, nodeErrorResponse(requestID, jsonrpc.ErrServerOverloaded, "busy", workflowID), node))
+	}
+
+	payload, err := callback.Wait(ctx)
+	require.NoError(t, err)
+	var userResp jsonrpc.Response[json.RawMessage]
+	require.NoError(t, json.Unmarshal(payload.RawResponse, &userResp))
+	require.NotNil(t, userResp.Error)
+	require.Equal(t, jsonrpc.ErrServerOverloaded, userResp.Error.Code)
+	require.Nil(t, userResp.Error.Data)
+}
+
+func TestNormalizeHex(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, workflowID, normalizeHex(strings.ToUpper(workflowID[2:]), workflowIDLength))
+	require.Equal(t, "0x"+strings.Repeat("0", 63)+"a", normalizeHex("0xA", workflowIDLength))
+	tooLong := "0x" + strings.Repeat("a", 65)
+	require.Equal(t, tooLong, normalizeHex(strings.ToUpper(tooLong), workflowIDLength))
+	noPrefixTooLong := strings.Repeat("a", 66)
+	require.Equal(t, noPrefixTooLong, normalizeHex(noPrefixTooLong, workflowIDLength))
+	require.Equal(t, "0x"+strings.Repeat("0", 39)+"b", normalizeHex("0xB", workflowOwnerLength))
 }
