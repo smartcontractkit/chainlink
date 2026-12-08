@@ -112,10 +112,10 @@ plugins:
 
   confidential-http:
     - moduleURI: "github.com/smartcontractkit/chainlink-confidential-compute/enclave/apps/confidential-http/capability"
-      gitRef: "aaf5a66b1db04d43c1801d1f60596cea967434da"
+      gitRef: "6e89f6e2943d35ebc7bc0da1b6ad5ed3d0a703c2"
       installPath: "./cmd/confidential-http"
 
   confidential-workflows:
     - moduleURI: "github.com/smartcontractkit/chainlink-confidential-compute/enclave/apps/confidential-workflows/capability"
-      gitRef: "aaf5a66b1db04d43c1801d1f60596cea967434da"
+      gitRef: "6e89f6e2943d35ebc7bc0da1b6ad5ed3d0a703c2"
       installPath: "./cmd/confidential-workflows"
