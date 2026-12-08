@@ -3,21 +3,19 @@ package utils
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jonboulle/clockwork"
-	"google.golang.org/grpc/credentials"
 	"gopkg.in/yaml.v3"
 
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys"
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
-	"github.com/smartcontractkit/chainlink-common/pkg/billing"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	httpserver "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/actions/http/server"
 	consensusserver "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/consensus/server"
+	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
 	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/custmsg"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -56,7 +54,6 @@ func NewStandaloneEngine(
 	lggr logger.Logger,
 	registry *registry.Registry,
 	binary, config, secrets []byte,
-	billingClientAddr string,
 	lifecycleHooks v2.LifecycleHooks,
 	workflowName string,
 	workflowSettingsCfgFn func(*cresettings.Workflows),
@@ -117,16 +114,6 @@ func NewStandaloneEngine(
 		return nil, nil, err
 	}
 
-	var billingClient billing.WorkflowClient
-	if billingClientAddr != "" {
-		clientOpts := []billing.WorkflowClientOpt{}
-		if strings.HasPrefix(billingClientAddr, "https") {
-			clientOpts = append(clientOpts, billing.WithWorkflowTransportCredentials(credentials.NewClientTLSFromCert(nil, "")))
-		}
-
-		billingClient, _ = billing.NewWorkflowClient(lggr, billingClientAddr, clientOpts...)
-	}
-
 	secretsFetcher, err := NewFileBasedSecrets(secrets)
 	if err != nil {
 		return nil, nil, err
@@ -153,8 +140,7 @@ func NewStandaloneEngine(
 
 		BeholderEmitter: custmsg.NewLabeler(),
 
-		BillingClient: billingClient,
-		Hooks:         lifecycleHooks,
+		Hooks: lifecycleHooks,
 
 		SecretsFetcher: secretsFetcher,
 		DebugMode:      true,
@@ -172,9 +158,13 @@ func NewStandaloneEngine(
 	if moduleExecuteMaxResponseSizeBytes < 0 {
 		return nil, nil, fmt.Errorf("invalid moduleExecuteMaxResponseSizeBytes; must not be negative: %d", moduleExecuteMaxResponseSizeBytes)
 	}
-	workflowExecutionMetadata, err := getExecutionMetadata(ctx, cfg)
-	if err != nil {
-		return nil, nil, err
+	// Gated like the engine: no metadata unless FeatureExecutionMetadataActivePeriod covers now.
+	var workflowExecutionMetadata *sdkpb.WorkflowExecutionMetadata
+	if checkErr := cfg.LocalLimiters.ExecutionMetadata.Check(ctx, commonconfig.Timestamp(time.Now().Unix())); checkErr == nil {
+		workflowExecutionMetadata, err = getExecutionMetadata(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	result, err := module.Execute(ctx, &sdkpb.ExecuteRequest{
 		ExecutionMetadata: workflowExecutionMetadata,

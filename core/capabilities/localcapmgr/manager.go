@@ -217,7 +217,7 @@ func (m *localCapabilityManager) Reconcile(
 		m.runningCapabilities[key] = rc
 	}
 
-	m.metrics.recordRunning(ctx, int64(len(m.runningCapabilities)))
+	m.metrics.recordRunning(ctx, countRunningByFamily(m.runningCapabilities))
 	var onchainCount, offchainCount int64
 	for _, rc := range m.runningCapabilities {
 		if rc.useOffchain {

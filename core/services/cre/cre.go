@@ -21,7 +21,6 @@ import (
 
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/workflowkey"
 	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
-	"github.com/smartcontractkit/chainlink-common/pkg/billing"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/custmsg"
@@ -50,6 +49,7 @@ import (
 	remotetypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/config"
 	"github.com/smartcontractkit/chainlink/v2/core/config/toml"
+	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
 	"github.com/smartcontractkit/chainlink/v2/core/services/keystore"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocr/capregconfig"
@@ -63,7 +63,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/services/standardcapabilities"
 	artifactsV2 "github.com/smartcontractkit/chainlink/v2/core/services/workflows/artifacts/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
-	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
 	wfmonitoring "github.com/smartcontractkit/chainlink/v2/core/services/workflows/monitoring"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/ratelimiter"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
@@ -75,6 +74,10 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2/triggers"
 	"github.com/smartcontractkit/chainlink/v2/core/static"
 )
+
+// completedExecutionRetentionMargin is added to the longest event lifetime to decide how long to remember completed
+// executions. It allows for clock skew between nodes, as an event's agreed deadline is a median of theirs.
+const completedExecutionRetentionMargin = time.Minute
 
 // Keystore is the minimal interface needed from keystore for CRE
 type Keystore interface {
@@ -93,7 +96,6 @@ type Opts struct {
 
 	FetcherFunc wftypes.FetcherFunc
 
-	BillingClient metering.BillingClient
 	LinkingClient linkingclient.LinkingServiceClient
 	Meter         metric.Meter
 
@@ -123,8 +125,6 @@ type Opts struct {
 type Services struct {
 	commonsrv.Service
 
-	BillingClient metering.BillingClient
-
 	WorkflowRateLimiter *ratelimiter.RateLimiter
 
 	WorkflowLimits limits.ResourceLimiter[int]
@@ -134,6 +134,10 @@ type Services struct {
 	GetPeerID func() (p2ptypes.PeerID, error)
 
 	WorkflowRegistrySyncer syncerV2.WorkflowRegistrySyncer
+
+	TriggerCoordinator triggers.Coordinator
+
+	TriggerQueue triggers.Queue
 
 	OrgResolver orgresolver.OrgResolver
 
@@ -292,15 +296,9 @@ func (s *Services) newSubservices(
 
 	wfSyncerLggr := logger.Named(lggr, "WorkflowRegistrySyncer")
 	wfSyncerLggr.Debugw("Creating WorkflowRegistrySyncer")
-	billingClient, err := newBillingClient(wfSyncerLggr, cfg, opts)
-	if err != nil {
-		wfSyncerLggr.Infof("failed to create billing client: %s", err)
-	}
-
-	wfSyncer, wfSyncerSrvcs, err := newWorkflowRegistrySyncerV2(
+	wfSyncer, triggerCoordinator, triggerQueue, wfSyncerSrvcs, err := newWorkflowRegistrySyncerV2(
 		cfg,
 		relayerChainInterops,
-		billingClient,
 		opts,
 		wfSyncerLggr,
 		ds,
@@ -318,8 +316,9 @@ func (s *Services) newSubservices(
 	if err != nil {
 		return nil, err
 	}
-	s.BillingClient = billingClient
 	s.WorkflowRegistrySyncer = wfSyncer
+	s.TriggerCoordinator = triggerCoordinator
+	s.TriggerQueue = triggerQueue
 	srvs = append(srvs, wfSyncerSrvcs...)
 
 	return srvs, nil
@@ -327,7 +326,6 @@ func (s *Services) newSubservices(
 
 // Config is the minimal interface needed from GeneralConfig for CRE
 type Config interface {
-	Billing() config.Billing
 	Capabilities() config.Capabilities
 	Workflows() config.Workflows
 	CRE() config.CRE
@@ -442,19 +440,18 @@ func (s *Services) newRegistrySyncer(
 	// callback to wire LocalCapabilityManager into the launcher if local capabilities are configured.
 	if localCfg != nil && len(localCfg.RegistryBasedLaunchAllowlist()) > 0 {
 		// Both delegates are wired into a single LocalCapabilityManager.
-		// The newServicesFn routes to the correct delegate based on the capability ID:
-		// - "dontime@1.0.0" → OCR2 delegate (DonTimePlugin)
-		// - everything else → standard capabilities delegate
+		// The newServicesFn routes OCR plugins (see registryOCR2PluginType) to the OCR2 delegate,
+		// and everything else to the standard capabilities delegate.
 		s.SetDelegatesDeps = func(stdcapDelegate *standardcapabilities.Delegate) (commonsrv.Service, error) {
 			// ocr2Delegate will be set by SetOCR2DelegatesDeps later.
 			var ocr2Delegate *ocr.Delegate
 
 			newServicesFn := func(ctx context.Context, capID string, donID uint32, command string, configJSON string, ocr3Config *ocrtypes.ContractConfig) ([]job.ServiceCtx, error) {
-				if strings.HasPrefix(capID, "dontime") {
+				if pluginType, ok := registryOCR2PluginType(capID); ok {
 					if ocr2Delegate == nil {
 						return nil, fmt.Errorf("OCR2 delegate not yet initialized for capability %q", capID)
 					}
-					return ocr2Delegate.NewServices(ctx, capID, donID, commontypes.DonTimePlugin, configJSON, ocr3Config)
+					return ocr2Delegate.NewServices(ctx, capID, donID, pluginType, configJSON, ocr3Config)
 				}
 				// Enable the oracle factory only when there's an on-chain OCR3 config.
 				// ResolveOracleFactoryConfig then fills in all details from node config and keystore.
@@ -484,6 +481,7 @@ func (s *Services) newRegistrySyncer(
 		relayer,
 		registryAddress,
 		registrysyncerV1.NewORM(ds, lggr),
+		opts.Meter,
 	)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("could not configure syncer: %w", err)
@@ -621,24 +619,6 @@ func newOrgResolver(
 	}
 
 	return cachingResolver, nil
-}
-
-func newBillingClient(lggr logger.Logger, cfg Config, opts Opts) (metering.BillingClient, error) {
-	if opts.BillingClient != nil {
-		return opts.BillingClient, nil
-	}
-
-	if cfg.Billing().URL() == "" {
-		return nil, nil
-	}
-
-	workflowOpts := []billing.WorkflowClientOpt{
-		billing.WithJWTGenerator(opts.JWTGenerator),
-	}
-	if cfg.Billing().TLSEnabled() {
-		workflowOpts = append(workflowOpts, billing.WithWorkflowTransportCredentials(credentials.NewClientTLSFromCert(nil, "")))
-	}
-	return billing.NewWorkflowClient(lggr, cfg.Billing().URL(), workflowOpts...)
 }
 
 // newSyncerMeterIdentity builds the syncer's base metering identity from node
@@ -786,7 +766,6 @@ func newFetcherServiceV2(
 func newWorkflowRegistrySyncerV2(
 	cfg Config,
 	relayerChainInterops RelayerChainInterops,
-	billingClient metering.BillingClient,
 	opts Opts,
 	lggr logger.Logger,
 	ds sqlutil.DataSource,
@@ -800,14 +779,14 @@ func newWorkflowRegistrySyncerV2(
 	meterIdentity resourcemanager.ResourceIdentity,
 	dispatcher remotetypes.Dispatcher,
 	shardIndexMapper *shardownership.ShardIndexMapper,
-) (syncerV2.WorkflowRegistrySyncer, []commonsrv.Service, error) {
+) (syncerV2.WorkflowRegistrySyncer, triggers.Coordinator, triggers.Queue, []commonsrv.Service, error) {
 	capCfg := cfg.Capabilities()
 	wfReg := capCfg.WorkflowRegistry()
 	key := opts.WorkflowKey
 
 	fetcherFunc, retrieverFunc, srvcs, err := newFetcherServiceV2(opts, capCfg, lggr, gatewayConnectorWrapper)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	artifactsStore, err := artifactsV2.NewStore(
@@ -824,29 +803,29 @@ func newWorkflowRegistrySyncerV2(
 		}),
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to create artifact store: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("unable to create artifact store: %w", err)
 	}
 
 	engineRegistry := syncerV2.NewEngineRegistry()
 
 	engineLimiters, err := v2.NewLimiters(lf, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not instantiate engine limiters: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("could not instantiate engine limiters: %w", err)
 	}
 
 	featureFlags, err := v2.NewFeatureFlags(lf, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not instantiate engine feature flags: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("could not instantiate engine feature flags: %w", err)
 	}
 
 	selector, err := chainSelector(wfReg.ChainID(), wfReg.NetworkID())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	crFactory, err := newContractReaderFactory(capCfg, relayerChainInterops)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to instantiate contract reader factory: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("failed to instantiate contract reader factory: %w", err)
 	}
 
 	var shardOrchestratorClient shardorchestrator.ClientInterface
@@ -855,7 +834,7 @@ func newWorkflowRegistrySyncerV2(
 	} else {
 		c, clientErr := newShardOrchestratorClient(cfg, lggr)
 		if clientErr != nil {
-			return nil, nil, clientErr
+			return nil, nil, nil, nil, clientErr
 		}
 		if c != nil {
 			shardOrchestratorClient = c
@@ -902,24 +881,32 @@ func newWorkflowRegistrySyncerV2(
 
 	coordinatorMetrics, err := wfmonitoring.InitMonitoringResources()
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to init trigger coordinator metrics: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("unable to init trigger coordinator metrics: %w", err)
 	}
 	centralQueueMetrics, err := wfmonitoring.InitCentralTriggerQueueMetrics()
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to init central trigger queue metrics: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("unable to init central trigger queue metrics: %w", err)
 	}
 	drainerMetrics, err := wfmonitoring.InitTriggerDrainerMetrics()
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to init central trigger queue drainer metrics: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("unable to init central trigger queue drainer metrics: %w", err)
 	}
 	coordinatorClock := clockwork.NewRealClock()
 
 	// Shadow mode copies coordinated trigger events to the central queue while
 	// FeatureShadowTriggerModeActivePeriod is open. The copies are for observation only.
-	// The drainer logs and discards them, and each event still executes on its workflow's own queue.
+	// The drainer logs and discards them, and each event still executes on its workflow's own queue. The coordinator
+	// also logs instead of starting an event in that window when consensus on the queue chooses it. While the consensus
+	// queue plugin is reading the queue, the drainer leaves the events to it and only drops those that have expired.
+	//
+	// Consensus mode, while FeatureTriggerConsensusEnabledActivePeriod is open, puts events only on the central queue,
+	// and only the consensus queue plugin starts them. The drainer never discards those before they expire. The plugin
+	// runs only if the registry launches it, so a node without it in the launch allowlist alerts for any workflow with
+	// a consensus window.
+	eventLifetime := triggers.NewEventLifetime(triggers.ConsensusQueueExpirationGrace(lf))
 	centralQueue := triggers.NewQueue(engineLimiters.CentralTriggerEventQueue,
 		wfmonitoring.NewCentralTriggerQueueMetricLabeler(commonmetrics.NewLabeler(), centralQueueMetrics), lggr)
-	centralQueueDrainer := triggers.NewCentralQueueDrainer(centralQueue, engineLimiters.CentralTriggerQueueDrainInterval,
+	centralQueueDrainer := triggers.NewCentralQueueDrainer(centralQueue, triggers.ConsensusQueueExpirationGrace(lf), engineLimiters.CentralTriggerQueueDrainInterval,
 		wfmonitoring.NewTriggerDrainerMetricLabeler(commonmetrics.NewLabeler(), drainerMetrics), coordinatorClock, lggr)
 	triggerCoordinator := triggers.NewCoordinator(
 		triggers.RegisterDeps{
@@ -934,11 +921,14 @@ func newWorkflowRegistrySyncerV2(
 		workflowLimits,
 		coordinatorClock,
 		triggers.WithShadowMode(centralQueue, engineLimiters.ShadowTriggerMode),
+		triggers.WithConsensusMode(engineLimiters.TriggerConsensusMode),
+		triggers.WithConsensusQueueAvailable(consensusQueueLaunchable(capCfg.Local())),
 		triggers.WithDrainer(centralQueueDrainer),
+		triggers.WithExpirationGrace(triggers.ConsensusQueueExpirationGrace(lf)),
+		triggers.WithEventLifetime(eventLifetime),
 	)
 
 	handlerOpts := []syncerV2.EventHandlerOption{
-		syncerV2.WithBillingClient(billingClient),
 		syncerV2.WithWorkflowRegistry(wfReg.Address(), selector),
 		syncerV2.WithOrgResolver(orgResolver),
 		syncerV2.WithDebugMode(cfg.CRE().DebugMode()),
@@ -971,7 +961,7 @@ func newWorkflowRegistrySyncerV2(
 		})
 		specMeter, smErr := syncerV2.NewSpecMeter(lggr, rm, meterIdentity, artifactsStore, orgResolver)
 		if smErr != nil {
-			return nil, nil, fmt.Errorf("unable to create workflow spec meter: %w", smErr)
+			return nil, nil, nil, nil, fmt.Errorf("unable to create workflow spec meter: %w", smErr)
 		}
 		handlerOpts = append(handlerOpts, syncerV2.WithSpecMeter(specMeter))
 	}
@@ -992,7 +982,7 @@ func newWorkflowRegistrySyncerV2(
 	if diskMonitorEnabled {
 		fileStore, fsErr := artifactsV2.NewFileModuleStore(mc.CacheDir(), cacheEnabled)
 		if fsErr != nil {
-			return nil, nil, fmt.Errorf("unable to create file module store: %w", fsErr)
+			return nil, nil, nil, nil, fmt.Errorf("unable to create file module store: %w", fsErr)
 		}
 
 		dm, dmErr := syncerV2.NewWorkflowModuleCacheDiskMonitor(
@@ -1001,7 +991,7 @@ func newWorkflowRegistrySyncerV2(
 			syncerV2.WorkflowModuleCacheDiskMonitorTickInterval,
 		)
 		if dmErr != nil {
-			return nil, nil, fmt.Errorf("unable to create module cache disk monitor: %w", dmErr)
+			return nil, nil, nil, nil, fmt.Errorf("unable to create module cache disk monitor: %w", dmErr)
 		}
 		srvcs = append(srvcs, dm)
 
@@ -1010,7 +1000,7 @@ func newWorkflowRegistrySyncerV2(
 		if cacheEnabled {
 			cm, cmErr := syncerV2.NewCacheMetrics()
 			if cmErr != nil {
-				return nil, nil, fmt.Errorf("unable to create module cache metrics: %w", cmErr)
+				return nil, nil, nil, nil, fmt.Errorf("unable to create module cache metrics: %w", cmErr)
 			}
 
 			var idleTimeout time.Duration
@@ -1041,9 +1031,15 @@ func newWorkflowRegistrySyncerV2(
 		}
 	}
 
+	// An event can be queued again (by nodes that were late to see it) until it expires, and the store is what tells the
+	// engine that such an event already ran. So it must remember executions for at least that long.
+	workflowStore := workflowstore.NewInMemoryStore(lggr, clockwork.NewRealClock())
+	workflowStore.SetMinimumCompletedRetention(func() time.Duration {
+		return eventLifetime.Longest(context.Background()) + completedExecutionRetentionMargin
+	})
 	eventHandler, err := syncerV2.NewEventHandler(
 		lggr,
-		workflowstore.NewInMemoryStore(lggr, clockwork.NewRealClock()),
+		workflowStore,
 		dontimeStore,
 		opts.UseLocalTimeProvider,
 		opts.CapabilitiesRegistry,
@@ -1060,7 +1056,7 @@ func newWorkflowRegistrySyncerV2(
 		handlerOpts...,
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to create workflow registry event handler: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("unable to create workflow registry event handler: %w", err)
 	}
 
 	addSources := wfReg.AdditionalSources()
@@ -1113,12 +1109,12 @@ func newWorkflowRegistrySyncerV2(
 		registryOpts...,
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to create workflow registry syncer: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("unable to create workflow registry syncer: %w", err)
 	}
 
 	srvcs = append(srvcs, workflowRegistrySyncerV2)
 	lggr.Debugw("Created WorkflowRegistrySyncer V2")
-	return workflowRegistrySyncerV2, srvcs, nil
+	return workflowRegistrySyncerV2, triggerCoordinator, centralQueue, srvcs, nil
 }
 
 // NewServices creates and initializes all CRE services
@@ -1160,4 +1156,26 @@ func NewServices(
 	}
 
 	return s, nil
+}
+
+// consensusQueueLaunchable returns whether the capabilities registry may launch the consensus queue plugin on this
+// node, which needs it in the registry-based launch allowlist. It does not tell whether the plugin is running now: the
+// drainer alerts when nothing reads the central queue.
+func consensusQueueLaunchable(local config.LocalCapabilities) func() bool {
+	return func() bool {
+		return local != nil && local.IsAllowlisted(internal.ConsensusQueueCapabilityID)
+	}
+}
+
+// registryOCR2PluginType returns the OCR2 plugin type for a registry-launched capability that runs on the OCR2 delegate.
+// Returns false for capabilities the standard capabilities delegate runs.
+func registryOCR2PluginType(capID string) (commontypes.OCR2PluginType, bool) {
+	switch {
+	case strings.HasPrefix(capID, "dontime"):
+		return commontypes.DonTimePlugin, true
+	case strings.HasPrefix(capID, "consensus-queue@"):
+		return commontypes.ConsensusQueue, true
+	default:
+		return "", false
+	}
 }

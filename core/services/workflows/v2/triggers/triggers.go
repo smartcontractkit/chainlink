@@ -12,8 +12,10 @@ import (
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -95,8 +97,6 @@ type EventSink interface {
 	//     The implementation should ACKs the duplicate internally before returning.
 	//   - ErrEngineDraining, ErrEngineClosed — the engine stopped accepting
 	//     events after the caller already resolved it. Neither is retried.
-	//   - ErrMeteringReserveFailed — metering report reservation failed.
-	//     Implementation should not ACK; the caller may retry.
 	//
 	// Any other error is unexpected and should be logged as a failure.
 	ExecuteTrigger(ctx context.Context, event CoordinatedEvent) error
@@ -180,9 +180,33 @@ type CoordinatedEvent struct {
 	// A settings change after dispatch does not affect already-queued events
 	Deadline time.Time
 
-	// SequenceNumber determines the execution order of trigger events across the DON.
-	SequenceNumber uint64
-	Event          capabilities.TriggerResponse
+	Event capabilities.TriggerResponse
+
+	// ConsensusRouted is set on an event routed in consensus mode, which is only on the central queue and only the
+	// consensus queue plugin starts. It is local to this node and not part of the proto. The central queue's drainer
+	// uses it to keep such events for the plugin instead of discarding them.
+	ConsensusRouted bool
+}
+
+func (e *CoordinatedEvent) ToProto() *pb.CoordinatedEvent {
+	return &pb.CoordinatedEvent{
+		WorkflowID:   e.WorkflowID,
+		TriggerCapID: e.TriggerCapID,
+		TriggerIndex: int64(e.TriggerIndex),
+		ObservedAt:   timestamppb.New(e.ObservedAt),
+		Deadline:     timestamppb.New(e.Deadline),
+		Event:        pb.TriggerResponseToProto(e.Event),
+	}
+}
+
+func (e *CoordinatedEvent) FromProto(p *pb.CoordinatedEvent) (err error) {
+	e.WorkflowID = p.WorkflowID
+	e.TriggerCapID = p.TriggerCapID
+	e.TriggerIndex = int(p.TriggerIndex)
+	e.ObservedAt = p.ObservedAt.AsTime()
+	e.Deadline = p.Deadline.AsTime()
+	e.Event, err = pb.TriggerResponseFromProto(p.Event)
+	return
 }
 
 // ReadLoop consumes triggerEventCh until it closes or ctx is done,

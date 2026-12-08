@@ -596,10 +596,6 @@ func (g *generalConfig) CCV() coreconfig.CCV {
 	return &ccvConfig{s: g.secrets.CCV}
 }
 
-func (g *generalConfig) Billing() coreconfig.Billing {
-	return &billingConfig{t: g.c.Billing}
-}
-
 func (g *generalConfig) BridgeStatusReporter() coreconfig.BridgeStatusReporter {
 	return &bridgeStatusReporterConfig{c: g.c.BridgeStatusReporter}
 }

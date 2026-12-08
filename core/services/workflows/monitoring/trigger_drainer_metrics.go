@@ -14,12 +14,17 @@ import (
 // Drop reason values for platform_engine_trigger_drainer_dropped_events_total (low cardinality).
 const (
 	TriggerDrainerDropReasonHookBusy = "hook_busy"
+	// TriggerDrainerDropReasonExpiredUnconsumed is a consensus-routed event that expired before the consensus queue
+	// plugin started it. The event is lost.
+	TriggerDrainerDropReasonExpiredUnconsumed = "expired_unconsumed"
 )
 
 // TriggerDrainerMetrics are the trigger queue drainer's instruments.
 type TriggerDrainerMetrics struct {
 	droppedEventsCounter metric.Int64Counter
 	hookDurationSeconds  metric.Float64Histogram
+	// unconsumedConsensusEventsGauge is how many consensus-routed events wait in the central queue with no consumer.
+	unconsumedConsensusEventsGauge metric.Int64Gauge
 }
 
 // InitTriggerDrainerMetrics registers the drainer instruments on the beholder meter.
@@ -48,6 +53,14 @@ func NewTriggerDrainerMetrics(meter metric.Meter) (*TriggerDrainerMetrics, error
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to register trigger drainer hook duration histogram: %w", err)
+	}
+
+	tm.unconsumedConsensusEventsGauge, err = meter.Int64Gauge(
+		"platform_engine_central_trigger_queue_unconsumed_consensus_events",
+		metric.WithDescription("Consensus-routed trigger events waiting in the central trigger queue while no consumer reads it"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register unconsumed consensus events gauge: %w", err)
 	}
 	return &tm, nil
 }
@@ -78,4 +91,11 @@ func (c TriggerDrainerMetricLabeler) IncrementDroppedEventsCounter(ctx context.C
 func (c TriggerDrainerMetricLabeler) RecordHookDurationSeconds(ctx context.Context, seconds float64) {
 	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
 	c.tm.hookDurationSeconds.Record(ctx, seconds, metric.WithAttributes(otelLabels...))
+}
+
+// RecordUnconsumedConsensusEvents records how many consensus-routed events wait in the central queue while no
+// consumer reads it. Zero means none are stuck.
+func (c TriggerDrainerMetricLabeler) RecordUnconsumedConsensusEvents(ctx context.Context, n int) {
+	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+	c.tm.unconsumedConsensusEventsGauge.Record(ctx, int64(n), metric.WithAttributes(otelLabels...))
 }

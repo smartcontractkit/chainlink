@@ -17,10 +17,13 @@ on:
     - cron: "0 0,1,2,3,4,5,6,20,21,22,23 * * *" # Run regularly at night to get better flaky test data
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   filter:
     name: Detect Changes
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       affected-modules: ${{ steps.changed-modules.outputs.modules-json }}
@@ -452,7 +455,7 @@ jobs:
         uses: smartcontractkit/.github/actions/setup-postgres@setup-postgres/v1
         with:
           tmpfs: "true"
-          image-tag: "16-alpine"
+          image-tag: "16.15-alpine"
           postgres-options: "-c max_connections=1000 -c shared_buffers=2GB -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c client_min_messages=warning" # Turn off some prod-protections to make postgres go brrr. https://github.com/peterldowns/pgtestdb#how-do-i-make-it-go-faster
 
       - name: Touching core/web/assets/index.html
@@ -583,6 +586,8 @@ jobs:
     name: test-scripts
     needs: [filter]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     if: ${{  needs.filter.outputs.should-run-core-tests == 'true' }}
     steps:
       - name: Checkout
@@ -622,6 +627,8 @@ jobs:
       - image=ubuntu24-full-x64
       - extras=s3-cache
       - ${{ needs.filter.outputs.spot_param }}
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
@@ -670,6 +677,8 @@ jobs:
     # Catchall job for miscellaneous steps.
     name: Misc
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:

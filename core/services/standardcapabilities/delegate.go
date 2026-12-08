@@ -3,15 +3,18 @@ package standardcapabilities
 import (
 	"context"
 	"crypto"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml"
 	"github.com/pkg/errors"
 
+	capkeystore "github.com/smartcontractkit/capabilities/libs/capability/keystore"
 	ocrcommontypes "github.com/smartcontractkit/libocr/commontypes"
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
@@ -188,7 +191,7 @@ func (d *Delegate) NewServices(
 
 	if filepath.Base(command) == conversions.CronCmd && d.cronV2Active(ctx) {
 		v2cmd := filepath.Join(filepath.Dir(command), conversions.CronV2Cmd)
-		return d.newServicesV2(ctx, log, v2cmd, conversions.CronV2Cmd, configJSON, capabilityDonID)
+		return d.newServicesV2(ctx, log, v2cmd, conversions.CronCmd, configJSON, capabilityDonID)
 	}
 
 	// Warn when neither the job spec nor the TOML config provide bootstrap peers.
@@ -310,6 +313,13 @@ func (d *Delegate) NewServices(
 		}
 	}
 
+	// Registry-launched EVM capabilities share one spec_config across the DON, so the per-node
+	// nodeAddress monitoring label is filled in here from this node's OCR3 transmitter.
+	configJSON, err = withEVMNodeAddress(configJSON, capabilityID, transmitter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set EVM nodeAddress: %w", err)
+	}
+
 	// Always resolve the oracle factory config to fill in any missing fields
 	// (contract address, chain ID, key bundle, transmitter, signing strategy).
 	// Job spec values take precedence; empty fields are resolved from the
@@ -412,6 +422,38 @@ func (d *Delegate) NewServices(
 	return []job.ServiceCtx{standardCapability}, nil
 }
 
+// withEVMNodeAddress sets "nodeAddress" in an EVM capability's config JSON to transmitter when the
+// config does not already provide one. It is a no-op for other capabilities, an empty transmitter,
+// empty config, or an explicitly configured nodeAddress. Other keys are preserved untouched.
+func withEVMNodeAddress(configJSON, capabilityID, transmitter string) (string, error) {
+	const key = "nodeAddress"
+	if !strings.HasPrefix(capabilityID, "evm:") || transmitter == "" {
+		return configJSON, nil
+	}
+
+	cfg := map[string]json.RawMessage{}
+	if strings.TrimSpace(configJSON) != "" {
+		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+			return "", fmt.Errorf("config is not a JSON object: %w", err)
+		}
+	}
+	var existing string
+	if raw, ok := cfg[key]; ok && json.Unmarshal(raw, &existing) == nil && existing != "" {
+		return configJSON, nil
+	}
+
+	addr, err := json.Marshal(transmitter)
+	if err != nil {
+		return "", err
+	}
+	cfg[key] = addr
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
 func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command, app, configJSON string, capabilityDonID uint32) ([]job.ServiceCtx, error) {
 	// The capability ID depends on the capability, not on how it runs, so look it up by app name.
 	capabilityID := conversions.GetCapabilityIDFromCommand(app, configJSON)
@@ -427,11 +469,20 @@ func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command
 		PluginRegistrar:  d.cfg,
 		Registry:         d.registry,
 		CRESettings:      d.creSettings,
+		Keystores:        d.keystoresForV2(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return []job.ServiceCtx{s}, nil
+}
+
+func (d *Delegate) keystoresForV2() capkeystore.Keystores {
+	if d.ks == nil {
+		return capkeystore.Keystores{}
+	}
+
+	return capkeystore.Keystores{OCR: ocrKeystore{ks: d.ks.OCR2()}}
 }
 
 // newCapDonIDResolver picks how the capability DON ID is obtained. On the job-spec
