@@ -26,7 +26,7 @@ func chainSpec(t *testing.T, kv map[string]any) *capabilitiespb.CapabilityConfig
 }
 
 func fullSpec() map[string]any {
-	return map[string]any{"chainId": "1337", "network": "evm", "creForwarderAddress": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"}
+	return map[string]any{"chainId": int64(1337), "network": "evm", "creForwarderAddress": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"}
 }
 
 // payload marshals with EmitDefaultValues, so localOnly: false is stated.
@@ -79,7 +79,7 @@ func TestValidateChainCapabilityEntries_LocalOnlyMustNotBeTrue(t *testing.T) {
 func TestValidateChainCapabilityEntries_RequiresSpecConfigKeys(t *testing.T) {
 	t.Parallel()
 	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
-		"workflow": {testEVMCap: chainSpec(t, map[string]any{"chainId": "1337"})},
+		"workflow": {testEVMCap: chainSpec(t, map[string]any{"chainId": int64(1337)})},
 	})
 	err := ValidateChainCapabilityEntries(raw)
 	require.Error(t, err)
@@ -92,7 +92,7 @@ func TestValidateChainCapabilityEntries_ChainIDAndNetworkMustMatchTheID(t *testi
 	t.Parallel()
 	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
 		"workflow": {
-			testEVMCap:   chainSpec(t, map[string]any{"chainId": "1", "network": "evm", "creForwarderAddress": "0xa"}),
+			testEVMCap:   chainSpec(t, map[string]any{"chainId": int64(1), "network": "evm", "creForwarderAddress": "0xa"}),
 			testAptosCap: chainSpec(t, map[string]any{"chainId": "4", "network": "evm", "creForwarderAddress": "0xa"}),
 		},
 	})
@@ -107,6 +107,22 @@ func TestValidateChainCapabilityEntries_ChainIDAndNetworkMustMatchTheID(t *testi
 	require.NoError(t, err)
 	cfg := &capabilitiespb.CapabilityConfig{SpecConfig: values.ProtoMap(m)}
 	require.NoError(t, ValidateChainCapabilityEntries(payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{"workflow": {testEVMCap: cfg}})))
+}
+
+func TestValidateChainCapabilityEntries_ChainIDMustBeEncodedAsTheNodeDecodesIt(t *testing.T) {
+	t.Parallel()
+	raw := payload(t, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		"workflow": {
+			// The node decodes the EVM chainId into a uint64, so a string gives an empty capability ID.
+			testEVMCap: chainSpec(t, map[string]any{"chainId": "1337", "network": "evm", "creForwarderAddress": "0xa"}),
+			// Aptos decodes it into a string.
+			testAptosCap: chainSpec(t, map[string]any{"chainId": int64(4), "network": "aptos", "creForwarderAddress": "0xa"}),
+		},
+	})
+	err := ValidateChainCapabilityEntries(raw)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "chainId must be a number (int64Value) for evm")
+	assert.Contains(t, err.Error(), "chainId must be a string (stringValue) for aptos")
 }
 
 func TestValidateChainCapabilityEntries_RefusesMalformedIDsAndSkipsOtherFamilies(t *testing.T) {
