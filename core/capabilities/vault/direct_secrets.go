@@ -9,6 +9,7 @@ import (
 	"time"
 
 	vaultcommon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
+	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
 )
 
 var ErrDirectReadNotReady = errors.New("vault direct read path is not ready")
@@ -59,6 +60,7 @@ func (l *LazyDirectSecretsReader) Clear(r DirectSecretsReader) {
 }
 
 func (s *Capability) handleGetSecretsDirect(ctx context.Context, requestID string, req *vaultcommon.GetSecretsRequest) (resp *vaultcommon.GetSecretsResponse, err error) {
+	s.lifecycle.RecordReceivedDirect(ctx, vaulttypes.MethodSecretsGet)
 	start := s.clock.Now()
 	defer func() {
 		d := s.clock.Since(start)

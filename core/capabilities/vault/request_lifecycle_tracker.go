@@ -27,6 +27,12 @@ const (
 	stageCapabilityResponseReceived = "capability_response_received"
 )
 
+// Values of the "path" attribute on platform_vault_capability_requests_received_total.
+const (
+	requestPathOCR    = "ocr"    // queued for the OCR plugin (handleRequest)
+	requestPathDirect = "direct" // served from this node's local replicated state, without OCR
+)
+
 // requestLifecycleTrace holds timestamps and OCR seqNrs for each Vault request as it
 // progresses through the capability handler and OCR plugin. Values are keyed in
 // RequestLifecycleTracker by the same requestID used in handleRequest and ReportInfo.
@@ -113,7 +119,7 @@ func newRequestLifecycleMetrics() (*requestLifecycleMetrics, error) {
 
 	received, err := beholder.GetMeter().Int64Counter(
 		"platform_vault_capability_requests_received_total",
-		metric.WithDescription("Total Vault capability requests received by this node (for deriving request rate)."),
+		metric.WithDescription("Total Vault capability requests received by this node (for deriving request rate), by method and by path (ocr or direct)."),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("vault capability requests received counter: %w", err)
@@ -186,6 +192,15 @@ func NewRequestLifecycleTracker(lggr logger.Logger) (*RequestLifecycleTracker, e
 	return t, nil
 }
 
+// RecordReceivedDirect counts a request served without OCR. These requests have
+// no OCR lifecycle, so no trace is started.
+func (t *RequestLifecycleTracker) RecordReceivedDirect(ctx context.Context, method string) {
+	if t == nil {
+		return
+	}
+	t.countReceived(ctx, method, requestPathDirect)
+}
+
 // RecordDirectGetSecrets records a GetSecrets request served without OCR.
 func (t *RequestLifecycleTracker) RecordDirectGetSecrets(ctx context.Context, d time.Duration, err error) {
 	if t == nil {
@@ -246,12 +261,21 @@ func (t *RequestLifecycleTracker) furthestStageReached(tr *requestLifecycleTrace
 	}
 }
 
-// RecordReceived starts tracking at capability.handleRequest — stage: received.
-func (t *RequestLifecycleTracker) RecordReceived(ctx context.Context, requestID string, at time.Time) {
+func (t *RequestLifecycleTracker) countReceived(ctx context.Context, method, path string) {
+	t.metrics.requestsReceivedTotal.Add(ctx, 1, t.attrs(
+		attribute.String("method", method),
+		attribute.String("path", path),
+	))
+}
+
+// RecordReceived counts an OCR-path request and starts tracking it at
+// capability.handleRequest — stage: received. method is the vault JSON-RPC
+// method name (vaulttypes.MethodSecrets*).
+func (t *RequestLifecycleTracker) RecordReceived(ctx context.Context, requestID, method string, at time.Time) {
 	if t == nil {
 		return
 	}
-	t.metrics.requestsReceivedTotal.Add(ctx, 1, t.attrs())
+	t.countReceived(ctx, method, requestPathOCR)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.traces[requestID] = &requestLifecycleTrace{receivedAt: at}

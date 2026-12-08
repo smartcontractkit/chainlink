@@ -171,7 +171,7 @@ func (s *Capability) Execute(ctx context.Context, request capabilities.Capabilit
 		return toCapabilityResponse(respPB)
 	}
 
-	resp, err := s.handleRequest(ctx, id, r)
+	resp, err := s.handleRequest(ctx, vaulttypes.MethodSecretsGet, id, r)
 	if err != nil {
 		return capabilities.CapabilityResponse{}, err
 	}
@@ -208,7 +208,7 @@ func (s *Capability) CreateSecrets(ctx context.Context, request *vaultcommon.Cre
 		s.lggr.Debugw("failed validation checks", "requestID", request.RequestId, "err", err)
 		return nil, err
 	}
-	return s.handleRequest(ctx, request.RequestId, request)
+	return s.handleRequest(ctx, vaulttypes.MethodSecretsCreate, request.RequestId, request)
 }
 
 func (s *Capability) UpdateSecrets(ctx context.Context, request *vaultcommon.UpdateSecretsRequest) (*vaulttypes.Response, error) {
@@ -221,7 +221,7 @@ func (s *Capability) UpdateSecrets(ctx context.Context, request *vaultcommon.Upd
 		s.lggr.Debugw("failed validation checks", "requestID", request.RequestId, "err", err)
 		return nil, err
 	}
-	return s.handleRequest(ctx, request.RequestId, request)
+	return s.handleRequest(ctx, vaulttypes.MethodSecretsUpdate, request.RequestId, request)
 }
 
 func (s *Capability) DeleteSecrets(ctx context.Context, request *vaultcommon.DeleteSecretsRequest) (*vaulttypes.Response, error) {
@@ -235,7 +235,7 @@ func (s *Capability) DeleteSecrets(ctx context.Context, request *vaultcommon.Del
 		s.lggr.Debugw("failed uniform owner checks", "requestID", request.RequestId, "request", request.String(), "err", err)
 		return nil, err
 	}
-	return s.handleRequest(ctx, request.RequestId, request)
+	return s.handleRequest(ctx, vaulttypes.MethodSecretsDelete, request.RequestId, request)
 }
 
 func (s *Capability) GetSecrets(ctx context.Context, requestID string, request *vaultcommon.GetSecretsRequest) (*vaulttypes.Response, error) {
@@ -246,7 +246,7 @@ func (s *Capability) GetSecrets(ctx context.Context, requestID string, request *
 	}
 
 	// No auth needed, as this method is not exposed externally
-	return s.handleRequest(ctx, requestID, request)
+	return s.handleRequest(ctx, vaulttypes.MethodSecretsGet, requestID, request)
 }
 
 func (s *Capability) ListSecretIdentifiers(ctx context.Context, request *vaultcommon.ListSecretIdentifiersRequest) (*vaulttypes.Response, error) {
@@ -256,7 +256,7 @@ func (s *Capability) ListSecretIdentifiers(ctx context.Context, request *vaultco
 		s.lggr.Debugw("failed validation checks", "requestID", request.RequestId, "request", request.String(), "err", err)
 		return nil, err
 	}
-	return s.handleRequest(ctx, request.RequestId, request)
+	return s.handleRequest(ctx, vaulttypes.MethodSecretsList, request.RequestId, request)
 }
 
 func (s *Capability) GetPublicKey(ctx context.Context, request *vaultcommon.GetPublicKeyRequest) (*vaultcommon.GetPublicKeyResponse, error) {
@@ -349,8 +349,11 @@ func validateSecretIdentifiersUniformOwners(ids []*vaultcommon.SecretIdentifier)
 	return nil
 }
 
-func (s *Capability) handleRequest(ctx context.Context, requestID string, request proto.Message) (*vaulttypes.Response, error) {
-	s.lifecycle.RecordReceived(ctx, requestID, s.clock.Now())
+// handleRequest queues request for the OCR plugin and waits for its response.
+// method is the vault JSON-RPC method name (vaulttypes.MethodSecrets*), used to
+// label the requests-received metric.
+func (s *Capability) handleRequest(ctx context.Context, method, requestID string, request proto.Message) (*vaulttypes.Response, error) {
+	s.lifecycle.RecordReceived(ctx, requestID, method, s.clock.Now())
 	respCh := make(chan *vaulttypes.Response, 1)
 	s.handler.SendRequest(ctx, &vaulttypes.Request{
 		Payload:      request,
