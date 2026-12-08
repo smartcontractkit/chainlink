@@ -433,3 +433,19 @@ func TestWithSolanaTransmitter(t *testing.T) {
 		assert.JSONEq(t, in, out)
 	})
 }
+
+func TestKVStoreForJob(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("registry-launched capability (jobID 0) gets a working store", func(t *testing.T) {
+		kv := kvStoreForJob(0, nil)
+		require.NoError(t, kv.Store(ctx, "k", []byte("v")))
+		got, err := kv.Get(ctx, "k")
+		require.NoError(t, err)
+		require.Equal(t, []byte("v"), got)
+	})
+
+	t.Run("job-spec capability gets the Postgres store", func(t *testing.T) {
+		require.IsType(t, job.NewKVStore(1, nil), kvStoreForJob(1, nil))
+	})
+}
