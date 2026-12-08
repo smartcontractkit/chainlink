@@ -1,8 +1,9 @@
 // Abstract model of the chainlink DomainManager + one Beholder domain emitter lifecycle.
 //
 // Run (from the repo root, requires Node for the simulator, Java for the model checker):
-//   npx -y @informalsystems/quint@0.35.0 run core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-samples=10000 --max-steps=15
-//   npx -y @informalsystems/quint@0.35.0 verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
+//   npm ci --prefix core/services/telemetry --ignore-scripts --no-audit --no-fund
+//   core/services/telemetry/node_modules/.bin/quint run core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-samples=10000 --max-steps=15
+//   core/services/telemetry/node_modules/.bin/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
 // Model-based replay against the real DomainManager (1,000 traces + a bug-injection control):
 //   core/services/telemetry/run_quint_mbt.sh
 // The simulator samples random traces; verify explores ALL executions up to the step
@@ -16,6 +17,10 @@
 //   - It does NOT model gRPC, Kafka, the chip router, or multiple domains: those are
 //     covered by chip-e2e and chainlink-common's own tests. The value here is the
 //     close/drain/buffer-full interleavings that Go unit tests cannot enumerate.
+//   - In MBT, DomainManager and fate accounting are production code, but queue,
+//     buffer-full, drain, and callback timing come from the deterministic test fake.
+//     These invariants do not prove the real Beholder emitter; its buffer/drain
+//     behavior is covered by DomainManager integration tests instead.
 //
 // Code mapping (keep in sync when either side changes):
 //   send        -> domainAgent.SendLog -> telemetryRoute.send -> EmitEvent (queue non-blocking)

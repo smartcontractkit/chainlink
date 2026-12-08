@@ -21,7 +21,7 @@ import (
 // telemetry of this type is dropped and counted, not lost by accident. If a type should be
 // routed instead, move it into supportedTelemetryDomains (domain_manager.go).
 var droppedTelemetryTypes = []synchronization.TelemetryType{
-	// No "functions" Beholder domain exists (see INFOPLAT-19706's mapping table).
+	// No "functions" Beholder domain exists.
 	synchronization.OCR2Functions,
 	synchronization.FunctionsRequests,
 	// Not in the OTI-parity set chip-ingress legacy mode ingests.

@@ -1,0 +1,8 @@
+{
+  "name": "chainlink-telemetry-verification",
+  "private": true,
+  "description": "Pinned Quint tooling for telemetry lifecycle verification",
+  "dependencies": {
+    "@informalsystems/quint": "0.35.0"
+  }
+}

@@ -106,17 +106,23 @@ go test ./core/services/telemetry -run ModelBasedTraces -count=1 -v
 
 ## Model checking
 
+Install the locked Quint dependencies once:
+
+```bash
+npm ci --prefix core/services/telemetry --ignore-scripts --no-audit --no-fund
+```
+
 Random simulation and invariant checking:
 
 ```bash
-npx -y @informalsystems/quint@0.35.0 run core/services/telemetry/telemetry_manager.qnt \
+core/services/telemetry/node_modules/.bin/quint run core/services/telemetry/telemetry_manager.qnt \
   --invariant=safety --max-samples=10000 --max-steps=15
 ```
 
 Exhaustive bounded verification:
 
 ```bash
-npx -y @informalsystems/quint@0.35.0 verify core/services/telemetry/telemetry_manager.qnt \
+core/services/telemetry/node_modules/.bin/quint verify core/services/telemetry/telemetry_manager.qnt \
   --invariant=safety --max-steps=15
 ```
 

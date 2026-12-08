@@ -92,6 +92,18 @@ func (s *OTLPMetricsSink) Export(_ context.Context, req *colmetrics.ExportMetric
 	return &colmetrics.ExportMetricsServiceResponse{}, nil
 }
 
+// HasResource reports whether any metric series has all the given resource attributes.
+func (s *OTLPMetricsSink) HasResource(wantResource map[string]string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, series := range s.series {
+		if containsAll(series.resourceAttrs, wantResource) {
+			return true
+		}
+	}
+	return false
+}
+
 // Counter returns the sum of the latest cumulative values of the named counter
 // over series whose metric attributes include wantMetric and whose resource
 // attributes include wantResource. Empty maps match everything; a missing

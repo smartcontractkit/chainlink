@@ -37,7 +37,8 @@ func (s gatedSource) ForDomain(beholder.Domain) (beholder.DomainEmitter, error) 
 
 // Mirrors the model's fateDisjoint/noVanish invariants for the trickiest
 // interleaving: a send parked inside the emitter while the manager closes.
-// Whatever wins the race, the in-flight event gets exactly one fate.
+// Close cancels the send context before the emitter is released, so the parked
+// send is deterministically refused and must get exactly one dropped fate.
 func TestDomainManager_SendRacingCloseHasExactlyOneFate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -53,10 +54,10 @@ func TestDomainManager_SendRacingCloseHasExactlyOneFate(t *testing.T) {
 		close(em.hold)                // let the in-flight send resolve
 		synctest.Wait()               // let the fate callback run
 
-		sent := counterValue(t, reader, metricMessagesSent)
-		dropped := counterValue(t, reader, metricMessagesDropped)
-		assert.Equal(t, int64(1), sent+dropped,
-			"the in-flight send must be counted exactly once (sent=%d dropped=%d)", sent, dropped)
+		assert.Zero(t, counterValue(t, reader, metricMessagesSent),
+			"the send parked before close must not be accepted")
+		assert.Equal(t, int64(1), counterValue(t, reader, metricMessagesDropped),
+			"the send parked before close must be dropped exactly once")
 	})
 }
 

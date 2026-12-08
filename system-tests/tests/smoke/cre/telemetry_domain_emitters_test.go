@@ -2,6 +2,7 @@ package cre
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,7 @@ func startUnsupportedTelemetryAnvil(t *testing.T) {
 	t.Helper()
 	container, err := tc.GenericContainer(context.Background(), tc.GenericContainerRequest{
 		ContainerRequest: tc.ContainerRequest{
-			Image:        "ghcr.io/foundry-rs/foundry:stable",
+			Image:        "ghcr.io/foundry-rs/foundry:v1.10.1",
 			Entrypoint:   []string{"anvil", "--host", "0.0.0.0", "--chain-id", "4337", "-b", "0.5", "--mixed-mining"},
 			ExposedPorts: []string{"8545/tcp"},
 			HostConfigModifier: func(hc *container.HostConfig) {
@@ -56,32 +57,20 @@ func startUnsupportedTelemetryAnvil(t *testing.T) {
 		},
 		Started: true,
 	})
-	require.NoError(t, err)
+	require.NoError(t, err, "start unsupported telemetry Anvil on host port 8548 (is another process using it?)")
 	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
 }
 
-// ExecuteTelemetryDomainEmittersTest proves the node side of the new telemetry
-// manager (INFOPLAT-19706) end to end, in a mixed fleet: the workflow DON runs
-// with TelemetryIngress.BeholderEnabled=true, the capabilities DON and the
-// bootstrap/gateway node stay on the default WSRPC manager (a staged rollout).
-//
-// The workflow DON's EVM head reporters emit on every new head (anvil mines
-// every 0.5s on both chains). Chains 1337 and 2337 resolve in chain-selectors,
-// so their head reports must arrive at the sink via PublishBatchNoAck with the
-// ccip domain header, the ccip source, and exactly the OTI-parity extensions.
-// The node-only chain 4337 uses a separate Anvil but has no chain-selectors
-// entry, so its head reports are dropped and counted in the manager's Beholder
-// (OTel) unsupported metric. Unflagged nodes must produce no domain-emitter
-// traffic, asserted via OTel resource attributes.
-//
-// Deliberately not asserted here (covered elsewhere): OTI parity on Kafka thin
-// topics, NOP identity headers, schema-registry wire format, chip-ingress's
-// metric surface (atlas chip-e2e, INFOPLAT-19512), ALB header routing
-// (INFOPLAT-19697), and the head-report→ccip domain decision itself
-// (TODO INFOPLAT-19709 — if that changes, this test changes with it).
+// ExecuteTelemetryDomainEmittersTest checks a mixed fleet: workflow nodes use
+// Beholder domain emitters while capabilities and bootstrap nodes use WSRPC.
+// It verifies no-ack delivery, domain metadata, event shape, supported-chain
+// telemetry, unsupported-chain drops, and no domain-emitter traffic from flag-off DONs.
+// Kafka, schema-registry, NOP identity, and ALB routing are covered elsewhere.
 func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
 	_, err := chainselectors.GetChainDetailsByChainIDAndFamily("4337", chainselectors.FamilyEVM)
 	require.Error(t, err, "the unsupported test chain must not have a chain selector")
+	selector1337 := evmChainSelector(t, "1337")
+	selector2337 := evmChainSelector(t, "2337")
 
 	workflowNodes := testEnv.Dons.MustWorkflowDON().Nodes
 	workflowCSAKeys := make(map[string]struct{}, len(workflowNodes))
@@ -130,9 +119,9 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnviro
 				seenKeys[key] = struct{}{}
 			}
 			switch ceAttr(e.event, "chainselector") {
-			case "3379446385462418246":
+			case selector1337:
 				seen1337 = true
-			case "12922642891491394802":
+			case selector2337:
 				seen2337 = true
 			}
 		}
@@ -140,12 +129,18 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnviro
 	}, 3*time.Minute, 5*time.Second,
 		"no head-report telemetry via PublishBatchNoAck — is the chip-router image no-ack capable (see the env config's chip_router note)?")
 
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(ackSources) > 0
+	}, time.Minute, time.Second, "expected non-domain ack traffic through the chip router as a control")
+
 	mu.Lock()
 	events := append([]noAckEvent(nil), noAckEvents...)
 	sources := append([]string(nil), ackSources...)
 	mu.Unlock()
 
-	// The per-event contract (INFOPLAT-19715 acceptance criteria).
+	// Check the per-event contract.
 	wantExtensions := []string{
 		"datacontenttype", "seqnum", "time", "legacytelemetry", "telemetrytype",
 		"chainselector", "networkname", "contractid", "csapublickey", "partitionkey",
@@ -153,12 +148,12 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnviro
 	}
 	for _, e := range events {
 		assert.Equal(t, "ccip", e.domain, "chainlink-domain header must match the job's domain")
-		assert.NotEmpty(t, e.nopInfo, "the publish must carry x-include-nop-info")
+		assert.Equal(t, []string{"true"}, e.nopInfo, "the publish must request NOP info")
 		assert.Equal(t, "ccip.telemetry.head-report", e.event.GetSource(), "the CloudEvent source is in the ccip domain")
 		assert.Equal(t, "telem.HeadReportRequest", e.event.GetType())
 		assert.Equal(t, "head-report", ceAttr(e.event, "telemetrytype"))
 		assert.Equal(t, "true", ceAttr(e.event, "legacytelemetry"))
-		assert.Contains(t, []string{"3379446385462418246", "12922642891491394802"}, ceAttr(e.event, "chainselector"),
+		assert.Contains(t, []string{selector1337, selector2337}, ceAttr(e.event, "chainselector"),
 			"only registered chains 1337 and 2337 may publish")
 		assert.Equal(t, "evm", ceAttr(e.event, "networkname"))
 		assert.Empty(t, ceAttr(e.event, "contractid"), "head reports have no contract")
@@ -176,23 +171,31 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnviro
 			"exactly the OTI-parity extensions — chip-ingress, not the node, adds nodeoperatorname/nodename/receivedat")
 	}
 	for _, src := range sources {
-		assert.NotContains(t, src, ".telemetry.", "no telemetry-manager events via Publish/PublishBatch (the ack path)")
+		assert.NotContains(t, src, ".telemetry.", "domain telemetry must not use the ack path")
 	}
 
-	// The manager's own Beholder (OTel) metrics: sent only from the flagged DON,
-	// and the unresolvable chain's drops counted.
+	// Prove the flag-off DONs export before asserting zero domain-emitter metrics.
 	require.Eventually(t, func() bool {
 		return otlpSink.Counter("telemetry_messages_sent_total",
 			map[string]string{"domain": "ccip"}, map[string]string{"node.don": "workflow"}) > 0 &&
 			otlpSink.Counter("telemetry_messages_unsupported_total",
-				map[string]string{"reason": "chain", "telemetry_type": "head-report"}, map[string]string{"node.don": "workflow"}) > 0
+				map[string]string{"reason": "chain", "telemetry_type": "head-report"}, map[string]string{"node.don": "workflow"}) > 0 &&
+			otlpSink.HasResource(map[string]string{"node.don": "capabilities"}) &&
+			otlpSink.HasResource(map[string]string{"node.don": "bootstrap-gateway"})
 	}, 3*time.Minute, 5*time.Second,
-		"expected sent metrics from the workflow DON and chain-4337 drop metrics")
+		"expected workflow metrics, chain-4337 drops, and OTel exports from both flag-off DONs")
 
 	assert.Zero(t, otlpSink.Counter("telemetry_messages_sent_total", nil, map[string]string{"node.don": "capabilities"}),
 		"flag-off capabilities DON must not emit domain-emitter telemetry")
 	assert.Zero(t, otlpSink.Counter("telemetry_messages_sent_total", nil, map[string]string{"node.don": "bootstrap-gateway"}),
 		"flag-off bootstrap/gateway node must not emit domain-emitter telemetry")
+}
+
+func evmChainSelector(t *testing.T, chainID string) string {
+	t.Helper()
+	details, err := chainselectors.GetChainDetailsByChainIDAndFamily(chainID, chainselectors.FamilyEVM)
+	require.NoError(t, err, "resolve selector for chain %s", chainID)
+	return strconv.FormatUint(details.ChainSelector, 10)
 }
 
 func firstString(vals []string) string {

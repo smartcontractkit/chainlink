@@ -13,7 +13,8 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/telemetry-quint-mbt-XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 cd "$repo_root"
-npx -y @informalsystems/quint@0.35.0 run core/services/telemetry/telemetry_manager.qnt \
+npm ci --prefix core/services/telemetry --ignore-scripts --no-audit --no-fund
+core/services/telemetry/node_modules/.bin/quint run core/services/telemetry/telemetry_manager.qnt \
   --mbt \
   --n-traces="$traces" \
   --max-samples="$max_samples" \

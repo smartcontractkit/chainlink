@@ -746,6 +746,12 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			pgtest.MustExec(t, db, "DELETE FROM users;")
 
 			var closeOrder []string
+			var closeOrderMu sync.Mutex
+			recordClose := func(name string) {
+				closeOrderMu.Lock()
+				defer closeOrderMu.Unlock()
+				closeOrder = append(closeOrder, name)
+			}
 			app := mocks.NewApplication(t)
 			app.On("AuthenticationProvider").Return(authProviderORM).Maybe()
 			app.On("BasicAdminUsersORM").Return(authProviderORM).Maybe()
@@ -753,7 +759,7 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			app.On("GetRelayers").Return(testRelayers).Maybe()
 			app.On("Start", mock.Anything).Maybe().Return(nil)
 			app.On("Stop").Run(func(mock.Arguments) {
-				closeOrder = append(closeOrder, "app")
+				recordClose("app")
 			}).Maybe().Return(nil)
 			app.On("ID").Maybe().Return(uuid.New())
 
@@ -797,7 +803,7 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 				assert.NotNil(t, shell.DS)
 				assert.NotNil(t, shell.LDB)
 				shell.BeholderClient.OnClose = func() error {
-					closeOrder = append(closeOrder, "client")
+					recordClose("client")
 					return nil
 				}
 
@@ -812,7 +818,10 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			}
 			// Clean up database if it was opened
 			cleanupShell(t, &shell, c)
-			assert.Equal(t, []string{"app", "client"}, closeOrder,
+			closeOrderMu.Lock()
+			gotCloseOrder := append([]string(nil), closeOrder...)
+			closeOrderMu.Unlock()
+			assert.Equal(t, []string{"app", "client"}, gotCloseOrder,
 				"the application must stop before the Beholder client drains and closes")
 		})
 	}
