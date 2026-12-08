@@ -82,12 +82,12 @@ plugins:
 
   capability-httpaction:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_action"
-      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
+      gitRef: "4d55c86e2b509822883b67e55b5caf44ecc40933"
       installPath: "."
 
   capability-httptrigger:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_trigger"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "4d55c86e2b509822883b67e55b5caf44ecc40933"
       installPath: "."
 
   capability-evm:
