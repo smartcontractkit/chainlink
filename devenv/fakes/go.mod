@@ -1,6 +1,6 @@
 module github.com/smartcontractkit/chainlink/devenv/fakes
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/gin-gonic/gin v1.12.0
