@@ -26,7 +26,7 @@ type ChainCapabilityEntry struct {
 }
 
 // ChainCapabilityID returns the capability ID of a chain capability, for example
-// "evm:ChainSelector:3379446385462418246@1.0.0". family is "evm", "aptos" or "stellar".
+// "evm:ChainSelector:3379446385462418246@1.0.0". family is "evm", "aptos", "stellar" or "solana".
 func ChainCapabilityID(family string, chainSelector uint64) string {
 	return fmt.Sprintf("%s:ChainSelector:%d@%s", family, chainSelector, chainCapabilityVersion)
 }
@@ -74,6 +74,49 @@ func EVMCapabilityEntry(in EVMCapabilityEntryInput) (ChainCapabilityEntry, error
 	}
 	return ChainCapabilityEntry{
 		CapabilityID: ChainCapabilityID("evm", in.ChainSelector),
+		Config:       &capabilitiespb.CapabilityConfig{SpecConfig: specConfig},
+	}, nil
+}
+
+// SolanaCapabilityEntryInput holds what the Solana job-spec changeset takes for one chain, minus the
+// nodes: the per-node transmitter is not part of the shared payload entry (the node fills it from its
+// Solana key at launch).
+type SolanaCapabilityEntryInput struct {
+	ChainSelector  uint64
+	ProgramAddress string // CRE forwarder program
+	StateAddress   string // CRE forwarder state
+	DeltaStage     time.Duration
+	ReadsEnabled   bool
+	Override       SolanaOverrideDefaultCfg
+}
+
+// SolanaCapabilityEntry builds the payload entry of a Solana chain, with the same derivation and
+// defaults as ProposeSolanaJobSpec (both use solanaCapConfig).
+func SolanaCapabilityEntry(in SolanaCapabilityEntryInput) (ChainCapabilityEntry, error) {
+	chainID, err := chainselectors.GetChainIDFromSelector(in.ChainSelector)
+	if err != nil {
+		return ChainCapabilityEntry{}, fmt.Errorf("failed to get chain ID from selector %d: %w", in.ChainSelector, err)
+	}
+	if in.ProgramAddress == "" || in.StateAddress == "" {
+		return ChainCapabilityEntry{}, fmt.Errorf("solana chain selector %d: forwarder program and state addresses are required", in.ChainSelector)
+	}
+
+	// The same checks as the job-spec changeset (VerifyPreconditions), so both paths accept the same inputs.
+	if in.DeltaStage <= 0 {
+		return ChainCapabilityEntry{}, fmt.Errorf("solana chain selector %d: deltaStage (%s) must be greater than 0", in.ChainSelector, in.DeltaStage)
+	}
+	if err = validateSolanaOverride(in.Override, chainID, in.ProgramAddress, in.StateAddress, fmt.Sprintf("(registry entry, selector %d)", in.ChainSelector)); err != nil {
+		return ChainCapabilityEntry{}, fmt.Errorf("solana chain selector %d: %w", in.ChainSelector, err)
+	}
+
+	cfg := solanaCapConfig(in.Override, chainID, in.ProgramAddress, in.StateAddress, in.DeltaStage, in.ReadsEnabled)
+	cfg.Transmitter = "" // per node; filled at launch
+	specConfig, err := specConfigFromStruct(cfg)
+	if err != nil {
+		return ChainCapabilityEntry{}, fmt.Errorf("solana chain selector %d: %w", in.ChainSelector, err)
+	}
+	return ChainCapabilityEntry{
+		CapabilityID: ChainCapabilityID("solana", in.ChainSelector),
 		Config:       &capabilitiespb.CapabilityConfig{SpecConfig: specConfig},
 	}, nil
 }

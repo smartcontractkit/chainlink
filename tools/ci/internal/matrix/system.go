@@ -58,6 +58,9 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 	"Test_CRE_V2_Solana_Write": {
 		{Topology: "workflow", Configs: "configs/workflow-don-solana.toml"},
 	},
+	"Test_CRE_V2_Solana_OffchainRegistry": {
+		{Topology: "workflow", Configs: "configs/workflow-don-solana-offchain-registry.toml"},
+	},
 	"Test_CRE_V2_Solana_LogTrigger": {
 		{Topology: "workflow", Configs: "configs/workflow-don-solana.toml"},
 	},

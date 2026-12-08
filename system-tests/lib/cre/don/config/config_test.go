@@ -187,7 +187,7 @@ func TestAddWorkerNodeConfig_HTTPRegistryLaunch(t *testing.T) {
 func TestAddWorkerNodeConfig_ChainCapabilitiesRegistryLaunch(t *testing.T) {
 	t.Parallel()
 	don := capabilitiesDonMetadata()
-	don.Flags = append(don.Flags, cre.EVMCapability+"-1337", cre.AptosCapability+"-4", cre.StellarCapability)
+	don.Flags = append(don.Flags, cre.EVMCapability+"-1337", cre.AptosCapability+"-4", cre.StellarCapability, cre.SolanaCapability)
 	don.RegistryBasedLaunchAllowlist = []string{"cron-trigger@1.0.0"}
 	inputs := capabilitiesCommonInputs("chip-router:50051")
 	inputs.evmChains = []*evmChain{{Name: "evm", ChainID: 1337}, {Name: "evm-other", ChainID: 2337}}
@@ -196,6 +196,7 @@ func TestAddWorkerNodeConfig_ChainCapabilitiesRegistryLaunch(t *testing.T) {
 		{ChainID: "8", ChainSelector: 999}, // chain without the capability enabled
 	}
 	inputs.stellarChain = &stellarChain{Name: "stellar", ChainID: "net", ChainSelector: 7777}
+	inputs.solanaChain = &solanaChain{Name: "solana", ChainID: "devnet", ChainSelector: 9999}
 	node := &cre.NodeMetadata{Index: 0, Roles: []string{cre.WorkerNode}}
 
 	config, err := addWorkerNodeConfig(corechainlink.Config{}, nil, testPeeringData(), inputs, don, node)
@@ -205,12 +206,13 @@ func TestAddWorkerNodeConfig_ChainCapabilitiesRegistryLaunch(t *testing.T) {
 		"^evm:ChainSelector:",
 		`^aptos:ChainSelector:4457093679053095497@1\.0\.0$`,
 		`^stellar:ChainSelector:7777@1\.0\.0$`,
+		`^solana:ChainSelector:9999@1\.0\.0$`,
 	}, config.Capabilities.Local.RegistryBasedLaunchAllowlist)
 
 	// Reapplying configuration must not duplicate registry launch entries.
 	config, err = addWorkerNodeConfig(config, nil, testPeeringData(), inputs, don, node)
 	require.NoError(t, err)
-	assert.Len(t, config.Capabilities.Local.RegistryBasedLaunchAllowlist, 4)
+	assert.Len(t, config.Capabilities.Local.RegistryBasedLaunchAllowlist, 5)
 }
 
 func TestAddWorkerNodeConfig_ChainCapabilitiesNotAllowlistedWithoutFlags(t *testing.T) {
@@ -219,6 +221,7 @@ func TestAddWorkerNodeConfig_ChainCapabilitiesNotAllowlistedWithoutFlags(t *test
 	inputs.evmChains = []*evmChain{{Name: "evm", ChainID: 1337}}
 	inputs.aptosChains = []*aptosChain{{ChainID: "4", ChainSelector: 1}}
 	inputs.stellarChain = &stellarChain{Name: "stellar", ChainID: "net", ChainSelector: 2}
+	inputs.solanaChain = &solanaChain{ChainID: "devnet", ChainSelector: 3}
 
 	config, err := addWorkerNodeConfig(corechainlink.Config{}, nil, testPeeringData(), inputs, capabilitiesDonMetadata(), &cre.NodeMetadata{Index: 0, Roles: []string{cre.WorkerNode}})
 	require.NoError(t, err)
@@ -228,11 +231,12 @@ func TestAddWorkerNodeConfig_ChainCapabilitiesNotAllowlistedWithoutFlags(t *test
 func TestChainCapabilityAllowlistMatchesCapabilityIDs(t *testing.T) {
 	t.Parallel()
 	don := capabilitiesDonMetadata()
-	don.Flags = append(don.Flags, cre.EVMCapability+"-1337", cre.AptosCapability+"-4", cre.StellarCapability)
+	don.Flags = append(don.Flags, cre.EVMCapability+"-1337", cre.AptosCapability+"-4", cre.StellarCapability, cre.SolanaCapability)
 	inputs := capabilitiesCommonInputs("chip-router:50051")
 	inputs.evmChains = []*evmChain{{ChainID: 1337}}
 	inputs.aptosChains = []*aptosChain{{ChainID: "4", ChainSelector: 11}}
 	inputs.stellarChain = &stellarChain{ChainSelector: 22}
+	inputs.solanaChain = &solanaChain{ChainSelector: 33}
 
 	matches := func(id string) bool {
 		for _, p := range chainCapabilityAllowlistEntries(don, inputs) {
@@ -245,9 +249,10 @@ func TestChainCapabilityAllowlistMatchesCapabilityIDs(t *testing.T) {
 	assert.True(t, matches("evm:ChainSelector:12345@1.0.0"))
 	assert.True(t, matches("aptos:ChainSelector:11@1.0.0"))
 	assert.True(t, matches("stellar:ChainSelector:22@1.0.0"))
+	assert.True(t, matches("solana:ChainSelector:33@1.0.0"))
 	assert.False(t, matches("aptos:ChainSelector:111@1.0.0"), "must not match another selector sharing a prefix")
 	assert.False(t, matches("aptos:ChainSelector:11@1.0.1"))
-	assert.False(t, matches("solana:ChainSelector:11@1.0.0"), "solana stays on job specs")
+	assert.False(t, matches("solana:ChainSelector:333@1.0.0"), "must not match another selector sharing a prefix")
 }
 
 // TestAddWorkerNodeConfig_ConsensusRegistryLaunch asserts a DON with the consensus flag gets it on the registry

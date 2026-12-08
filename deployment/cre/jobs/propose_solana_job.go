@@ -76,6 +76,29 @@ type ProposeSolanaJobSpecInput struct {
 
 type ProposeSolanaJobSpec struct{}
 
+// solanaCapConfig builds the Solana capability config shared by every node: the job-spec changeset
+// adds the per-node transmitter to it, and the registry payload entry leaves it out (the node fills
+// it at launch). Per-node overrides in base win over the DON-wide values where the changeset allows.
+func solanaCapConfig(base SolanaOverrideDefaultCfg, chainID, programAddr, stateAddr string, deltaStage time.Duration, readsEnabled bool) SolanaOverrideDefaultCfg {
+	cfg := base
+	if cfg.CREForwarderAddress == "" {
+		cfg.CREForwarderAddress = programAddr
+	}
+	if cfg.CREForwarderState == "" {
+		cfg.CREForwarderState = stateAddr
+	}
+	cfg.ChainID = chainID
+	cfg.Network = solanaNetwork
+	cfg.DeltaStage = deltaStage
+	if base.DeltaStage != 0 {
+		cfg.DeltaStage = base.DeltaStage
+	}
+	if readsEnabled {
+		cfg.ReadsEnabled = true
+	}
+	return cfg
+}
+
 // resolveSolanaTransmitter returns overrideDefaultCfg.transmitter if set, else top-level transmitter,
 // else the node's transmit account for this chain from the job distributor (same pattern as EVM nodeAddress).
 func resolveSolanaTransmitter(e cldf.Environment, nodeID string, chainSelector uint64, inputLevel, override string) (string, error) {
@@ -126,6 +149,26 @@ func validateSolanaJobCommonFields(environment, domain, zone, donName string, ch
 		return fmt.Errorf("deltaStage (%s) must be greater than 0", deltaStage)
 	}
 	return nil
+}
+
+// validateSolanaOverride checks one Solana capability override against what the chain, the network and the
+// forwarder accounts resolve to. label names the node or chain in error messages. The job-spec changeset
+// and the registry payload entry share it, so both accept the same inputs.
+func validateSolanaOverride(ov SolanaOverrideDefaultCfg, chainIDStr, programAddr, stateAddr, label string) error {
+	if ov.ChainID != "" && ov.ChainID != chainIDStr {
+		return fmt.Errorf(
+			"chainID in override config (%s) does not match chainID from chain selector (%s) for node %s; "+
+				"this field is auto-populated and can be omitted",
+			ov.ChainID, chainIDStr, label,
+		)
+	}
+	if err := validateOverrideNetwork(ov.Network, solanaNetwork, label); err != nil {
+		return err
+	}
+	if err := validateOverrideForwarder(ov.CREForwarderAddress, programAddr, label); err != nil {
+		return err
+	}
+	return validateOverrideForwarder(ov.CREForwarderState, stateAddr, label)
 }
 
 func (u ProposeSolanaJobSpec) VerifyPreconditions(e cldf.Environment, input ProposeSolanaJobSpecInput) error {
@@ -192,21 +235,7 @@ func (u ProposeSolanaJobSpec) VerifyPreconditions(e cldf.Environment, input Prop
 	}
 
 	for _, solIn := range input.SolanaCapabilityInputs {
-		ov := solIn.OverrideDefaultCfg
-		if ov.ChainID != "" && ov.ChainID != chainIDStr {
-			return fmt.Errorf(
-				"chainID in override config (%s) does not match chainID from chain selector (%s) for node %s; "+
-					"this field is auto-populated and can be omitted",
-				ov.ChainID, chainIDStr, solIn.NodeID,
-			)
-		}
-		if err := validateOverrideNetwork(ov.Network, solanaNetwork, solIn.NodeID); err != nil {
-			return err
-		}
-		if err := validateOverrideForwarder(ov.CREForwarderAddress, programAddr, solIn.NodeID); err != nil {
-			return err
-		}
-		if err := validateOverrideForwarder(ov.CREForwarderState, stateAddr, solIn.NodeID); err != nil {
+		if err := validateSolanaOverride(solIn.OverrideDefaultCfg, chainIDStr, programAddr, stateAddr, solIn.NodeID); err != nil {
 			return err
 		}
 	}
@@ -259,28 +288,12 @@ func (u ProposeSolanaJobSpec) Apply(e cldf.Environment, input ProposeSolanaJobSp
 			return cldf.ChangesetOutput{}, fmt.Errorf("duplicate nodeID %q in solanaCapabilityInputs", solIn.NodeID)
 		}
 
-		cfg := solIn.OverrideDefaultCfg
-		if cfg.CREForwarderAddress == "" {
-			cfg.CREForwarderAddress = programAddr
-		}
-		if cfg.CREForwarderState == "" {
-			cfg.CREForwarderState = stateAddr
-		}
+		cfg := solanaCapConfig(solIn.OverrideDefaultCfg, chainIDStr, programAddr, stateAddr, input.DeltaStage, input.ReadsEnabled)
 		tx, err := resolveSolanaTransmitter(e, solIn.NodeID, input.ChainSelector, solIn.Transmitter, solIn.OverrideDefaultCfg.Transmitter)
 		if err != nil {
 			return cldf.ChangesetOutput{}, fmt.Errorf("node %s: %w", solIn.NodeID, err)
 		}
 		cfg.Transmitter = tx
-		cfg.ChainID = chainIDStr
-		cfg.Network = solanaNetwork
-		cfg.DeltaStage = input.DeltaStage
-		if solIn.OverrideDefaultCfg.DeltaStage != 0 {
-			cfg.DeltaStage = solIn.OverrideDefaultCfg.DeltaStage
-		}
-
-		if input.ReadsEnabled {
-			cfg.ReadsEnabled = true
-		}
 
 		enc, err := json.Marshal(cfg)
 		if err != nil {
