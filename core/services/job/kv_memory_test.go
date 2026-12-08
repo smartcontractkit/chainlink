@@ -7,21 +7,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
 )
 
 func TestInMemoryKVStore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	kv := job.NewInMemoryKVStore()
 
 	t.Run("missing key wraps sql.ErrNoRows", func(t *testing.T) {
+		t.Parallel()
 		_, err := kv.Get(ctx, "missing")
 		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 
 	t.Run("store, get, overwrite", func(t *testing.T) {
+		t.Parallel()
 		require.NoError(t, kv.Store(ctx, "k", []byte("v1")))
 		got, err := kv.Get(ctx, "k")
 		require.NoError(t, err)
@@ -34,6 +38,7 @@ func TestInMemoryKVStore(t *testing.T) {
 	})
 
 	t.Run("values are copied", func(t *testing.T) {
+		t.Parallel()
 		in := []byte("abc")
 		require.NoError(t, kv.Store(ctx, "copy", in))
 		in[0] = 'X'
@@ -47,12 +52,14 @@ func TestInMemoryKVStore(t *testing.T) {
 	})
 
 	t.Run("instances are isolated", func(t *testing.T) {
+		t.Parallel()
 		other := job.NewInMemoryKVStore()
 		_, err := other.Get(ctx, "k")
 		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 
 	t.Run("prune removes only expired entries", func(t *testing.T) {
+		t.Parallel()
 		p := job.NewInMemoryKVStore()
 		require.NoError(t, p.Store(ctx, "old", []byte("1")))
 		time.Sleep(30 * time.Millisecond)
@@ -69,20 +76,18 @@ func TestInMemoryKVStore(t *testing.T) {
 	})
 
 	t.Run("concurrent use", func(t *testing.T) {
+		t.Parallel()
 		c := job.NewInMemoryKVStore()
 		var wg sync.WaitGroup
 		for i := range 20 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				key := "k" + strconv.Itoa(i)
-				assert := require.New(t)
-				assert.NoError(c.Store(ctx, key, []byte(key)))
+				assert.NoError(t, c.Store(ctx, key, []byte(key)))
 				_, err := c.Get(ctx, key)
-				assert.NoError(err)
+				assert.NoError(t, err)
 				_, err = c.PruneExpiredEntries(ctx, time.Hour)
-				assert.NoError(err)
-			}()
+				assert.NoError(t, err)
+			})
 		}
 		wg.Wait()
 	})
@@ -91,6 +96,7 @@ func TestInMemoryKVStore(t *testing.T) {
 // A Postgres-backed store scoped to a job that cannot exist must fail loudly, not
 // attempt a write that the job_id foreign key is guaranteed to reject.
 func TestKVStore_RejectsNonPersistedJobID(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	for _, id := range []int32{0, -1} {
 		kv := job.NewKVStore(id, nil) // ds is never reached

@@ -435,9 +435,11 @@ func TestWithSolanaTransmitter(t *testing.T) {
 }
 
 func TestKVStoreForJob(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	t.Run("registry-launched capability (jobID 0) gets a working store", func(t *testing.T) {
+		t.Parallel()
 		kv := kvStoreForJob(0, nil)
 		require.NoError(t, kv.Store(ctx, "k", []byte("v")))
 		got, err := kv.Get(ctx, "k")
@@ -446,6 +448,7 @@ func TestKVStoreForJob(t *testing.T) {
 	})
 
 	t.Run("job-spec capability gets the Postgres store", func(t *testing.T) {
+		t.Parallel()
 		require.IsType(t, job.NewKVStore(1, nil), kvStoreForJob(1, nil))
 	})
 }
