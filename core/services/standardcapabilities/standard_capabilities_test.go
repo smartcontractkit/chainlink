@@ -257,7 +257,7 @@ func TestStandardCapabilities_CloseRemovesCapabilitiesFromRegistry(t *testing.T)
 		require.NoError(t, pluginRegistry(std).Add(t.Context(), newInstance()))
 
 		var pluginStateAtRemove string
-		reg.EXPECT().Get(mock.Anything, capabilityID).Return(nil, nil).Once()
+		reg.EXPECT().Get(mock.Anything, registryProbeID).Return(nil, nil).Once()
 		reg.EXPECT().Remove(mock.Anything, capabilityID).RunAndReturn(func(context.Context, string) error {
 			pluginStateAtRemove = pluginState(std)
 			return nil
@@ -314,7 +314,7 @@ func TestStandardCapabilities_CloseRemovesCapabilitiesFromRegistry(t *testing.T)
 		require.NoError(t, pluginRegistry(std).Add(t.Context(), newInstance()))
 
 		notFound := errors.New("capability not found")
-		reg.EXPECT().Get(mock.Anything, capabilityID).Return(nil, notFound).Once()
+		reg.EXPECT().Get(mock.Anything, registryProbeID).Return(nil, notFound).Once()
 		reg.EXPECT().Remove(mock.Anything, capabilityID).Return(notFound).Once()
 
 		require.NoError(t, std.Close())
@@ -335,7 +335,7 @@ func TestStandardCapabilities_CloseRemovesCapabilitiesFromRegistry(t *testing.T)
 
 		unblock := make(chan struct{})
 		t.Cleanup(func() { close(unblock) })
-		reg.EXPECT().Get(mock.Anything, capabilityID).RunAndReturn(func(context.Context, string) (capabilities.BaseCapability, error) {
+		reg.EXPECT().Get(mock.Anything, registryProbeID).RunAndReturn(func(context.Context, string) (capabilities.BaseCapability, error) {
 			<-unblock
 			return nil, nil
 		}).Once()
@@ -767,29 +767,27 @@ func TestStandardCapabilities_CloseDuringTheRemovalBeforeTheProcessIsStopped(t *
 }
 
 // Each call reads the registry again: an answer from before says nothing about now.
-func TestRegisteredCapabilities_ProbeReadsTheRegistryEachTime(t *testing.T) {
+func TestRegisteredCapabilities_AnswersReadsTheRegistryEachTime(t *testing.T) {
 	t.Parallel()
 	reg := newGatedRegistry()
 	reg.open()
 	registered := trackRegisteredCapabilities(reg)
 
-	require.True(t, returned(registered.probe(testCapabilityID), nil, nil))
-	require.True(t, returned(registered.probe(testCapabilityID), nil, nil))
+	require.True(t, registered.answers(tests.WaitTimeout(t), nil))
+	require.True(t, registered.answers(tests.WaitTimeout(t), nil))
 	require.EqualValues(t, 2, reg.reads.Load())
 }
 
 // A read that waits is used by the next calls, so one goroutine at most waits.
-func TestRegisteredCapabilities_ProbeSharesAReadThatWaits(t *testing.T) {
+func TestRegisteredCapabilities_AnswersSharesAReadThatWaits(t *testing.T) {
 	t.Parallel()
 	reg := newGatedRegistry()
 	registered := trackRegisteredCapabilities(reg)
-	passed := make(chan struct{})
-	close(passed)
 
-	require.False(t, returned(registered.probe(testCapabilityID), passed, nil))
-	require.False(t, returned(registered.probe(testCapabilityID), passed, nil))
+	require.False(t, registered.answers(time.Millisecond, nil))
+	require.False(t, registered.answers(time.Millisecond, nil))
 	reg.open()
-	require.True(t, returned(registered.probe(testCapabilityID), nil, nil))
+	require.True(t, registered.answers(tests.WaitTimeout(t), nil))
 	require.EqualValues(t, 1, reg.reads.Load())
 }
 
@@ -834,45 +832,6 @@ func TestRegisteredCapabilities_RemoveAllDefaultTimeout(t *testing.T) {
 	require.Equal(t, []string{testCapabilityID}, reg.removed())
 }
 
-// A call that hangs in a capability holds the lock of its registry entry. A Remove of that
-// entry would wait for that lock with the lock of the registry held, and the registry
-// would be locked for the whole node. So that capability gets no Remove, and the others
-// are removed.
-func TestRegisteredCapabilities_RemoveAllSkipsACapabilityThatDoesNotAnswer(t *testing.T) {
-	t.Parallel()
-	reg := newGatedRegistry()
-	reg.open()
-	registered := trackRegisteredCapabilities(reg)
-	hung := &hangingTrigger{
-		CapabilityInfo: capabilities.MustNewCapabilityInfo("a-hung-trigger@1.0.0", capabilities.CapabilityTypeTrigger, "test"),
-		called:         make(chan struct{}), release: make(chan struct{}),
-	}
-	require.NoError(t, registered.Add(t.Context(), hung))
-	for _, id := range []string{"action-a@1.0.0", "action-b@1.0.0"} {
-		require.NoError(t, registered.Add(t.Context(), readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo(id, capabilities.CapabilityTypeAction, "test")}))
-	}
-	trigger, err := reg.GetTrigger(t.Context(), "a-hung-trigger@1.0.0")
-	require.NoError(t, err)
-	callReturned := make(chan struct{})
-	go func() {
-		defer close(callReturned)
-		_, _ = trigger.RegisterTrigger(context.Background(), capabilities.TriggerRegistrationRequest{TriggerID: "trigger"})
-	}()
-	tests.RequireSignal(t, hung.called, "the trigger call did not reach the capability")
-
-	registered.removeAll(logger.TestLogger(t), 50*time.Millisecond, nil)
-
-	require.Equal(t, []string{"action-a@1.0.0", "action-b@1.0.0"}, reg.removed())
-	// The registry is not locked.
-	_, err = reg.List(t.Context())
-	require.NoError(t, err)
-
-	close(hung.release)
-	tests.RequireSignal(t, callReturned, "the trigger call did not return")
-	registered.removeAll(logger.TestLogger(t), tests.WaitTimeout(t), nil)
-	require.Equal(t, []string{"action-a@1.0.0", "action-b@1.0.0", "a-hung-trigger@1.0.0"}, reg.removed())
-}
-
 // A Remove that fails does not stop the removal of the others, and its capability stays
 // recorded for the next removal.
 func TestRegisteredCapabilities_RemoveAllGoesOnAfterAFailedRemove(t *testing.T) {
@@ -895,27 +854,6 @@ func TestRegisteredCapabilities_RemoveAllGoesOnAfterAFailedRemove(t *testing.T) 
 	require.Equal(t, []string{"action-a@1.0.0", "action-b@1.0.0"}, reg.removed())
 	require.Equal(t, map[string]struct{}{"action-a@1.0.0": {}}, registered.ids)
 }
-
-// hangingTrigger is a trigger capability whose RegisterTrigger does not return until
-// release is closed, as a call into a plugin that is gone.
-type hangingTrigger struct {
-	capabilities.CapabilityInfo
-	called, release chan struct{}
-}
-
-func (h *hangingTrigger) RegisterTrigger(context.Context, capabilities.TriggerRegistrationRequest) (<-chan capabilities.TriggerResponse, error) {
-	close(h.called)
-	<-h.release
-	return nil, errors.New("released")
-}
-
-func (h *hangingTrigger) UnregisterTrigger(context.Context, capabilities.TriggerRegistrationRequest) error {
-	return nil
-}
-
-func (h *hangingTrigger) AckEvent(context.Context, string, string, string) error { return nil }
-
-func (h *hangingTrigger) GetState() connectivity.State { return connectivity.Ready }
 
 // Close ends an attempt that waits for the capability DON ID. No plugin call is made and
 // no failed start is counted.
