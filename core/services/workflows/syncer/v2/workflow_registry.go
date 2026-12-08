@@ -117,6 +117,7 @@ type workflowRegistry struct {
 	maxActivationRetries int
 	maxConcurrency       int
 	clock                clockwork.Clock
+	startedAt            time.Time
 	droppedActivations   *droppedActivations
 	syncTickInterval     time.Duration
 
@@ -401,6 +402,7 @@ func NewWorkflowRegistry(
 // Start begins the workflowRegistry service.
 func (w *workflowRegistry) Start(_ context.Context) error {
 	return w.StartOnce(w.Name(), func() error {
+		w.startedAt = w.clock.Now()
 		ctx, cancel := w.stopCh.NewCtx()
 		initDoneCh := make(chan struct{})
 
@@ -872,6 +874,7 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 	pendingEventsBySource := make(map[string]map[string]*reconciliationEvent)
 	// prevActiveIDsBySource holds each source's unfiltered active workflow IDs from the last successful tick.
 	prevActiveIDsBySource := make(map[string]map[string]struct{})
+	initialSyncRecorded := false
 	w.lggr.Debug("running readRegistryStateLoop")
 	for {
 		select {
@@ -906,6 +909,7 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 			// rows against incomplete metadata.
 			metadataUnion := make(map[string]struct{})
 			allSourcesHealthy := true
+			allEventsGenerated := true
 
 			for _, source := range w.workflowSources {
 				sourceName := source.Name()
@@ -964,6 +968,7 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 				// Generate events only for this source's engines (using sourceIdentifier for engine registry lookups)
 				events, genErr := w.generateReconciliationEvents(ctx, pendingEvents, filteredWorkflowsMetadata, head, sourceIdentifier)
 				if genErr != nil {
+					allEventsGenerated = false
 					w.lggr.Errorw("Failed to generate reconciliation events for source",
 						"source", sourceName, "error", genErr)
 					continue
@@ -1106,6 +1111,10 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 			w.metrics.recordDrainingWorkflows(ctx, counts.draining)
 			w.metrics.recordRunningEngines(ctx, counts.coordinated, counts.legacy)
 			w.metrics.incrementCompletedSyncs(ctx)
+			if !initialSyncRecorded && allSourcesHealthy && allEventsGenerated {
+				w.metrics.recordInitialSync(ctx, w.clock.Since(w.startedAt))
+				initialSyncRecorded = true
+			}
 		}
 	}
 }

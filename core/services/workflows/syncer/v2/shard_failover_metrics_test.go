@@ -122,6 +122,26 @@ func failoverGauge(t *testing.T, name string) (int64, bool) {
 	return 0, false
 }
 
+// syncerHistogramCounts returns the samples recorded so far by a syncer
+// histogram, keyed by its "success" label ("" when it has none).
+func syncerHistogramCounts(t *testing.T, name string) map[string]uint64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, shardFailoverReader.Collect(t.Context(), &rm))
+	counts := map[string]uint64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if h, ok := m.Data.(metricdata.Histogram[int64]); ok && m.Name == name {
+				for _, dp := range h.DataPoints {
+					success, _ := dp.Attributes.Value(attribute.Key("success"))
+					counts[success.AsString()] += dp.Count
+				}
+			}
+		}
+	}
+	return counts
+}
+
 func failoverOutcome(attrs attribute.Set) string {
 	if v, ok := attrs.Value(attribute.Key("outcome")); ok {
 		return v.AsString()

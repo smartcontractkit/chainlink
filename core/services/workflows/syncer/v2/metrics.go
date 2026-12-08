@@ -52,6 +52,12 @@ type metrics struct {
 	// Backfill of workflow_specs_v2.workflow_tag; "reason" is
 	// "filled_empty" (row had an empty tag) or "refreshed" (row had a stale tag).
 	workflowTagBackfill metric.Int64Counter
+
+	// Boot timing. initialSyncDuration is recorded once per process: ms from
+	// Start to the end of the first tick where every source synced.
+	initialSyncDuration  metric.Int64Gauge
+	moduleCreateDuration metric.Int64Histogram
+	engineInitDuration   metric.Int64Histogram
 }
 
 func (m *metrics) recordHandleDuration(ctx context.Context, d time.Duration, event string, success bool) {
@@ -165,6 +171,20 @@ func (m *metrics) incrementWorkflowTagBackfill(ctx context.Context, reason strin
 	}
 	m.workflowTagBackfill.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("reason", reason),
+	))
+}
+
+func (m *metrics) recordInitialSync(ctx context.Context, d time.Duration) {
+	m.initialSyncDuration.Record(ctx, d.Milliseconds())
+}
+
+func (m *metrics) recordModuleCreate(ctx context.Context, d time.Duration) {
+	m.moduleCreateDuration.Record(ctx, d.Milliseconds())
+}
+
+func (m *metrics) recordEngineInit(ctx context.Context, d time.Duration, success bool) {
+	m.engineInitDuration.Record(ctx, d.Milliseconds(), metric.WithAttributes(
+		attribute.String("success", strconv.FormatBool(success)),
 	))
 }
 
@@ -398,6 +418,25 @@ func newMetrics() (*metrics, error) {
 		return nil, err
 	}
 
+	meter := beholder.GetMeter() //nolint:staticcheck // SA1019: same global meter as the metrics above
+	initialSyncDuration, err := meter.Int64Gauge("platform_workflow_registry_syncer_initial_sync_duration_ms")
+	if err != nil {
+		return nil, err
+	}
+
+	// the default buckets stop at 10s, cold boots go well past that
+	bootBucketsMs := metric.WithExplicitBucketBoundaries(100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000)
+
+	moduleCreateDuration, err := meter.Int64Histogram("platform_workflow_registry_syncer_module_create_duration_ms", bootBucketsMs)
+	if err != nil {
+		return nil, err
+	}
+
+	engineInitDuration, err := meter.Int64Histogram("platform_workflow_registry_syncer_engine_init_duration_ms", bootBucketsMs)
+	if err != nil {
+		return nil, err
+	}
+
 	return &metrics{
 		handleDuration:            handleDuration,
 		fetchedWorkflows:          fetchedWorkflows,
@@ -420,5 +459,8 @@ func newMetrics() (*metrics, error) {
 		activationAbandoned:       activationAbandoned,
 		moduleStoreDuration:       moduleStoreDuration,
 		workflowTagBackfill:       workflowTagBackfill,
+		initialSyncDuration:       initialSyncDuration,
+		moduleCreateDuration:      moduleCreateDuration,
+		engineInitDuration:        engineInitDuration,
 	}, nil
 }

@@ -1190,6 +1190,38 @@ func Test_workflowRegisteredHandler_ModuleEngineVersion(t *testing.T) {
 	require.False(t, ok, "stale cached module must be deleted after a version mismatch")
 }
 
+// Test_buildEngineConfig_RecordsModuleCreateDuration covers the module create
+// histogram: one sample per module built, none when host.NewModule fails.
+//
+//nolint:paralleltest // asserts deltas on a process-global syncer metric
+func Test_buildEngineConfig_RecordsModuleCreateDuration(t *testing.T) {
+	const name = "platform_workflow_registry_syncer_module_create_duration_ms"
+	lggr := logger.TestLogger(t)
+	limiters, err := v2.NewLimiters(limits.Factory{Logger: lggr}, nil)
+	require.NoError(t, err)
+	h := &eventHandler{
+		lggr:              lggr,
+		capRegistry:       capreg.NewRegistry(lggr),
+		executionHandlers: &confidentialrelay.ExecutionHandlers{},
+		engineLimiters:    limiters,
+		emitter:           custmsg.NewLabeler(),
+		metrics:           newTestRegistryMetrics(t),
+	}
+	wfName, err := types.NewWorkflowName("module-create-test")
+	require.NoError(t, err)
+	binary := wasmtest.GetTestBinary(t, noTeeV2Cmd, true)
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Owner: "aabbccdd", Workflow: "wf"})
+	before := syncerHistogramCounts(t, name)
+
+	_, err = h.buildEngineConfig(ctx, "wf", "aabbccdd", wfName, "tag", nil, binary, "url", nil, nil)
+	require.NoError(t, err)
+	_, err = h.buildEngineConfig(ctx, "wf", "aabbccdd", wfName, "tag", nil, []byte("not wasm"), "url", nil, nil)
+	require.Error(t, err)
+
+	after := syncerHistogramCounts(t, name)
+	require.Equal(t, uint64(1), after[""]-before[""], "one sample per module built")
+}
+
 type testCase struct {
 	Name             string
 	BinaryURLFactory func(string) string
