@@ -209,6 +209,7 @@ func TestNewLimiters_WASMAwaitBatch(t *testing.T) {
 		}, wantCapabilities: 7, wantSecrets: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, tc.cfgFn)
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, l.Close()) })
