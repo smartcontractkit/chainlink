@@ -40,7 +40,8 @@ func Test_CRE_TelemetryManagerDomainEmitters(t *testing.T) {
 }
 
 // startUnsupportedTelemetryAnvil provides a real RPC endpoint whose chain ID is
-// absent from chain-selectors. It must start before the CRE nodes load their config.
+// absent from chain-selectors. CRE-managed blockchains require a selector, so this
+// chain cannot be declared in the topology. It must start before the nodes load config.
 func startUnsupportedTelemetryAnvil(t *testing.T) {
 	t.Helper()
 	container, err := tc.GenericContainer(context.Background(), tc.GenericContainerRequest{
@@ -140,7 +141,7 @@ func ExecuteTelemetryDomainEmittersTest(t *testing.T, testEnv *ttypes.TestEnviro
 	sources := append([]string(nil), ackSources...)
 	mu.Unlock()
 
-	// Check the per-event contract.
+	// Verify the wire contract at the sink, not just the manager's event construction.
 	wantExtensions := []string{
 		"datacontenttype", "seqnum", "time", "legacytelemetry", "telemetrytype",
 		"chainselector", "networkname", "contractid", "csapublickey", "partitionkey",
