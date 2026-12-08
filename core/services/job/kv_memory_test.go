@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
@@ -82,11 +81,11 @@ func TestInMemoryKVStore(t *testing.T) {
 		for i := range 20 {
 			wg.Go(func() {
 				key := "k" + strconv.Itoa(i)
-				assert.NoError(t, c.Store(ctx, key, []byte(key)))
+				require.NoError(t, c.Store(ctx, key, []byte(key)))
 				_, err := c.Get(ctx, key)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				_, err = c.PruneExpiredEntries(ctx, time.Hour)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			})
 		}
 		wg.Wait()
