@@ -3,11 +3,9 @@ package standardcapabilities
 import (
 	"context"
 	"crypto"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +19,6 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys"
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
-	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/solkey"
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
@@ -314,28 +311,10 @@ func (d *Delegate) NewServices(
 		}
 	}
 
-	// Registry-launched EVM capabilities share one spec_config across the DON, so the per-node
-	// nodeAddress monitoring label is filled in here from this node's OCR3 transmitter.
-	configJSON, err = withEVMNodeAddress(configJSON, capabilityID, transmitter)
+	// Registry-launched chain capabilities share one spec_config across the DON; fill the per-node values.
+	configJSON, err = d.withChainNodeFills(configJSON, capabilityID, transmitter)
 	if err != nil {
-		return nil, fmt.Errorf("failed to set EVM nodeAddress: %w", err)
-	}
-
-	// Likewise the Solana transmitter is per node: it is this node's Solana key.
-	if strings.HasPrefix(capabilityID, "solana:") && d.ks != nil {
-		var solKeys []solkey.Key
-		solKeys, err = d.ks.Solana().GetAll()
-		if err != nil {
-			return nil, fmt.Errorf("failed to list Solana keys: %w", err)
-		}
-		pubKeys := make([]string, 0, len(solKeys))
-		for _, k := range solKeys {
-			pubKeys = append(pubKeys, k.PublicKeyStr())
-		}
-		configJSON, err = withSolanaTransmitter(configJSON, capabilityID, pubKeys)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 
 	// Always resolve the oracle factory config to fill in any missing fields
@@ -438,72 +417,6 @@ func (d *Delegate) NewServices(
 	standardCapability := NewStandardCapabilities(log, command, configJSON, d.cfg, idResolver, dependencies)
 
 	return []job.ServiceCtx{standardCapability}, nil
-}
-
-// withEVMNodeAddress sets "nodeAddress" in an EVM capability's config JSON to transmitter when the
-// config does not already provide one. It is a no-op for other capabilities, an empty transmitter,
-// empty config, or an explicitly configured nodeAddress. Other keys are preserved untouched.
-func withEVMNodeAddress(configJSON, capabilityID, transmitter string) (string, error) {
-	if !strings.HasPrefix(capabilityID, "evm:") || transmitter == "" {
-		return configJSON, nil
-	}
-	return withConfigDefault(configJSON, "nodeAddress", transmitter)
-}
-
-// withSolanaTransmitter sets "transmitter" in a Solana capability's config JSON to this node's Solana
-// key when the config does not already provide one. The transmitter is the account the capability
-// writes reports from; it is per node, so the shared registry spec_config cannot carry it. CRE sets
-// up exactly one Solana key per node, so the single key is the transmitter; with zero or several
-// keys it fails instead of guessing, because a wrong key makes transactions fail. It is a no-op for
-// other capabilities and for an explicitly configured transmitter.
-func withSolanaTransmitter(configJSON, capabilityID string, solanaKeys []string) (string, error) {
-	if !strings.HasPrefix(capabilityID, "solana:") {
-		return configJSON, nil
-	}
-	if configHasString(configJSON, "transmitter") {
-		return configJSON, nil
-	}
-	if len(solanaKeys) != 1 {
-		return "", fmt.Errorf("solana capability %s needs exactly one Solana key on the node to use as its transmitter, found %d", capabilityID, len(solanaKeys))
-	}
-	return withConfigDefault(configJSON, "transmitter", solanaKeys[0])
-}
-
-// configHasString reports whether configJSON has a non-empty string under key.
-func configHasString(configJSON, key string) bool {
-	cfg := map[string]json.RawMessage{}
-	if json.Unmarshal([]byte(configJSON), &cfg) != nil {
-		return false
-	}
-	var existing string
-	raw, ok := cfg[key]
-	return ok && json.Unmarshal(raw, &existing) == nil && existing != ""
-}
-
-// withConfigDefault sets key in a config JSON object to value unless it already has a non-empty
-// string there. Other keys are preserved untouched.
-func withConfigDefault(configJSON, key, value string) (string, error) {
-	cfg := map[string]json.RawMessage{}
-	if strings.TrimSpace(configJSON) != "" {
-		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
-			return "", fmt.Errorf("config is not a JSON object: %w", err)
-		}
-	}
-	var existing string
-	if raw, ok := cfg[key]; ok && json.Unmarshal(raw, &existing) == nil && existing != "" {
-		return configJSON, nil
-	}
-
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	cfg[key] = encoded
-	out, err := json.Marshal(cfg)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
 }
 
 func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command, app, configJSON string, capabilityDonID uint32) ([]job.ServiceCtx, error) {
