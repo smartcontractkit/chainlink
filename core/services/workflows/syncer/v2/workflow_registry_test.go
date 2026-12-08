@@ -2452,6 +2452,69 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 	})
 }
 
+// clockedPhaseSource advances clock by a second on every fetch, so each tick
+// ends at a distinct time, and serves phases[i] on the i-th fetch (repeating
+// the last).
+type clockedPhaseSource struct {
+	clock  *clockwork.FakeClock
+	phases []*fakeMetadataSource
+	calls  int
+}
+
+func (s *clockedPhaseSource) ListWorkflowMetadata(ctx context.Context, don commonCap.DON) ([]WorkflowMetadataView, *types.Head, error) {
+	s.clock.Advance(time.Second)
+	phase := s.phases[min(s.calls, len(s.phases)-1)]
+	s.calls++
+	return phase.ListWorkflowMetadata(ctx, don)
+}
+func (s *clockedPhaseSource) Name() string             { return "source-a" }
+func (s *clockedPhaseSource) SourceIdentifier() string { return "source-a" }
+func (s *clockedPhaseSource) Ready() error             { return nil }
+
+// Test_syncLoop_InitialSyncDuration covers the boot-time gauge: it is recorded
+// once, at the end of the first tick where every source fetched and generated
+// its events, measured from Start.
+//
+//nolint:paralleltest // asserts on a process-global syncer metric
+func Test_syncLoop_InitialSyncDuration(t *testing.T) {
+	meta := WorkflowMetadataView{
+		WorkflowID:   wfTypes.WorkflowID{1},
+		Owner:        []byte{0xaa, 0xbb, 0xcc, 0xdd},
+		Status:       WorkflowStatusActive,
+		WorkflowName: "wf",
+		Source:       "source-a",
+	}
+	unknownStatus := meta
+	unknownStatus.Status = 99
+
+	clock := clockwork.NewFakeClock()
+	src := &clockedPhaseSource{clock: clock, phases: []*fakeMetadataSource{
+		{err: assert.AnError},                             // tick 1: fetch fails
+		{metadata: []WorkflowMetadataView{unknownStatus}}, // tick 2: event generation fails
+		{metadata: []WorkflowMetadataView{meta}},          // tick 3 onwards: healthy
+	}}
+	wr, tick := newSweepLoopRegistry(t, &orphanSweepFakeHandler{}, NewEngineRegistry(), []WorkflowMetadataSource{src})
+	wr.clock = clock
+	wr.startedAt = clock.Now()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wr.syncUsingReconciliationStrategy(ctx)
+	}()
+	// Ticks 1-4, then a barrier that only lands once tick 4 has finished.
+	for range 5 {
+		tick <- time.Now()
+	}
+	cancel()
+	<-done
+
+	got, ok := failoverGauge(t, "platform_workflow_registry_syncer_initial_sync_duration_ms")
+	require.True(t, ok, "initial sync duration recorded")
+	assert.Equal(t, (3 * time.Second).Milliseconds(), got, "recorded once, at the end of the first healthy tick")
+}
+
 // phasedMetadataSource returns metadata[i] on the i-th fetch (repeating the last
 // entry) and exposes the current phase so a shard mapping can follow it. The
 // loop fetches each source exactly once per tick, so phase == tick index.

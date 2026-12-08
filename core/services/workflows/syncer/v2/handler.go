@@ -1011,9 +1011,13 @@ func (h *eventHandler) buildEngineConfig(ctx context.Context, workflowID, owner 
 
 	h.lggr.Debugw("Creating module for workflowID", "workflowID", workflowID)
 
+	moduleStart := time.Now()
 	module, err := host.NewModule(ctx, moduleConfig, binary)
 	if err != nil {
 		return nil, err
+	}
+	if h.metrics != nil {
+		h.metrics.recordModuleCreate(ctx, time.Since(moduleStart))
 	}
 
 	h.lggr.Debugw("Finished creating module for workflowID", "workflowID", workflowID)
@@ -1493,8 +1497,14 @@ func verifyWorkflowID(owner []byte, name string, binary, config []byte, workflow
 // (including trigger subscriptions), so we don't emit workflowActivated events
 // before the engine initializes successfully. The engine is closed if
 // initialization fails or ctx is cancelled first.
-func (h *eventHandler) startEngine(ctx context.Context, workflowID string, engine services.Service, initDone <-chan error) error {
-	if err := engine.Start(ctx); err != nil {
+func (h *eventHandler) startEngine(ctx context.Context, workflowID string, engine services.Service, initDone <-chan error) (err error) {
+	initStart := time.Now()
+	defer func() {
+		if h.metrics != nil {
+			h.metrics.recordEngineInit(ctx, time.Since(initStart), err == nil)
+		}
+	}()
+	if err = engine.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start workflow engine: %w", err)
 	}
 
