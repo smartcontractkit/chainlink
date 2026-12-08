@@ -424,12 +424,15 @@ func newMetrics() (*metrics, error) {
 		return nil, err
 	}
 
-	moduleCreateDuration, err := meter.Int64Histogram("platform_workflow_registry_syncer_module_create_duration_ms")
+	// the default buckets stop at 10s, cold boots go well past that
+	bootBucketsMs := metric.WithExplicitBucketBoundaries(100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000)
+
+	moduleCreateDuration, err := meter.Int64Histogram("platform_workflow_registry_syncer_module_create_duration_ms", bootBucketsMs)
 	if err != nil {
 		return nil, err
 	}
 
-	engineInitDuration, err := meter.Int64Histogram("platform_workflow_registry_syncer_engine_init_duration_ms")
+	engineInitDuration, err := meter.Int64Histogram("platform_workflow_registry_syncer_engine_init_duration_ms", bootBucketsMs)
 	if err != nil {
 		return nil, err
 	}
