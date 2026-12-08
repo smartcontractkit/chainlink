@@ -1,5 +1,31 @@
 # Changelog Chainlink Core
 
+## 2.77.0
+
+### Minor Changes
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+### Patch Changes
+
+- [#24336](https://github.com/smartcontractkit/chainlink/pull/24336) [`2b7faff`](https://github.com/smartcontractkit/chainlink/commit/2b7fafffb77a5387ac20980300b145e173f2cc62) - #changed Gateway HTTP action response cache is bounded by entry count, per-entry size and total size, evicting the oldest entries first, and the response size read per HTTP action is capped. The limits are CRE settings: `GatewayHTTPActionResponseSizeLimit` (default 5mb), `GatewayHTTPActionCacheSizeLimit` (256mb), `GatewayHTTPActionCacheEntrySizeLimit` (7mb) and `GatewayHTTPActionCacheEntryLimit` (100000). The gateway HTTP client also caps response headers with `MaxResponseHeaderBytes` (default 1 MB, previously net/http's 10 MiB).
+
+- [#24329](https://github.com/smartcontractkit/chainlink/pull/24329) [`760c3db`](https://github.com/smartcontractkit/chainlink/commit/760c3db07ddfc9d1ed8134edd4f080578246cf6b) - #bugfix The health of a standard capability job follows its plugin process after a good start, so a plugin that crashes or hangs is reported unhealthy.
+
+- [#24206](https://github.com/smartcontractkit/chainlink/pull/24206) [`6996e8b`](https://github.com/smartcontractkit/chainlink/commit/6996e8b150f9dc8af71f57606a70fc38d24fe600) - #bugfix The node no longer fails to boot with `misconfigured check ""` when `[AuditLogger] Enabled = true`. The forwarder now reports a name for health-check registration.
+
+- [#24340](https://github.com/smartcontractkit/chainlink/pull/24340) [`7fe260b`](https://github.com/smartcontractkit/chainlink/commit/7fe260b48f8bb4a65aaeaeaf97e63a276f728c87) - #bugfix Consensus queue: a node that sat out rounds while catching up through state sync kept the trigger events decided in those rounds, and observed them again every round until they expired, so its local queue could grow without bound.
+
+- [#24268](https://github.com/smartcontractkit/chainlink/pull/24268) [`f3e5b28`](https://github.com/smartcontractkit/chainlink/commit/f3e5b286e511df068986f76bebe190786b3d3162) - #bugfix Vault gateway rejects secrets requests whose params the Vault nodes would re-derive differently (fields the request type does not define, a missing namespace, or a request_id other than the request ID) before authorizing them, instead of forwarding requests that no node can authorize
+
+- [#24341](https://github.com/smartcontractkit/chainlink/pull/24341) [`491bddb`](https://github.com/smartcontractkit/chainlink/commit/491bddba005bca0b484c86c02eae1ab1f8cabcba) - #bugfix Gateway user message metrics record any method the service's handler does not list in `Methods()` as `<service>.unsupported` (e.g. `vault.unsupported`) instead of the caller-chosen method name, so callers cannot create unbounded metric series; the original method name is logged with the request ID
+
+- [#24347](https://github.com/smartcontractkit/chainlink/pull/24347) [`e5a8334`](https://github.com/smartcontractkit/chainlink/commit/e5a8334592788ef0cf4b77dbdf6ffffd74e0feef) - #bugfix `platform_vault_capability_requests_received_total` now also counts GetSecrets requests served by the direct read path (without OCR), and carries `method` (e.g. `vault.secrets.get`) and `path` (`ocr` or `direct`) attributes so the request rate can be grouped by method
+
+- [#24351](https://github.com/smartcontractkit/chainlink/pull/24351) [`a0594dd`](https://github.com/smartcontractkit/chainlink/commit/a0594dd8001be4186991ff7d350f96f6c4efd99e) - #changed WASM workflow `await_capabilities` and `await_secrets` calls are limited to a batch of IDs per call, controlled by the CRE settings `PerWorkflow.CapabilityAwaitBatchLimit` (default 100) and `PerWorkflow.SecretsAwaitBatchLimit` (default 10). Oversized requests are rejected before the host reads them.
+
+- [#24349](https://github.com/smartcontractkit/chainlink/pull/24349) [`9e39dc9`](https://github.com/smartcontractkit/chainlink/commit/9e39dc9b8c9a4c048a396ec13bfac150b89d5a5e) - #internal Add workflow syncer boot-time metrics: `platform_workflow_registry_syncer_initial_sync_duration_ms`, `platform_workflow_registry_syncer_module_create_duration_ms` and `platform_workflow_registry_syncer_engine_init_duration_ms`.
+
 ## 2.76.0
 
 ### Minor Changes
