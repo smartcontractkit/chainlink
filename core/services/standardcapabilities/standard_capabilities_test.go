@@ -256,7 +256,7 @@ func TestStandardCapabilities_CloseRemovesCapabilitiesFromRegistry(t *testing.T)
 		require.NoError(t, pluginRegistry(std).Add(t.Context(), newInstance()))
 
 		var pluginStateAtRemove string
-		reg.EXPECT().Get(mock.Anything, capabilityID).Return(nil, nil).Once()
+		reg.EXPECT().Get(mock.Anything, registryProbeID).Return(nil, nil).Once()
 		reg.EXPECT().Remove(mock.Anything, capabilityID).RunAndReturn(func(context.Context, string) error {
 			pluginStateAtRemove = pluginState(std)
 			return nil
@@ -313,7 +313,7 @@ func TestStandardCapabilities_CloseRemovesCapabilitiesFromRegistry(t *testing.T)
 		require.NoError(t, pluginRegistry(std).Add(t.Context(), newInstance()))
 
 		notFound := errors.New("capability not found")
-		reg.EXPECT().Get(mock.Anything, capabilityID).Return(nil, notFound).Once()
+		reg.EXPECT().Get(mock.Anything, registryProbeID).Return(nil, notFound).Once()
 		reg.EXPECT().Remove(mock.Anything, capabilityID).Return(notFound).Once()
 
 		require.NoError(t, std.Close())
@@ -334,7 +334,7 @@ func TestStandardCapabilities_CloseRemovesCapabilitiesFromRegistry(t *testing.T)
 
 		unblock := make(chan struct{})
 		t.Cleanup(func() { close(unblock) })
-		reg.EXPECT().Get(mock.Anything, capabilityID).RunAndReturn(func(context.Context, string) (capabilities.BaseCapability, error) {
+		reg.EXPECT().Get(mock.Anything, registryProbeID).RunAndReturn(func(context.Context, string) (capabilities.BaseCapability, error) {
 			<-unblock
 			return nil, nil
 		}).Once()
@@ -614,12 +614,22 @@ func TestStandardCapabilities_CloseCancelsAStartAttemptInFlight(t *testing.T) {
 // launched after it: Close would have to wait for that process.
 func TestStandardCapabilities_CloseWhileThePluginProcessIsReplacedLaunchesNoProcess(t *testing.T) {
 	t.Parallel()
+	// A check that reads the context of the start goroutine is wrong only when that
+	// context is cancelled late, so the case runs many times.
+	for range 1500 {
+		closeWhileThePluginProcessIsReplaced(t)
+	}
+}
+
+func closeWhileThePluginProcessIsReplaced(t *testing.T) {
+	t.Helper()
 	stopped := make(chan struct{})
 	loops := &fakePluginLoops{behaviours: []fakePluginLoop{
 		{initialiseErr: errors.New("database timeout"), closeGate: stopped},
 		{},
 	}}
 	std := newStandardCapabilitiesWithFakeLoops(t, loops, &staticCapDonIDResolver{})
+	std.log = logger.NullLogger // the case runs many times
 
 	require.NoError(t, std.Start(t.Context()))
 	waitForEvent(t, loops, "loop1 close")
@@ -663,19 +673,110 @@ func TestStandardCapabilities_DoesNotKeepAPluginProcessThatFailedToLaunch(t *tes
 	require.Equal(t, slices.Concat(wantEvents, []string{"loop3 close"}), loops.recorded())
 }
 
-// The delay before a retry differs between capabilities from the first retry on, and
-// also when the delay has reached its maximum.
-func TestStartRetryJitter(t *testing.T) {
+// The delays that the retry loop uses: 5 s first, twice as long each time up to 1 min,
+// and each one spread by the jitter, also the first one and the ones at the maximum.
+func TestStandardCapabilities_RetryDelays(t *testing.T) {
 	t.Parallel()
-	for _, delay := range []time.Duration{defaultStartRetryMinDelay, defaultStartRetryMaxDelay} {
-		seen := map[time.Duration]struct{}{}
-		for range 50 {
-			got := startRetryJitter.Apply(delay)
-			require.InDelta(t, float64(delay), float64(got), 0.2*float64(delay))
-			seen[got] = struct{}{}
-		}
-		require.Greater(t, len(seen), 10, "retries after %s must be spread", delay)
+	std := NewStandardCapabilities(logger.TestLogger(t), "binary", "{}", nil, &staticCapDonIDResolver{}, core.StandardCapabilitiesDependencies{})
+
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute}
+	seen := make([]map[time.Duration]struct{}, len(want))
+	for i := range seen {
+		seen[i] = map[time.Duration]struct{}{}
 	}
+	for range 50 {
+		next := std.retryDelays()
+		for i, base := range want {
+			got := next()
+			require.InDelta(t, float64(base), float64(got), 0.2*float64(base), "delay %d", i+1)
+			seen[i][got] = struct{}{}
+		}
+	}
+	for i, values := range seen {
+		require.Greater(t, len(values), 10, "delay %d must be spread", i+1)
+	}
+}
+
+// The plugin process of a failed start is kept while the registry does not answer: the
+// registry can be in a call into that process, and such a call never returns after the
+// process is stopped. The start is retried when the registry answers again.
+func TestStandardCapabilities_KeepsTheFailedPluginProcessWhileTheRegistryDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{initialiseErr: errors.New("start timed out")}, {}}}
+	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
+	std := newStandardCapabilitiesWithFakeLoopsAndRegistry(t, loops, &staticCapDonIDResolver{}, reg)
+	std.registryRemoveTimeout = 5 * time.Millisecond
+
+	require.NoError(t, std.Start(t.Context()))
+	require.Error(t, std.Await(t.Context()))
+	time.Sleep(20 * std.registryRemoveTimeout)
+	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0"}, loops.recorded(), "the process must be kept")
+	require.Error(t, std.Ready())
+
+	close(reg.answers)
+	waitForStartToFinish(t, std)
+	require.NoError(t, std.Ready())
+	require.Equal(t, []string{
+		"loop1 start", "loop1 initialise donID=0", "loop1 close",
+		"loop2 start", "loop2 initialise donID=0", "loop2 infos",
+	}, loops.recorded())
+	require.NoError(t, std.Close())
+}
+
+// Close does not wait for a registry that does not answer longer than the removal timeout.
+func TestStandardCapabilities_CloseWhileTheRegistryDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{initialiseErr: errors.New("start timed out")}}}
+	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
+	t.Cleanup(func() { close(reg.answers) })
+	std := newStandardCapabilitiesWithFakeLoopsAndRegistry(t, loops, &staticCapDonIDResolver{}, reg)
+	std.registryRemoveTimeout = time.Hour
+
+	require.NoError(t, std.Start(t.Context()))
+	require.Error(t, std.Await(t.Context()))
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- std.Close() }()
+	select {
+	case err := <-closeErr:
+		require.NoError(t, err)
+	case <-time.After(tests.WaitTimeout(t)):
+		require.FailNow(t, "Close waited for the registry")
+	}
+	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0", "loop1 close"}, loops.recorded())
+}
+
+// Close ends an attempt that waits for the capability DON ID. No plugin call is made and
+// no failed start is counted.
+func TestStandardCapabilities_CloseWhileTheCapabilityDonIDIsResolved(t *testing.T) {
+	t.Parallel()
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{}}}
+	std := newStandardCapabilitiesWithFakeLoops(t, loops, &gatedCapDonIDResolver{donIDs: make(chan uint32)})
+	startFailures := countStartFailures(t, std)
+
+	require.NoError(t, std.Start(t.Context()))
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- std.Close() }()
+	select {
+	case err := <-closeErr:
+		require.NoError(t, err)
+	case <-time.After(tests.WaitTimeout(t)):
+		require.FailNow(t, "Close did not end the wait for the capability DON ID")
+	}
+	require.Empty(t, startFailures())
+	require.Equal(t, []string{"loop1 start", "loop1 close"}, loops.recorded())
+}
+
+// gatedRegistry does not answer a read until answers is closed, as a registry that is
+// locked by a call into a plugin.
+type gatedRegistry struct {
+	core.CapabilitiesRegistry
+	answers chan struct{}
+}
+
+func (r *gatedRegistry) Get(ctx context.Context, id string) (capabilities.BaseCapability, error) {
+	<-r.answers
+	return r.CapabilitiesRegistry.Get(ctx, id)
 }
 
 // countStartFailures gives std a counter that the test can read, and returns the read.
