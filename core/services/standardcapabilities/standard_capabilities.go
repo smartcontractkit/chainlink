@@ -298,8 +298,8 @@ func (s *StandardCapabilities) startUntilReady() {
 		// A failed Initialise can leave services running in the plugin process,
 		// so Initialise must not run twice on one process. The process is kept
 		// until now so that its logs and metrics for the failure are exported.
-		if initialiseCalled && !s.closePluginLoop() {
-			return
+		if initialiseCalled {
+			s.closePluginLoop()
 		}
 		// Close can arrive during the wait or while the process is stopped. The next
 		// attempt would launch a process that Close then has to wait for. The stop
@@ -376,35 +376,19 @@ func (s *StandardCapabilities) launchPluginLoop(ctx context.Context) error {
 	return nil
 }
 
-// closePluginLoop stops the plugin process of a failed start. It returns false when the
-// service was closed first: the process is then left for Close to stop.
-//
-// The process is not stopped while the registry does not answer. The registry can be in a
-// call into this process then, for example an Add that came after the start had timed
-// out. A call into a stopped process never returns, and the registry stays locked for
-// every capability of the node.
-func (s *StandardCapabilities) closePluginLoop() bool {
+// closePluginLoop stops the plugin process of a failed start.
+func (s *StandardCapabilities) closePluginLoop() {
 	if s.capabilitiesLoop == nil {
-		return true
+		return
 	}
-	for waited := false; !s.registered.answers(s.registryRemoveTimeout, s.stopChan); waited = true {
-		select {
-		case <-s.stopChan:
-			return false
-		default:
-		}
-		if !waited {
-			s.log.Errorw("Plugin process of the failed start is kept: the capabilities registry does not answer. The start is retried when it answers", "command", s.command)
-		}
-	}
-	// A plugin whose start failed may have added its capabilities already. Remove
-	// them before the process is stopped: see registeredCapabilities.
+	// The removal before the retry delay does nothing when the registry does not answer,
+	// so it is tried again. It must come before the process is stopped: see
+	// registeredCapabilities.
 	s.registered.removeAll(s.log, s.registryRemoveTimeout, s.stopChan)
 	if err := s.capabilitiesLoop.Close(); err != nil {
 		s.log.Warnw("error closing standard capabilities service before retrying the start", "err", err)
 	}
 	s.capabilitiesLoop = nil
-	return true
 }
 
 // Ready is a non-blocking check for the service's ready state.  Errors if not

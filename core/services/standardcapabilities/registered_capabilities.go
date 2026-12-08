@@ -102,12 +102,6 @@ func (r *registeredCapabilities) removeAll(lggr logger.Logger, timeout time.Dura
 // is allowed to time out. A read that waits is used again by the next call, so at most one
 // goroutine waits for the registry.
 func (r *registeredCapabilities) answers(timeout time.Duration, stop <-chan struct{}) bool {
-	if r == nil {
-		return true
-	}
-	if timeout == 0 {
-		timeout = defaultRegistryRemoveTimeout
-	}
 	r.mu.Lock()
 	probe := r.probe
 	if probe == nil {

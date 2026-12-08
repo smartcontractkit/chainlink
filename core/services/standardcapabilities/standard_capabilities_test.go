@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -697,38 +698,13 @@ func TestStandardCapabilities_RetryDelays(t *testing.T) {
 	}
 }
 
-// The plugin process of a failed start is kept while the registry does not answer: the
-// registry can be in a call into that process, and such a call never returns after the
-// process is stopped. The start is retried when the registry answers again.
-func TestStandardCapabilities_KeepsTheFailedPluginProcessWhileTheRegistryDoesNotAnswer(t *testing.T) {
+// The retry removes what the failed plugin added, and waits for the registry to do so.
+// Close ends that wait: only the removal in Close itself waits for the registry.
+func TestStandardCapabilities_CloseEndsTheWaitOfTheRetryForTheRegistry(t *testing.T) {
 	t.Parallel()
-	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{initialiseErr: errors.New("start timed out")}, {}}}
+	added := readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo("evm:ChainSelector:16015286601757825753@1.0.0", capabilities.CapabilityTypeAction, "test")}
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{adds: added, initialiseErr: errors.New("failed after the capability was added")}}}
 	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
-	std := newStandardCapabilitiesWithFakeLoopsAndRegistry(t, loops, &staticCapDonIDResolver{}, reg)
-	std.registryRemoveTimeout = 5 * time.Millisecond
-
-	require.NoError(t, std.Start(t.Context()))
-	require.Error(t, std.Await(t.Context()))
-	time.Sleep(20 * std.registryRemoveTimeout)
-	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0"}, loops.recorded(), "the process must be kept")
-	require.Error(t, std.Ready())
-
-	close(reg.answers)
-	waitForStartToFinish(t, std)
-	require.NoError(t, std.Ready())
-	require.Equal(t, []string{
-		"loop1 start", "loop1 initialise donID=0", "loop1 close",
-		"loop2 start", "loop2 initialise donID=0", "loop2 infos",
-	}, loops.recorded())
-	require.NoError(t, std.Close())
-}
-
-// Close does not wait for a registry that does not answer longer than the removal timeout.
-func TestStandardCapabilities_CloseWhileTheRegistryDoesNotAnswer(t *testing.T) {
-	t.Parallel()
-	loops := &fakePluginLoops{behaviours: []fakePluginLoop{{initialiseErr: errors.New("start timed out")}}}
-	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
-	t.Cleanup(func() { close(reg.answers) })
 	std := newStandardCapabilitiesWithFakeLoopsAndRegistry(t, loops, &staticCapDonIDResolver{}, reg)
 	std.registryRemoveTimeout = time.Hour
 
@@ -737,13 +713,83 @@ func TestStandardCapabilities_CloseWhileTheRegistryDoesNotAnswer(t *testing.T) {
 
 	closeErr := make(chan error, 1)
 	go func() { closeErr <- std.Close() }()
+	waitForStartToFinish(t, std)
+
+	close(reg.answers)
 	select {
 	case err := <-closeErr:
 		require.NoError(t, err)
 	case <-time.After(tests.WaitTimeout(t)):
-		require.FailNow(t, "Close waited for the registry")
+		require.FailNow(t, "Close did not return after the registry answered")
 	}
 	require.Equal(t, []string{"loop1 start", "loop1 initialise donID=0", "loop1 close"}, loops.recorded())
+	require.EqualValues(t, 1, reg.removes.Load())
+}
+
+// Each call reads the registry again: an answer from before says nothing about now.
+func TestRegisteredCapabilities_AnswersReadsTheRegistryEachTime(t *testing.T) {
+	t.Parallel()
+	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
+	close(reg.answers)
+	registered := trackRegisteredCapabilities(reg)
+
+	require.True(t, registered.answers(tests.WaitTimeout(t), nil))
+	require.True(t, registered.answers(tests.WaitTimeout(t), nil))
+	require.EqualValues(t, 2, reg.reads.Load())
+}
+
+// A read that waits is used by the next calls, so one goroutine at most waits.
+func TestRegisteredCapabilities_AnswersSharesAReadThatWaits(t *testing.T) {
+	t.Parallel()
+	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
+	registered := trackRegisteredCapabilities(reg)
+
+	require.False(t, registered.answers(time.Millisecond, nil))
+	require.False(t, registered.answers(time.Millisecond, nil))
+	close(reg.answers)
+	require.True(t, registered.answers(tests.WaitTimeout(t), nil))
+	require.EqualValues(t, 1, reg.reads.Load())
+}
+
+// A closed stop channel ends the wait for the registry, and nothing is removed then.
+func TestRegisteredCapabilities_RemoveAllEndsOnStop(t *testing.T) {
+	t.Parallel()
+	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
+	t.Cleanup(func() { close(reg.answers) })
+	registered := trackRegisteredCapabilities(reg)
+	registered.ids["evm:ChainSelector:16015286601757825753@1.0.0"] = struct{}{}
+	stop := make(chan struct{})
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		registered.removeAll(logger.TestLogger(t), time.Hour, stop)
+	}()
+	close(stop)
+	tests.RequireSignal(t, returned, "removeAll waited for the registry after the stop")
+	require.Zero(t, reg.removes.Load())
+}
+
+// Without a timeout the default applies: the removal waits for the registry.
+func TestRegisteredCapabilities_RemoveAllDefaultTimeout(t *testing.T) {
+	t.Parallel()
+	reg := &gatedRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), answers: make(chan struct{})}
+	registered := trackRegisteredCapabilities(reg)
+	registered.ids["evm:ChainSelector:16015286601757825753@1.0.0"] = struct{}{}
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		registered.removeAll(logger.TestLogger(t), 0, nil)
+	}()
+	select {
+	case <-returned:
+		require.FailNow(t, "removeAll did not wait for the registry")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(reg.answers)
+	tests.RequireSignal(t, returned, "removeAll did not return after the registry answered")
+	require.EqualValues(t, 1, reg.removes.Load())
 }
 
 // Close ends an attempt that waits for the capability DON ID. No plugin call is made and
@@ -772,11 +818,19 @@ func TestStandardCapabilities_CloseWhileTheCapabilityDonIDIsResolved(t *testing.
 type gatedRegistry struct {
 	core.CapabilitiesRegistry
 	answers chan struct{}
+	// reads and removes count the calls.
+	reads, removes atomic.Int32
 }
 
 func (r *gatedRegistry) Get(ctx context.Context, id string) (capabilities.BaseCapability, error) {
+	r.reads.Add(1)
 	<-r.answers
 	return r.CapabilitiesRegistry.Get(ctx, id)
+}
+
+func (r *gatedRegistry) Remove(ctx context.Context, id string) error {
+	r.removes.Add(1)
+	return r.CapabilitiesRegistry.Remove(ctx, id)
 }
 
 // countStartFailures gives std a counter that the test can read, and returns the read.
