@@ -193,6 +193,38 @@ func TestNewLimiters_ExecutionResponseSizeEnforced(t *testing.T) {
 	}
 }
 
+// TestNewLimiters_WASMAwaitBatch asserts the await batch limiters have their defaults and follow their settings.
+func TestNewLimiters_WASMAwaitBatch(t *testing.T) {
+	t.Parallel()
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Org: "org-1", Owner: testWorkflowOwnerA, Workflow: testWorkflowID})
+	for _, tc := range []struct {
+		name                          string
+		cfgFn                         func(*cresettings.Workflows)
+		wantCapabilities, wantSecrets int
+	}{
+		{name: "defaults", wantCapabilities: 100, wantSecrets: 10},
+		{name: "overridden", cfgFn: func(w *cresettings.Workflows) {
+			w.CapabilityAwaitBatchLimit.DefaultValue = 7
+			w.SecretsAwaitBatchLimit.DefaultValue = 3
+		}, wantCapabilities: 7, wantSecrets: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, tc.cfgFn)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, l.Close()) })
+
+			got, err := l.WASMAwaitCapabilitiesBatch.Limit(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCapabilities, got)
+
+			got, err = l.WASMAwaitSecretsBatch.Limit(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSecrets, got)
+		})
+	}
+}
+
 // defaultTestConfig returns a default v2.EngineConfig. CRE settings can optionally be configured by cfgFn.
 func defaultTestConfig(t *testing.T, cfgFn func(*cresettings.Workflows)) *v2.EngineConfig {
 	lf := limits.Factory{Logger: logger.TestLogger(t)}

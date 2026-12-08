@@ -130,7 +130,9 @@ type EngineLimiters struct {
 	LogLine               limits.BoundLimiter[commonconfig.Size]
 	ChainAllowed          limits.GateLimiter
 
-	WASMModulePendingCalls limits.ResourcePoolLimiter[int]
+	WASMModulePendingCalls     limits.ResourcePoolLimiter[int]
+	WASMAwaitCapabilitiesBatch limits.BoundLimiter[int]
+	WASMAwaitSecretsBatch      limits.BoundLimiter[int]
 
 	ChainWriteTargets     limits.BoundLimiter[int]
 	ChainReadCalls        limits.BoundLimiter[int]
@@ -267,6 +269,14 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 		return err
 	}
 	l.SecretsConcurrency, err = limits.MakeResourcePoolLimiter(lf, cfg.SecretsConcurrencyLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMAwaitCapabilitiesBatch, err = limits.MakeUpperBoundLimiter(lf, cfg.CapabilityAwaitBatchLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMAwaitSecretsBatch, err = limits.MakeUpperBoundLimiter(lf, cfg.SecretsAwaitBatchLimit)
 	if err != nil {
 		return err
 	}
@@ -409,6 +419,8 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 		l.WASMCompressedBinarySize,
 		l.CapabilityConcurrency,
 		l.WASMModulePendingCalls,
+		l.WASMAwaitCapabilitiesBatch,
+		l.WASMAwaitSecretsBatch,
 		l.SecretsConcurrency,
 		l.ExecutionTime,
 		l.CapabilityCallTime,
@@ -458,6 +470,8 @@ func (l *EngineLimiters) Close() error {
 		l.WASMCompressedBinarySize,
 		l.CapabilityConcurrency,
 		l.WASMModulePendingCalls,
+		l.WASMAwaitCapabilitiesBatch,
+		l.WASMAwaitSecretsBatch,
 		l.SecretsConcurrency,
 		l.ExecutionTime,
 		l.CapabilityCallTime,
