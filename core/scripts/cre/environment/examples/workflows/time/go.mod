@@ -1,6 +1,6 @@
 module main
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/smartcontractkit/cre-sdk-go v1.5.0
