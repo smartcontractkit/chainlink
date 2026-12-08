@@ -122,6 +122,7 @@ core/services/telemetry/node_modules/.bin/quint run core/services/telemetry/tele
 Exhaustive bounded verification:
 
 ```bash
+core/services/telemetry/install_apalache.sh
 core/services/telemetry/node_modules/.bin/quint verify core/services/telemetry/telemetry_manager.qnt \
   --invariant=safety --max-steps=15
 ```

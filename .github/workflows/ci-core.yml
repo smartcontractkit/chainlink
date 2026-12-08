@@ -661,6 +661,8 @@ jobs:
           key: quint-${{ runner.os }}-apalache-0.62.4-${{ hashFiles('core/services/telemetry/package-lock.json') }}
       - name: Replay fresh model traces
         run: core/services/telemetry/run_quint_mbt.sh
+      - name: Install Apalache
+        run: core/services/telemetry/install_apalache.sh
       - name: Exhaustively verify the lifecycle model
         run: core/services/telemetry/node_modules/.bin/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15 --apalache-version=0.62.4
 

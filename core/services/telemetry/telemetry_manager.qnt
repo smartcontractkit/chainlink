@@ -3,6 +3,7 @@
 // Run (from the repo root, requires Node for the simulator, Java for the model checker):
 //   npm ci --prefix core/services/telemetry --ignore-scripts --no-audit --no-fund
 //   core/services/telemetry/node_modules/.bin/quint run core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-samples=10000 --max-steps=15
+//   core/services/telemetry/install_apalache.sh
 //   core/services/telemetry/node_modules/.bin/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15
 // Model-based replay against the real DomainManager (1,000 traces + a bug-injection control):
 //   core/services/telemetry/run_quint_mbt.sh
