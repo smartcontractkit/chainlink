@@ -119,6 +119,9 @@ func checkChainIdentity(where, family, selector string, fields map[string]*value
 		}
 	}
 	if v, ok := fields["chainId"]; ok {
+		if err := checkChainIDType(where, family, v); err != nil {
+			return append(problems, err)
+		}
 		sel, err := strconv.ParseUint(selector, 10, 64)
 		if err != nil {
 			return problems
@@ -129,6 +132,23 @@ func checkChainIdentity(where, family, selector string, fields map[string]*value
 		}
 	}
 	return problems
+}
+
+// checkChainIDType checks how a chainId is encoded. The node decodes it by family: EVM into a uint64 (a
+// JSON number, so int64Value) and the others into a string. A wrong encoding makes the node derive an
+// empty capability ID, so the capability launches without its per-node fills.
+func checkChainIDType(where, family string, v *valuespb.Value) error {
+	_, isInt := v.GetValue().(*valuespb.Value_Int64Value)
+	_, isString := v.GetValue().(*valuespb.Value_StringValue)
+
+	switch {
+	case family == "evm" && !isInt:
+		return fmt.Errorf("%s: spec_config chainId must be a number (int64Value) for evm, as the node decodes it into a uint64", where)
+	case family != "evm" && !isString:
+		return fmt.Errorf("%s: spec_config chainId must be a string (stringValue) for %s", where, family)
+	}
+
+	return nil
 }
 
 // chainIDForSelector returns the chain ID of a chain selector of the given family.
