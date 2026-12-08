@@ -385,6 +385,12 @@ func (s *StandardCapabilities) closePluginLoop() {
 	// so it is tried again. It must come before the process is stopped: see
 	// registeredCapabilities.
 	s.registered.removeAll(s.log, s.registryRemoveTimeout, s.stopChan)
+	select {
+	case <-s.stopChan:
+		// The removal has ended early. Close does it, and then stops the process.
+		return
+	default:
+	}
 	if err := s.capabilitiesLoop.Close(); err != nil {
 		s.log.Warnw("error closing standard capabilities service before retrying the start", "err", err)
 	}
