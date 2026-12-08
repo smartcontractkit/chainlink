@@ -996,6 +996,8 @@ func (h *eventHandler) buildEngineConfig(ctx context.Context, workflowID, owner 
 		MaxResponseSizeLimiter:               h.engineLimiters.ExecutionResponse,
 		EnforceResponseSizeLimiter:           h.engineLimiters.ExecutionResponseSizeEnforced,
 		PendingCallsLimiter:                  h.engineLimiters.WASMModulePendingCalls,
+		MaxAwaitCapabilitiesBatchLimiter:     h.engineLimiters.WASMAwaitCapabilitiesBatch,
+		MaxAwaitSecretsBatchLimiter:          h.engineLimiters.WASMAwaitSecretsBatch,
 		EnableUserMetricsLimiter:             h.engineLimiters.UserMetricEnabled,
 		MaxUserMetricPayloadLimiter:          h.engineLimiters.UserMetricPayload,
 		MaxUserMetricNameLengthLimiter:       h.engineLimiters.UserMetricNameLength,

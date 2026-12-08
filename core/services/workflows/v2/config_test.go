@@ -193,6 +193,28 @@ func TestNewLimiters_ExecutionResponseSizeEnforced(t *testing.T) {
 	}
 }
 
+// TestNewLimiters_WASMAwaitBatch asserts the await batch limiters default to 100 IDs and follow their settings.
+func TestNewLimiters_WASMAwaitBatch(t *testing.T) {
+	t.Parallel()
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Org: "org-1", Owner: testWorkflowOwnerA, Workflow: testWorkflowID})
+	for _, want := range []int{100, 7} {
+		l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, func(w *cresettings.Workflows) {
+			if want != 100 {
+				w.CapabilityAwaitBatchLimit.DefaultValue = want
+				w.SecretsAwaitBatchLimit.DefaultValue = want
+			}
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, l.Close()) })
+		for _, limiter := range []limits.BoundLimiter[int]{l.WASMAwaitCapabilitiesBatch, l.WASMAwaitSecretsBatch} {
+			require.NotNil(t, limiter)
+			got, err := limiter.Limit(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}
+	}
+}
+
 // defaultTestConfig returns a default v2.EngineConfig. CRE settings can optionally be configured by cfgFn.
 func defaultTestConfig(t *testing.T, cfgFn func(*cresettings.Workflows)) *v2.EngineConfig {
 	lf := limits.Factory{Logger: logger.TestLogger(t)}
