@@ -219,8 +219,7 @@ func TestDomainManager_ThroughRealBeholderClient_BufferFull(t *testing.T) {
 
 // The production shutdown choreography: the manager closes first (new sends are
 // refused and counted), then the Beholder client closes and drains what is still
-// queued. This is the ordering the Quint model (telemetry_manager.qnt) encodes;
-// reversing it makes later sends fail as client-shutdown drops.
+// queued. Reversing that order makes later sends fail as client-shutdown drops.
 func TestDomainManager_ManagerCloseThenClientCloseDrainsQueued(t *testing.T) {
 	t.Parallel()
 	chip := &capturingChipServer{hold: make(chan struct{})}

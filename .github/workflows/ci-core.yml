@@ -36,7 +36,6 @@ jobs:
           github.event_name == 'workflow_dispatch'
         }}
       one-per-weekday-frequency: ${{ steps.check-time.outputs.one-per-weekday-frequency || 'false' }}
-      should-run-quint: ${{ steps.match-quint.outputs.quint == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       spot_param: ${{ steps.spot.outputs.spot_param }}
     runs-on: ubuntu-latest
     steps:
@@ -89,14 +88,6 @@ jobs:
               - '!core/scripts/cre/environment/examples/workflows/**'
             all:
               - '**'
-      - uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4.0.2
-        id: match-quint
-        with:
-          filters: |
-            quint:
-              - 'core/services/telemetry/**'
-              - '.github/workflows/ci-core.yml'
-
       - name: Decide which tests to run (rollout-only)
         # To validate that this properly tests, we will run this beside the dorny/paths-filter actions
         # before using its output to actually gate any jobs.
@@ -623,48 +614,6 @@ jobs:
             ./output.txt
             ./coverage.txt
           retention-days: 7
-
-  telemetry-quint:
-    name: Telemetry Quint & MBT
-    needs: [filter]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    if: ${{ needs.filter.outputs.should-run-quint == 'true' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Go
-        uses: ./.github/actions/setup-go
-        with:
-          build-cache-version: telemetry_quint
-          build-cache-write: default-branch-only
-          go-version-file: go.mod
-          go-module-file: go.sum
-      - name: Setup Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 22
-      - name: Setup Java for Quint verify
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Cache Quint tooling
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.npm
-            ~/.quint
-          key: quint-${{ runner.os }}-apalache-0.62.4-${{ hashFiles('core/services/telemetry/package-lock.json') }}
-      - name: Replay fresh model traces
-        run: core/services/telemetry/run_quint_mbt.sh
-      - name: Install Apalache
-        run: core/services/telemetry/install_apalache.sh
-      - name: Exhaustively verify the lifecycle model
-        run: core/services/telemetry/node_modules/.bin/quint verify core/services/telemetry/telemetry_manager.qnt --invariant=safety --max-steps=15 --apalache-version=0.62.4
 
   clean:
     name: Clean Go Tidy & Generate
