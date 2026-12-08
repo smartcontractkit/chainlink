@@ -76,8 +76,8 @@ require (
 	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261208143808-9d107bbf892e
 	github.com/smartcontractkit/chainlink-common/keystore v1.3.1-0.20261111193935-c83f8e2996fb
 	github.com/smartcontractkit/chainlink-common/pkg/chipingress v0.0.11-0.20261119075727-f272852ab605
-	github.com/smartcontractkit/chainlink-confidential-compute v1.3.0
-	github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20260812145307-d77342c53d7d
+	github.com/smartcontractkit/chainlink-confidential-compute v1.5.0
+	github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20261207215549-e718e505610b
 	github.com/smartcontractkit/chainlink-deployments-framework v0.126.0
 	github.com/smartcontractkit/chainlink-evm/contracts/cre/gobindings v0.0.0-20260403151002-2c91155b5501
 	github.com/smartcontractkit/chainlink-evm/gethwrappers v0.0.0-20261005112317-b723176adfe8
