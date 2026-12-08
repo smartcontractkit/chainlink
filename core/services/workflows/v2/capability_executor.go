@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shopspring/decimal"
-
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	vaultcommon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
@@ -25,7 +23,6 @@ import (
 	eventsv2 "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
-	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/store"
 )
 
@@ -174,25 +171,6 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 
 	localNode := c.base.localNode.Load()
 
-	// If the capability info is missing a DON, then
-	// the capability is local, and we should use the localNode's DON ID.
-	var donID uint32
-	if !info.IsLocal {
-		if info.DON == nil {
-			return nil, fmt.Errorf("remote capability info is missing DON field, ID: %s", info.ID)
-		}
-		donID = info.DON.ID
-	} else {
-		donID = localNode.WorkflowDON.ID
-	}
-
-	config, err := c.base.cfg.CapRegistry.ConfigForCapability(ctx, info.ID, donID)
-	if err != nil {
-		// not explicitly an error case and more relevant (helpful) logging occurs in the metering package
-		// debug level should be sufficient here
-		execLogger.Debugw("capability config not found", "err", err)
-	}
-
 	meterReport, ok := c.base.meterReports.Get(c.WorkflowExecutionID)
 	if !ok {
 		execLogger.Error("no metering report found")
@@ -202,25 +180,7 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	spendLimits := []capabilities.SpendLimit{}
 
 	if meterReport != nil {
-		// TODO: https://smartcontract-it.atlassian.net/browse/CRE-285 get max spend per step from SDK.
-		// TODO: https://smartcontract-it.atlassian.net/browse/CRE-284 parse user max spend for step
-		userSpendLimit := decimal.NewNullDecimal(decimal.Zero)
-		userSpendLimit.Valid = false
-
-		var openConcurrentCallSlots int
-		if openConcurrentCallSlots, err = c.base.cfg.LocalLimiters.CapabilityConcurrency.Available(ctx); err != nil {
-			return nil, err
-		}
-
-		if spendLimits, err = meterReport.Deduct(
-			meteringRef,
-			metering.ByDerivedAvailability(
-				userSpendLimit,
-				openConcurrentCallSlots,
-				info,
-				config.RestrictedConfig,
-			),
-		); err != nil {
+		if spendLimits, err = meterReport.Deduct(meteringRef, info.ID); err != nil {
 			c.base.cfg.Lggr.Errorw("could not deduct balance for capability request", "capReq", request.Id, "capReqCallbackID", request.CallbackId, "err", err)
 		}
 	}

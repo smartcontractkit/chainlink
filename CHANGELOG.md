@@ -1,5 +1,23 @@
 # Changelog Chainlink Core
 
+## 2.76.0
+
+### Minor Changes
+
+- [#24307](https://github.com/smartcontractkit/chainlink/pull/24307) [`1ccb3a3`](https://github.com/smartcontractkit/chainlink/commit/1ccb3a360cb65e907472cd737633ae6520c62f55) - #added Consensus trigger mode: a per-workflow window in which trigger events go only to the central queue, and only the consensus queue plugin starts them, so no event can run outside consensus.
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+### Patch Changes
+
+- [#24283](https://github.com/smartcontractkit/chainlink/pull/24283) [`02fb812`](https://github.com/smartcontractkit/chainlink/commit/02fb81265b8c01833c1c10aa928be30a685ab26a) - #bugfix Cron v2 now receives its job config as `CL_CRON_*` env vars, the namespace it reads, instead of `CL_CRONV2_*`.
+
+- [#24282](https://github.com/smartcontractkit/chainlink/pull/24282) [`c10b4f2`](https://github.com/smartcontractkit/chainlink/commit/c10b4f254223b75f2ab4406fb4f8b1a19248ff64) - #bugfix When a gateway host dies without closing its sockets, workflow nodes keep writing into the dead websocket. this introduces a fix that will reduce the time it takes the node to be aware from ~17min to ~30sec
+
+- [#24312](https://github.com/smartcontractkit/chainlink/pull/24312) [`1c14865`](https://github.com/smartcontractkit/chainlink/commit/1c148657191c32c937d5b876011208670286217d) - #added Trigger dispatch metrics to compare the consensus queue with the local trigger path: `platform_engine_trigger_event_dispatch_seconds{path}` and `platform_engine_trigger_event_dispatched_total{path}`, once per event on each path. `Coordinator.StartExecution` no longer records `platform_engine_trigger_event_queue_wait_seconds`, so that histogram stops counting consensus starts.
+
+- [#24272](https://github.com/smartcontractkit/chainlink/pull/24272) [`9c2381e`](https://github.com/smartcontractkit/chainlink/commit/9c2381e4393ceba99a7cdd8a6956b217d2fc9067) - #bugfix VRF: fulfillment transactions now reserve gas for the coordinator's accounting, so fulfillments complete even when a consumer's callback uses its entire callback gas limit. #db_update Adds an optional `gasOverhead` VRF job spec field (`vrf_specs.gas_overhead` column, nullable) to override the reserved overhead per job.
+
 ## 2.75.0
 
 ### Minor Changes

@@ -25,6 +25,7 @@ const (
 	stateQueued    = "queued_events"
 	stateConsensus = "consensus_events"
 	stateBlobs     = "blob_handles"
+	stateDecided   = "decided_events"
 )
 
 // Why events left the consensus queue without being executed, for the dropped events metric.
@@ -46,6 +47,7 @@ type pluginMetrics struct {
 	consensusEvents   metric.Int64Counter   // events chosen to be started, from the queue
 	droppedEvents     metric.Int64Counter   // events removed without being started, by reason
 	discardedEvents   metric.Int64Counter   // events removed from the local queue by KV drain mode, without being observed
+	caughtUpEvents    metric.Int64Counter   // events removed from the local queue because rounds this node skipped decided them
 	inlinedEvents     metric.Int64Counter   // events carried in an observation, in place of a blob
 	inlinedBytes      metric.Int64Histogram // bytes carried in each of this node's observations, in place of a blob
 	queueDepth        metric.Int64Gauge     // events in the queue, by org
@@ -76,6 +78,7 @@ func newPluginMetrics(meter metric.Meter, configDigest string) (*pluginMetrics, 
 	m.consensusEvents = counter("consensus_events_total", "Events taken from the queue to be started, as decided by consensus")
 	m.droppedEvents = counter("dropped_events_total", "Events removed from the consensus queue without being started, by reason")
 	m.discardedEvents = counter("discarded_events_total", "Events removed from the local queue without being observed, because KV drain mode is on")
+	m.caughtUpEvents = counter("caught_up_events_total", "Events removed from the local queue because they were decided in rounds this node skipped")
 	m.inlinedEvents = counter("inlined_events_total", "Events carried in this node's observations in place of a blob")
 	m.queueDepth = gauge("queue_depth", "Events in the consensus queue, by org (unknown for workflows not registered on this node)", "{event}")
 	m.observedDepth = gauge("observed_depth", "Events observed by too few nodes to have reached consensus yet", "{event}")
@@ -110,6 +113,13 @@ func (m *pluginMetrics) recordObservation(ctx context.Context, events int) {
 // recordDiscarded records events removed from the local queue unobserved, in KV drain mode.
 func (m *pluginMetrics) recordDiscarded(ctx context.Context, events int) {
 	m.discardedEvents.Add(ctx, int64(events), m.attrs())
+}
+
+// recordCaughtUp records events removed from the local queue because they were decided in rounds this node skipped.
+func (m *pluginMetrics) recordCaughtUp(ctx context.Context, events int) {
+	if events > 0 {
+		m.caughtUpEvents.Add(ctx, int64(events), m.attrs())
+	}
 }
 
 // recordInlined records events, and their bytes, that an observation carried in place of a blob.

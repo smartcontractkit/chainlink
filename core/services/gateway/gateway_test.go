@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,12 +14,16 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
 	jsonrpc "github.com/smartcontractkit/chainlink-common/pkg/jsonrpc2"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
+	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/api"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
@@ -429,6 +434,7 @@ func newGatewayWithMockHandler(t *testing.T) (gateway.Gateway, *handlermocks.Han
 	httpServer := netmocks.NewHTTPServer(t)
 	httpServer.On("SetHTTPRequestHandler", mock.Anything).Return(nil)
 	handler := handlermocks.NewHandler(t)
+	handler.On("Methods").Return([]string{"request", "testDON"})
 	handlersObj := map[string]handlers.Handler{
 		"testDON": handler,
 	}
@@ -600,6 +606,102 @@ func TestGateway_ProcessRequest_HandlerError(t *testing.T) {
 	response, statusCode := gw.ProcessRequest(t.Context(), req, "")
 	requireJSONRPCError(t, response, "abcd", jsonrpc.ErrInvalidRequest, "failure")
 	require.Equal(t, 400, statusCode)
+}
+
+// TestGateway_ProcessRequest_UnsupportedMethodMetricLabel checks that methods a handler doesn't
+// list in Methods() are recorded as "<service>.unsupported" and logged by name.
+func TestGateway_ProcessRequest_UnsupportedMethodMetricLabel(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { require.NoError(t, meterProvider.Shutdown(context.Background())) })
+	gMetrics, err := monitoring.NewGatewayMetrics(meterProvider.Meter("gateway-test"))
+	require.NoError(t, err)
+
+	respond := func(args mock.Arguments) {
+		callback := args.Get(2).(handlers.Callback)
+		require.NoError(t, callback.SendResponse(handlers.UserCallbackPayload{RawResponse: []byte(`{}`), ErrorCode: api.NoError}))
+	}
+	newHandler := func(methods []string) handlers.Handler {
+		handler := handlermocks.NewHandler(t)
+		handler.On("Methods").Return(methods)
+		handler.On("HandleJSONRPCUserMessage", mock.Anything, mock.Anything, mock.Anything).Return(nil).Run(respond).Maybe()
+		handler.On("HandleLegacyUserMessage", mock.Anything, mock.Anything, mock.Anything).Return(nil).Run(respond).Maybe()
+		return handler
+	}
+
+	httpServer := netmocks.NewHTTPServer(t)
+	httpServer.On("SetHTTPRequestHandler", mock.Anything).Return(nil)
+	lggr, logs := logger.TestObserved(t, zapcore.WarnLevel)
+	serviceToHandler := map[string]handlers.Handler{
+		"vault":     newHandler(vaulttypes.Methods),
+		"workflows": newHandler([]string{"workflows.execute"}),
+	}
+	legacyHandlers := map[string]handlers.Handler{"testDON": newHandler([]string{"request"})}
+	gw := gateway.NewGateway(&api.JSONRPCCodec{}, httpServer, legacyHandlers, map[string]string{"legacy": "testDON"}, serviceToHandler, nil, gMetrics, lggr)
+
+	unsupportedVaultMethods := []string{"vault.ListSecrets", "vault.secrets.rotate", "vault.secrets.get", "vault"}
+	jsonRPCMethods := slices.Concat(vaulttypes.Methods, unsupportedVaultMethods, []string{"workflows.execute", "workflows.debug", "legacy.anything"})
+	for i, method := range jsonRPCMethods {
+		gw.ProcessRequest(t.Context(), newJSONRpcRequest(t, fmt.Sprintf("req-%d", i), method, []byte(`{}`)), "")
+	}
+	for i, method := range []string{"request", "made_up"} {
+		gw.ProcessRequest(t.Context(), newSignedLegacyRequest(t, fmt.Sprintf("legacy-%d", i), method, "testDON", []byte{}), "")
+	}
+
+	wantCounts := map[string]int64{
+		"vault.unsupported":     int64(len(unsupportedVaultMethods)),
+		"workflows.execute":     1,
+		"workflows.unsupported": 1,
+		"request":               1,
+		"testDON.unsupported":   2, // "legacy.anything" (service name -> DON ID fallback) and "made_up"
+	}
+	for _, method := range vaulttypes.Methods {
+		wantCounts[method] = 1
+	}
+	var resourceMetrics metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &resourceMetrics))
+	require.Equal(t, wantCounts, userMsgCountsByMethod(t, resourceMetrics))
+
+	unsupportedLogs := logs.FilterMessageSnippet("recording unsupported method under metric label").All()
+	loggedMethods := make([]string, 0, len(unsupportedLogs))
+	for _, entry := range unsupportedLogs {
+		loggedMethods = append(loggedMethods, entry.ContextMap()["method"].(string))
+	}
+	require.ElementsMatch(t, slices.Concat(unsupportedVaultMethods, []string{"workflows.debug", "legacy.anything", "made_up"}), loggedMethods)
+}
+
+// userMsgCountsByMethod returns the user message count per method label, and checks that the
+// duration histogram has the same labels.
+func userMsgCountsByMethod(t *testing.T, resourceMetrics metricdata.ResourceMetrics) map[string]int64 {
+	t.Helper()
+	counts := map[string]int64{}
+	histogramCounts := map[string]int64{}
+	for _, scopeMetrics := range resourceMetrics.ScopeMetrics {
+		for _, m := range scopeMetrics.Metrics {
+			switch m.Name {
+			case "platform_gateway_user_msgs_handled_total":
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok)
+				for _, dp := range sum.DataPoints {
+					method, ok := dp.Attributes.Value("method")
+					require.True(t, ok)
+					counts[method.AsString()] += dp.Value
+				}
+			case "platform_gateway_user_msg_handler_duration_ms":
+				histogram, ok := m.Data.(metricdata.Histogram[int64])
+				require.True(t, ok)
+				for _, dp := range histogram.DataPoints {
+					method, ok := dp.Attributes.Value("method")
+					require.True(t, ok)
+					histogramCounts[method.AsString()] += int64(dp.Count) //nolint:gosec // test counts are tiny
+				}
+			}
+		}
+	}
+	require.Equal(t, counts, histogramCounts)
+	return counts
 }
 
 // TestGateway_NewStyleConfig_UserMessageRouting tests that user messages are correctly

@@ -92,7 +92,7 @@ func (q *fakeQueue) PendingConsensus() ConsensusBacklog { return ConsensusBacklo
 // DrainCopies is Drain: the scripted events are never consensus routed.
 func (q *fakeQueue) DrainCopies(ctx context.Context) ([]CoordinatedEvent, error) { return q.Drain(ctx) }
 
-func (q *fakeQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) {
+func (q *fakeQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) (removed int) {
 	execIDSet := map[string]struct{}{}
 	for execID := range execIDs {
 		execIDSet[execID] = struct{}{}
@@ -102,10 +102,14 @@ func (q *fakeQueue) Remove(ctx context.Context, execIDs iter.Seq[string]) {
 	for _, r := range q.results {
 		r.events = slices.DeleteFunc(r.events, func(e centralQueueEvent) bool {
 			_, ok := execIDSet[e.executionID]
+			if ok {
+				removed++
+			}
 			return ok
 		})
 		// note: empty results remain
 	}
+	return removed
 }
 
 type observeResult struct {

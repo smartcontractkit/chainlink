@@ -35,15 +35,18 @@ const (
 	MaxInlineBytes = ocr3_1types.MaxMaxKeyValueValueBytes/(2*MaxObservedEvents) - QueuedEventOverheadBytes
 )
 
-// The KV keys StateTransition writes every round.
+// The KV keys StateTransition writes. It writes the first four every round.
 const (
 	ObservedEventsKey  = "observed_events::index"
 	QueuedEventsKey    = "queued_events::index"
 	ConsensusEventsKey = "consensus_events::index"
 	BlobHandlesKey     = "blob_handles::index"
+	// DecidedEventsKey holds the events decided recently, so that a node can drop them from its local queue even if it
+	// skipped the rounds that decided them. It is written only in rounds that change it.
+	DecidedEventsKey = "decided_events::index"
 
-	// NumKVKeys is the number of KV keys StateTransition writes every round.
-	NumKVKeys = 4
+	// NumKVKeys is the most KV keys StateTransition modifies in one round.
+	NumKVKeys = 5
 )
 
 // Blob framing constants.

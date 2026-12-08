@@ -49,8 +49,9 @@ type Queue interface {
 	// from the queue (counted and logged) when iteration ends. maxEventBytes <= 0 disables this.
 	Sorted(ctx context.Context, limit, maxEventBytes int) iter.Seq2[[]byte, *pb.CoordinatedEvent]
 
-	// Remove removes events from the queue by execution ID.
-	Remove(ctx context.Context, executionIDs iter.Seq[string])
+	// Remove removes events from the queue by execution ID, and returns how many it removed. IDs not in the queue are
+	// ignored.
+	Remove(ctx context.Context, executionIDs iter.Seq[string]) (removed int)
 }
 
 // Stats is a point-in-time view of a Queue.
@@ -214,7 +215,7 @@ func (q *CentralQueue) PendingConsensus() ConsensusBacklog {
 	return b
 }
 
-func (q *CentralQueue) Remove(ctx context.Context, executionIDs iter.Seq[string]) {
+func (q *CentralQueue) Remove(ctx context.Context, executionIDs iter.Seq[string]) (removed int) {
 	execIDSet := map[string]struct{}{}
 	for triggerEventID := range executionIDs {
 		execIDSet[triggerEventID] = struct{}{}
@@ -239,6 +240,7 @@ func (q *CentralQueue) Remove(ctx context.Context, executionIDs iter.Seq[string]
 	q.metrics.IncrementDrainedEventsCounter(ctx, deleted)
 	q.metrics.RecordDepth(ctx, len(q.events))
 	q.metrics.RecordCapacity(ctx, q.effectiveCapacity(capacity))
+	return deleted
 }
 
 func (q *CentralQueue) Sorted(ctx context.Context, limit, maxEventBytes int) iter.Seq2[[]byte, *pb.CoordinatedEvent] {

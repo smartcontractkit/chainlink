@@ -3,8 +3,9 @@ package pkg
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -72,9 +73,9 @@ func ValidateChainCapabilityEntries(raw string) error {
 	}
 
 	var problems []error
-	for _, donName := range sortedKeys(reg.GetDons()) {
+	for _, donName := range slices.Sorted(maps.Keys(reg.GetDons())) {
 		don := reg.GetDons()[donName]
-		for _, capID := range sortedKeys(don.GetCapabilities()) {
+		for _, capID := range slices.Sorted(maps.Keys(don.GetCapabilities())) {
 			if !isChainFamilyID(capID) {
 				continue
 			}
@@ -181,15 +182,6 @@ func parsePayload(raw string) (*capabilitiespb.OffchainCapabilitiesRegistry, err
 		return nil, fmt.Errorf("offchain config: invalid payload: %w", err)
 	}
 	return &reg, nil
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // BuildCapabilitiesRegistryPayload assembles the proto-JSON offchain capabilities registry payload

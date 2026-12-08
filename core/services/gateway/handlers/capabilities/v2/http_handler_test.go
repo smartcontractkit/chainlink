@@ -20,6 +20,7 @@ import (
 
 	jsonrpc "github.com/smartcontractkit/chainlink-common/pkg/jsonrpc2"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	gateway_common "github.com/smartcontractkit/chainlink-common/pkg/types/gateway"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
@@ -414,7 +415,7 @@ func newMockResponseCache() *mockResponseCache {
 	}
 }
 
-func (m *mockResponseCache) Set(req gateway_common.OutboundHTTPRequest, response gateway_common.OutboundHTTPResponse) {
+func (m *mockResponseCache) Set(ctx context.Context, req gateway_common.OutboundHTTPRequest, response gateway_common.OutboundHTTPResponse) {
 	m.setCallCount++
 }
 
@@ -498,6 +499,12 @@ func verifyBackwardCompatibility(t *testing.T, headers map[string]string, multiH
 }
 
 func createTestHandlerWithConfig(t *testing.T, cfg ServiceConfig) (*gatewayHandler, *sdkmetric.ManualReader) {
+	return createTestHandlerWithSettings(t, cfg, nil)
+}
+
+// createTestHandlerWithSettings is createTestHandlerWithConfig with CRE settings read from getter;
+// a nil getter uses the defaults.
+func createTestHandlerWithSettings(t *testing.T, cfg ServiceConfig, getter settings.Getter) (*gatewayHandler, *sdkmetric.ManualReader) {
 	configBytes, err := json.Marshal(cfg)
 	require.NoError(t, err)
 
@@ -513,7 +520,7 @@ func createTestHandlerWithConfig(t *testing.T, cfg ServiceConfig) (*gatewayHandl
 	lggr := logger.Test(t)
 
 	dons := shardedArgs(t, donConfig, mockDon)
-	handler, err := NewGatewayHandler(configBytes, dons, mockHTTPClient, lggr, limits.Factory{Logger: lggr}, defaultTestHTTPClientFactory, nil)
+	handler, err := NewGatewayHandler(configBytes, dons, mockHTTPClient, lggr, limits.Factory{Logger: lggr, Settings: getter}, defaultTestHTTPClientFactory, nil)
 	require.NoError(t, err)
 	meter, reader := newBeholderReader(t)
 	handler.metrics, err = metrics.NewMetricsWithMeter(handlers.AllMembers(handler.shards), meter)

@@ -618,6 +618,45 @@ func TestQueue_RecordsHowLongRemovedEventsWereQueued(t *testing.T) {
 	assert.Equal(t, uint64(2), hist.DataPoints[0].Count, "removing what is not there records nothing")
 }
 
+// TestQueue_RemoveReturnsCount asserts Remove reports how many of the given events were in the queue and removed.
+func TestQueue_RemoveReturnsCount(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		remove []string // trigger event IDs, as queued for workflow "wf"
+		want   int
+	}{
+		{name: "nothing", want: 0},
+		{name: "queued events", remove: []string{"a", "b"}, want: 2},
+		{name: "queued and missing events", remove: []string{"a", "missing"}, want: 1},
+		{name: "only missing events", remove: []string{"missing"}, want: 0},
+		{name: "the same event twice", remove: []string{"a", "a"}, want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			q := newTestCentralQueue(t, &fakeLimit{limit: 10})
+			putAll(t, q, centralEvent("wf", 0, "a"), centralEvent("wf", 0, "b"), centralEvent("wf", 0, "c"))
+			execIDs := map[string]string{}
+			for _, e := range q.events {
+				execIDs[e.Event.Event.ID] = e.executionID
+			}
+			var ids []string
+			for _, id := range tt.remove {
+				if execID, ok := execIDs[id]; ok {
+					id = execID
+				}
+				ids = append(ids, id)
+			}
+
+			got := q.Remove(t.Context(), slices.Values(ids))
+			assert.Equal(t, tt.want, got)
+			assert.Len(t, q.events, 3-tt.want)
+		})
+	}
+}
+
 // Sorted is how the consensus queue plugin reads the queue, so it is what makes the queue count as consumed.
 func TestQueue_LastConsumed(t *testing.T) {
 	t.Parallel()

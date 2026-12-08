@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package consensusqueue.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb";
+
+// DecidedEvents is the value of the decided_events KV key: the events decided recently, sorted by deadline and then
+// execution ID. A node removes them from its local queue, so it drops an event even if it skipped the round that
+// decided it.
+message DecidedEvents {
+  repeated DecidedEvent events = 1;
+}
+
+// DecidedEvent is one decided event. The execution ID is how the local queue identifies it. The deadline is when the
+// entry can go, as the local queue drops the event by then anyway.
+message DecidedEvent {
+  string execution_id = 1;
+  google.protobuf.Timestamp deadline = 2;
+}

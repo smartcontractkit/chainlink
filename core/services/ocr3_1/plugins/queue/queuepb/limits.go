@@ -23,7 +23,7 @@ const (
 	// MinKeyValueModifiedKeysPlusValuesBytes is the least budget that can hold every KV key with an empty value. A
 	// smaller budget makes libocr reject every state transition, so no round ever commits.
 	MinKeyValueModifiedKeysPlusValuesBytes = len(queuelimits.ObservedEventsKey) + len(queuelimits.QueuedEventsKey) +
-		len(queuelimits.ConsensusEventsKey) + len(queuelimits.BlobHandlesKey)
+		len(queuelimits.ConsensusEventsKey) + len(queuelimits.BlobHandlesKey) + len(queuelimits.DecidedEventsKey)
 )
 
 // Decode parses the consensus-queue plugin config from the OCR offchain config bytes.
@@ -86,11 +86,11 @@ func ValidateConfig(l ocr3_1types.ReportingPluginLimits) error {
 	}
 	if l.MaxKeyValueModifiedKeys < queuelimits.NumKVKeys {
 		err = errors.Join(err, fmt.Errorf(
-			"MaxKeyValueModifiedKeys must be at least %d, the keys written every round, but got %d", queuelimits.NumKVKeys, l.MaxKeyValueModifiedKeys))
+			"MaxKeyValueModifiedKeys must be at least %d, the keys a round can modify, but got %d", queuelimits.NumKVKeys, l.MaxKeyValueModifiedKeys))
 	}
 	if l.MaxKeyValueModifiedKeysPlusValuesBytes < MinKeyValueModifiedKeysPlusValuesBytes {
 		err = errors.Join(err, fmt.Errorf(
-			"MaxKeyValueModifiedKeysPlusValuesBytes must be at least %d, the keys written every round, but got %d",
+			"MaxKeyValueModifiedKeysPlusValuesBytes must be at least %d, the keys a round can modify, but got %d",
 			MinKeyValueModifiedKeysPlusValuesBytes, l.MaxKeyValueModifiedKeysPlusValuesBytes))
 	}
 	minBlob := queuelimits.MaxEventFramingOverhead(queuelimits.CoordinatedEventsFieldNumber) + MinEventPayloadBytes
