@@ -2779,11 +2779,11 @@ func Test_handler_SourceParity_PauseActivateCycle(t *testing.T) {
 	}
 }
 
-// Test_Handler_ShardTransitionSkipsStatusEmit checks that lifecycle events marked
-// ShardTransition still run through the handler but send no external lifecycle
-// events or customer messages. Both handler paths fail here, since customer
+// Test_Handler_EventCauseStatusEmit checks that the cause of an event picks the
+// external lifecycle event and the customer messages, while the engine work
+// always follows the event name. Both handler paths fail here, since customer
 // messages are only sent on failure.
-func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
+func Test_Handler_EventCauseStatusEmit(t *testing.T) {
 	t.Parallel()
 
 	wfID := types.WorkflowID{0x42}
@@ -2822,8 +2822,17 @@ func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
 		return h, statusRec, custMsgRec
 	}
 
-	for _, shardTransition := range []bool{false, true} {
-		t.Run(fmt.Sprintf("WorkflowDeleted/ShardTransition=%t", shardTransition), func(t *testing.T) {
+	deletedCases := []struct {
+		name       string
+		cause      EventCause
+		wantEntity string // empty: no lifecycle event and no customer message
+	}{
+		{"WorkflowDeleted/user change", CauseUserChange, "workflows.v2.WorkflowDeleted"},
+		{"WorkflowDeleted/user pause", CauseUserPause, "workflows.v2.WorkflowPaused"},
+		{"WorkflowDeleted/reassigned", CauseReassigned, ""},
+	}
+	for _, tc := range deletedCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			orm := mocks.NewORM(t)
 			orm.EXPECT().GetWorkflowSpec(mock.Anything, wfID.Hex()).Return(&job.WorkflowSpec{
@@ -2835,22 +2844,25 @@ func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
 			h, statusRec, custMsgRec := newHandler(t, orm)
 
 			require.Error(t, h.Handle(t.Context(), Event{
-				Name:            WorkflowDeleted,
-				Data:            WorkflowDeletedEvent{WorkflowID: wfID},
-				ShardTransition: shardTransition,
+				Name:  WorkflowDeleted,
+				Data:  WorkflowDeletedEvent{WorkflowID: wfID},
+				Cause: tc.cause,
 			}))
 
-			// The spec release is attempted either way (asserted by the ORM mock); only the external signals differ.
-			if shardTransition {
+			// The spec release is attempted for every cause (asserted by the ORM mock); only the external signals differ.
+			if tc.wantEntity == "" {
 				assert.Zero(t, statusRec.Len(t), "shard moves must not emit a lifecycle event")
 				assert.Zero(t, custMsgRec.Len(t), "shard moves must not send customer messages")
-			} else {
-				assert.Positive(t, statusRec.Len(t, "beholder_entity", "workflows.v2.WorkflowDeleted"))
-				assert.Positive(t, custMsgRec.Len(t))
+				return
 			}
+			assert.Equal(t, 1, statusRec.Len(t), "exactly one lifecycle event")
+			assert.Equal(t, 1, statusRec.Len(t, "beholder_entity", tc.wantEntity))
+			assert.Positive(t, custMsgRec.Len(t))
 		})
+	}
 
-		t.Run(fmt.Sprintf("WorkflowActivated/ShardTransition=%t", shardTransition), func(t *testing.T) {
+	for _, cause := range []EventCause{CauseUserChange, CauseReassigned} {
+		t.Run(fmt.Sprintf("WorkflowActivated/reassigned=%t", cause == CauseReassigned), func(t *testing.T) {
 			t.Parallel()
 			orm := mocks.NewORM(t)
 			orm.EXPECT().GetWorkflowSpec(mock.Anything, wfID.Hex()).Return(nil, assert.AnError)
@@ -2864,10 +2876,10 @@ func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
 					WorkflowName:  "wf",
 					Status:        WorkflowStatusActive,
 				},
-				ShardTransition: shardTransition,
+				Cause: cause,
 			}))
 
-			if shardTransition {
+			if cause == CauseReassigned {
 				assert.Zero(t, statusRec.Len(t), "shard moves must not emit a lifecycle event")
 				assert.Zero(t, custMsgRec.Len(t), "shard moves must not send customer messages")
 			} else {

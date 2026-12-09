@@ -499,6 +499,18 @@ func toCommonHead(localHead Head) *commontypes.Head {
 	}
 }
 
+// reported returns the lifecycle event to report for e, and false when e is not reported.
+func reported(e Event) (WorkflowRegistryEventName, bool) {
+	switch e.Cause {
+	case CauseReassigned:
+		return "", false
+	case CauseUserPause:
+		return WorkflowPaused, true
+	default:
+		return e.Name, true
+	}
+}
+
 func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 	ctx, span := h.tracer.Start(ctx, "handle_event",
 		trace.WithAttributes(
@@ -507,6 +519,7 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		))
 	defer span.End()
 
+	reportedName, report := reported(event)
 	switch event.Name {
 	case WorkflowActivated:
 		payload, ok := event.Data.(WorkflowActivatedEvent)
@@ -540,17 +553,17 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 
 		var err error
 		defer func() {
-			if event.ShardTransition {
+			if !report {
 				return
 			}
-			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(event.Name), payload.BinaryURL, payload.ConfigURL, customerFacingError(err)); err2 != nil {
+			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(reportedName), payload.BinaryURL, payload.ConfigURL, customerFacingError(err)); err2 != nil {
 				h.lggr.Errorf("failed to emit status changed event: %+v", err2)
 			}
 		}()
 		err = h.workflowActivatedEvent(ctx, payload)
 		if err != nil {
 			h.lggr.Errorw("failed to handle workflow activated event", "error", err, "workflowID", wfID)
-			if !event.ShardTransition {
+			if report {
 				logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow activated event: %v", customerFacingError(err)), h.lggr)
 			}
 			return err
@@ -591,10 +604,10 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 
 		var err error
 		defer func() {
-			if event.ShardTransition {
+			if !report {
 				return
 			}
-			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(event.Name), payload.BinaryURL, payload.ConfigURL, customerFacingError(err)); err2 != nil {
+			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(reportedName), payload.BinaryURL, payload.ConfigURL, customerFacingError(err)); err2 != nil {
 				h.lggr.Errorf("failed to emit status changed event: %+v", err2)
 			}
 		}()
@@ -654,18 +667,22 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 
 		var herr error
 		defer func() {
-			if event.ShardTransition {
+			if !report {
 				return
 			}
-			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(event.Name), "", "", herr); err2 != nil {
+			if err2 := h.eventEmitter.EmitWorkflowStatusChangedEventV2(ctx, cma.Labels(), toCommonHead(event.Head), string(reportedName), "", "", herr); err2 != nil {
 				h.lggr.Errorf("failed to emit status changed event: %+v", err2)
 			}
 		}()
 
 		if herr = h.workflowDeletedEvent(ctx, payload, wfOwner); herr != nil {
 			switch {
-			case event.ShardTransition:
+			case !report:
 				// Shard moves are invisible to customers; the sync loop logs the failure.
+			case reportedName == WorkflowPaused && errors.Is(herr, ErrDrainInProgress):
+				logCustMsg(ctx, cma, fmt.Sprintf("workflow pause deferred: %v", herr), h.lggr)
+			case reportedName == WorkflowPaused:
+				logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow paused event: %v", herr), h.lggr)
 			case errors.Is(herr, ErrDrainInProgress):
 				logCustMsg(ctx, cma, fmt.Sprintf("workflow deletion deferred: %v", herr), h.lggr)
 			default:
