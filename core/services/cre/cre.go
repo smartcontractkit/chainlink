@@ -48,6 +48,7 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/localcapmgr"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote"
 	remotetypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
+	"github.com/smartcontractkit/chainlink/v2/core/capabilities/scheduler"
 	"github.com/smartcontractkit/chainlink/v2/core/config"
 	"github.com/smartcontractkit/chainlink/v2/core/config/toml"
 	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
@@ -246,6 +247,15 @@ func (s *Services) newSubservices(
 			)
 			srvs = append(srvs, relayService)
 		}
+	}
+
+	if cfg.CRE().Scheduler().Enabled() {
+		clock := clockwork.NewRealClock()
+		schedulerCap := scheduler.New(lggr, scheduler.NewLocalBackend(lggr, clock, time.Second))
+		// newSubservices has no ctx, so the capability adds its server wrapper
+		// to the registry on Start.
+		schedulerCap.SetRegistry(opts.CapabilitiesRegistry)
+		srvs = append(srvs, schedulerCap)
 	}
 
 	if cfg.CRE().Linking().URL() != "" {
