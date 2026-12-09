@@ -594,6 +594,34 @@ func TestRegisteredCapabilities_NothingIsAddedOnceTheRemovalHasStarted(t *testin
 		close(finishAdd)
 		require.ErrorIs(t, <-added, errPluginIsStopped)
 	})
+
+	// In this case the mock fails the test if the registry gets an Add.
+	t.Run("an Add while the removal is inside a Remove", func(t *testing.T) {
+		t.Parallel()
+		reg := mocks.NewCapabilitiesRegistry(t)
+		registered := trackRegisteredCapabilities(reg)
+		reg.EXPECT().Add(mock.Anything, mock.Anything).Return(nil).Once()
+		require.NoError(t, registered.Add(t.Context(), newInstance()))
+
+		inRemove, finishRemove := make(chan struct{}), make(chan struct{})
+		reg.EXPECT().Get(mock.Anything, capabilityID).Return(nil, nil).Once()
+		reg.EXPECT().Remove(mock.Anything, capabilityID).RunAndReturn(func(context.Context, string) error {
+			close(inRemove)
+			<-finishRemove
+			return nil
+		}).Once()
+
+		removed := make(chan struct{})
+		go func() {
+			defer close(removed)
+			registered.removeAll(logger.TestLogger(t), time.Second)
+		}()
+		<-inRemove
+		err := registered.Add(t.Context(), newInstance())
+		close(finishRemove)
+		<-removed
+		require.ErrorIs(t, err, errPluginIsStopped)
+	})
 }
 
 // Two jobs can have the same capability ID. When the plugin of one is gone, the other can
