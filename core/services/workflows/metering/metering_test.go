@@ -871,6 +871,7 @@ func Test_Report_EmitReceipt(t *testing.T) {
 			"beholder_data_schema", events.MeteringReportSchema,
 			"beholder_domain", "platform",
 			"beholder_entity", meteringEntity,
+			"beholderdestination", "beholder",
 			"source", "platform",
 			"type", meteringEntity,
 		}, durableAttrs)

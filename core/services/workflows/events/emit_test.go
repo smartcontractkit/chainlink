@@ -198,8 +198,9 @@ func TestEmitter_WithDurableEmit(t *testing.T) {
 	t.Parallel()
 
 	rec := beholdertest.NewRecorder()
+	chipRec := beholdertest.NewRecorder()
 	var durableAttrs []any
-	e := events.NewEmitter(rec, events.WithDurableEmit(func(_ context.Context, _ []byte, attrKVs ...any) error {
+	e := events.NewEmitter(rec, events.WithChipIngressEmitter(chipRec), events.WithDurableEmit(func(_ context.Context, _ []byte, attrKVs ...any) error {
 		durableAttrs = attrKVs
 		return nil
 	}))
@@ -207,10 +208,12 @@ func TestEmitter_WithDurableEmit(t *testing.T) {
 
 	entity := "workflows.v2." + events.WorkflowUserMetric
 	assert.Equal(t, 0, rec.Len(t, "beholder_entity", entity))
+	assert.Equal(t, 1, chipRec.Len(t, "beholder_entity", entity))
 	assert.Equal(t, []any{
 		"beholder_data_schema", events.SchemaUserMetricV2,
 		"beholder_domain", "platform",
 		"beholder_entity", entity,
+		"beholderdestination", "beholder",
 		"source", "platform",
 		"type", entity,
 	}, durableAttrs)

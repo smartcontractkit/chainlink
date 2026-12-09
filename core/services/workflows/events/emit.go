@@ -23,6 +23,7 @@ import (
 // Emitter emits workflow platform events to beholder and optional durable sinks.
 type Emitter struct {
 	beholder       beholder.Emitter
+	chip           beholder.Emitter
 	durable        func(ctx context.Context, body []byte, attrKVs ...any) error
 	durableEnabled bool
 }
@@ -36,6 +37,15 @@ func WithDurableEmit(fn func(ctx context.Context, body []byte, attrKVs ...any) e
 		if fn != nil {
 			e.durable = fn
 			e.durableEnabled = true
+		}
+	}
+}
+
+// WithChipIngressEmitter sets the chip-ingress emitter. Nil keeps the default.
+func WithChipIngressEmitter(e beholder.Emitter) EmitterOption {
+	return func(em *Emitter) {
+		if e != nil {
+			em.chip = e
 		}
 	}
 }
@@ -55,6 +65,7 @@ func NewEmitter(e beholder.Emitter, opts ...EmitterOption) *Emitter {
 	}
 	em := &Emitter{
 		beholder:       e,
+		chip:           beholder.ChipIngressSink(),
 		durable:        durableemitter.GlobalEmit,
 		durableEnabled: durableemitter.GetGlobalEmitter() != nil,
 	}
@@ -483,10 +494,17 @@ func (e *Emitter) emitProtoMessage(ctx context.Context, msg proto.Message) error
 
 func (e *Emitter) emitRawMessage(ctx context.Context, body []byte, schema, entity string) error {
 	if e.durableEnabled {
+		if err := e.chip.Emit(ctx, body,
+			"beholder_data_schema", schema,
+			"beholder_domain", "platform",
+			"beholder_entity", entity); err != nil {
+			return err
+		}
 		return e.durable(ctx, body,
 			"beholder_data_schema", schema,
 			"beholder_domain", "platform",
 			"beholder_entity", entity,
+			"beholderdestination", "beholder",
 			"source", "platform",
 			"type", entity)
 	}
