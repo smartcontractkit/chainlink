@@ -465,7 +465,14 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 		emitterCfg.RetransmitInterval = 1 * time.Second
 		emitterCfg.EventTTL = cfg.Telemetry().DurableEmitterEventTTL() // default 1h, configurable via [Telemetry]
 		emitterCfg.PublishTimeout = 20 * time.Second
+		var delivery durableemitter.Delivery
+		if opts.BeholderClient != nil {
+			if d, deliveryErr := opts.BeholderClient.NewDurableDelivery(); deliveryErr == nil {
+				delivery = d
+			}
+		}
 		durableCfg := durableemitter.SetupConfig{
+			Delivery:           delivery,
 			Endpoint:           cfg.Telemetry().ChipIngressEndpoint(),
 			InsecureConnection: cfg.Telemetry().ChipIngressInsecureConnection(),
 			Auth: durableemitter.AuthConfig{
