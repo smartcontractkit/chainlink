@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
 )
@@ -51,6 +52,13 @@ func (r *registeredCapabilities) Add(ctx context.Context, c capabilities.BaseCap
 		return err
 	}
 	if err := r.CapabilitiesRegistry.Add(ctx, c); err != nil {
+		if errors.Is(err, registry.ErrCapabilityAlreadyExists) {
+			// The entry is in use, so it is not the one that this plugin added before:
+			// another plugin has replaced that one. It must not be removed with this plugin.
+			r.mu.Lock()
+			delete(r.ids, info.ID)
+			r.mu.Unlock()
+		}
 		return err
 	}
 	r.mu.Lock()
