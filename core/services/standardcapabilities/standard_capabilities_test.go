@@ -496,6 +496,35 @@ func TestStandardCapabilities_RemovesCapabilitiesBeforeItReplacesThePluginProces
 	require.Equal(t, slices.Concat(wantEvents, []string{"registry remove err=false", "loop2 close"}), loops.recorded())
 }
 
+// The plugin process of a failed start can add its capability again while it is being
+// stopped. That Add must be refused: the entry would outlive the process, and the
+// registry would refuse the capability of the next process.
+func TestStandardCapabilities_RefusesAnAddWhileThePluginProcessOfAFailedStartIsStopped(t *testing.T) {
+	t.Parallel()
+	added := readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo("evm:ChainSelector:16015286601757825753@1.0.0", capabilities.CapabilityTypeAction, "test")}
+	addInClose := make(chan error, 1)
+	loops := &fakePluginLoops{behaviours: []fakePluginLoop{
+		{adds: added, initialiseErr: errors.New("failed after the capability was added"), addsAgainInClose: true, addInClose: addInClose},
+		{adds: added},
+	}}
+	reg := &recordingRegistry{CapabilitiesRegistry: registry.NewRegistry(logger.TestLogger(t)), loops: loops}
+	std := newStandardCapabilitiesWithFakeLoopsAndRegistry(t, loops, &staticCapDonIDResolver{}, reg)
+
+	require.NoError(t, std.Start(t.Context()))
+	waitForStartToFinish(t, std)
+	require.NoError(t, std.Ready())
+
+	require.ErrorIs(t, <-addInClose, errPluginIsStopped)
+	// The refused Add did not reach the registry, and the next process added its own.
+	require.Equal(t, []string{
+		"loop1 start", "loop1 initialise donID=0", "registry add err=false",
+		"registry remove err=false", "loop1 close",
+		"loop2 start", "loop2 initialise donID=0", "registry add err=false", "loop2 infos",
+	}, loops.recorded())
+
+	require.NoError(t, std.Close())
+}
+
 // The registry entry of a failed start is removed before the wait for the next attempt,
 // so that nothing on the node uses the capability of a plugin whose start failed.
 func TestStandardCapabilities_RemovesCapabilitiesOfAFailedStartBeforeTheRetryDelay(t *testing.T) {
@@ -1077,6 +1106,12 @@ type fakePluginLoop struct {
 	closeGate chan struct{}
 	// ready, when set, is the answer of Ready.
 	ready func() error
+	// addsAgainInClose makes Close add the capability again, as a process does that the
+	// plugin supervisor launches again while it is being stopped. The result goes to
+	// addInClose.
+	addsAgainInClose bool
+	addInClose       chan error
+	registry         core.CapabilitiesRegistry
 }
 
 func (l *fakePluginLoop) Start(context.Context) error {
@@ -1088,6 +1123,9 @@ func (l *fakePluginLoop) Close() error {
 	l.loops.record(l.id, "close")
 	if l.closeGate != nil {
 		<-l.closeGate
+	}
+	if l.addsAgainInClose {
+		l.addInClose <- l.registry.Add(context.Background(), l.adds)
 	}
 	return nil
 }
@@ -1111,6 +1149,7 @@ func (l *fakePluginLoop) Initialise(ctx context.Context, dependencies core.Stand
 		<-ctx.Done()
 		return ctx.Err()
 	}
+	l.registry = dependencies.CapabilityRegistry
 	if l.adds != nil {
 		if err := dependencies.CapabilityRegistry.Add(context.Background(), l.adds); err != nil {
 			return err
