@@ -76,6 +76,7 @@ import (
 	evmread_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/evm/evmread/config"
 	logtrigger_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/evm/logtrigger/config"
 	httpaction_smoke_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/httpaction/config"
+	scheduler_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/scheduler/config"
 	sollogtrigger_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/solana/sollogtrigger/config"
 	solread_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/solana/solread/config"
 	solwrite_config "github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/solana/solwrite/config"
@@ -333,6 +334,7 @@ type WorkflowConfig interface {
 		logtrigger_negative_config.Config |
 		http_config.Config |
 		httpaction_smoke_config.Config |
+		scheduler_config.Config |
 		httpaction_negative_config.Config |
 		solwrite_config.Config |
 		solwrite_negative_config.Config |
@@ -599,6 +601,12 @@ func workflowConfigFactory[T WorkflowConfig](t *testing.T, testLogger zerolog.Lo
 			workflowConfigFilePath = workflowCfgFilePath
 			require.NoError(t, configErr, "failed to create httpaction smoke workflow config file")
 			testLogger.Info().Msg("HTTP Action smoke workflow config file created.")
+
+		case *scheduler_config.Config:
+			workflowCfgFilePath, configErr := CreateWorkflowYamlConfigFile(workflowName, cfg, outputDir)
+			workflowConfigFilePath = workflowCfgFilePath
+			require.NoError(t, configErr, "failed to create scheduler workflow config file")
+			testLogger.Info().Msg("Scheduler workflow config file created.")
 
 		case *httpaction_negative_config.Config:
 			workflowCfgFilePath, configErr := CreateWorkflowYamlConfigFile(workflowName, cfg, outputDir)
