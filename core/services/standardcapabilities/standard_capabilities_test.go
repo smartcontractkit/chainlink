@@ -1333,3 +1333,24 @@ func TestRegisteredCapabilities_NothingIsAddedOnceTheRemovalHasStarted(t *testin
 		require.ErrorIs(t, <-added, errPluginIsStopped)
 	})
 }
+
+// Two jobs can have the same capability ID. When the plugin of one is gone, the other can
+// take the registry entry. The first job must then leave that entry alone when it is closed.
+func TestRegisteredCapabilities_EntryThatAnotherPluginTookIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	const capabilityID = "evm:ChainSelector:16015286601757825753@1.0.0"
+	instance := readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo(capabilityID, capabilities.CapabilityTypeAction, "test")}
+
+	reg := mocks.NewCapabilitiesRegistry(t)
+	registered := trackRegisteredCapabilities(reg)
+	reg.EXPECT().Add(mock.Anything, mock.Anything).Return(nil).Once()
+	require.NoError(t, registered.Add(t.Context(), instance))
+
+	// The plugin was relaunched, and the entry now belongs to another plugin that is up.
+	taken := fmt.Errorf("%w: id %s found in registry: state READY", registry.ErrCapabilityAlreadyExists, capabilityID)
+	reg.EXPECT().Add(mock.Anything, mock.Anything).Return(taken).Once()
+	require.ErrorIs(t, registered.Add(t.Context(), instance), registry.ErrCapabilityAlreadyExists)
+
+	// The mock fails the test if the registry gets a Get or a Remove.
+	registered.removeAll(logger.TestLogger(t), time.Second, nil)
+}
