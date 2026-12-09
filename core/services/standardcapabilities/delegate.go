@@ -166,17 +166,6 @@ func (d *Delegate) ServicesForSpec(ctx context.Context, spec job.Job) ([]job.Ser
 	return d.NewServices(ctx, command, configJSON, spec.ID, spec.Name.ValueOrZero(), spec.ExternalJobID, &spec.StandardCapabilitiesSpec.OracleFactory, 0, nil)
 }
 
-// kvStoreForJob returns the KV store handed to a capability. Capabilities launched from
-// the registry have no jobs row (jobID == 0), so the Postgres store would reject every
-// write (job_kv_store_job_id_fkey); they get a process-local store instead of one that
-// silently drops data.
-func kvStoreForJob(jobID int32, ds sqlutil.DataSource) job.KVStore {
-	if jobID > 0 {
-		return job.NewKVStore(jobID, ds)
-	}
-	return job.NewInMemoryKVStore()
-}
-
 // NewServices builds the per-job services for a Standard Capabilities LOOP.
 //
 // capabilityDonID is the on-chain DON ID this plugin process is being spawned
@@ -210,10 +199,11 @@ func (d *Delegate) NewServices(
 		log.Warnw("no bootstrap peers found in job spec or P2P.V2.DefaultBootstrappers; the oracle factory may fail to start")
 	}
 
-	kvStore := kvStoreForJob(jobID, d.ds)
-	if jobID <= 0 {
-		log.Warnw("no job row for capability; using in-memory KV store")
-	}
+	// Standard capabilities get a process-local KV store, never the Postgres-backed one:
+	// registry-launched capabilities have no jobs row (jobID == 0), so job_kv_store's
+	// job_id foreign key would reject every write. Only the HTTP trigger uses the store,
+	// as a short-lived request cache; losing it on restart is acceptable.
+	kvStore := job.NewInMemoryKVStore()
 
 	// Enable signing and decryption for the capability, if available.
 	var ks core.Keystore

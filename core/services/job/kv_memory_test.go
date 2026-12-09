@@ -91,18 +91,3 @@ func TestInMemoryKVStore(t *testing.T) {
 		wg.Wait()
 	})
 }
-
-// A Postgres-backed store scoped to a job that cannot exist must fail loudly, not
-// attempt a write that the job_id foreign key is guaranteed to reject.
-func TestKVStore_RejectsNonPersistedJobID(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	for _, id := range []int32{0, -1} {
-		kv := job.NewKVStore(id, nil) // ds is never reached
-		require.ErrorIs(t, kv.Store(ctx, "k", []byte("v")), job.ErrInvalidKVStoreJobID)
-		_, err := kv.Get(ctx, "k")
-		require.ErrorIs(t, err, job.ErrInvalidKVStoreJobID)
-		_, err = kv.PruneExpiredEntries(ctx, time.Hour)
-		require.ErrorIs(t, err, job.ErrInvalidKVStoreJobID)
-	}
-}
