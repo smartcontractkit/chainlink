@@ -22,8 +22,9 @@ import (
 
 // Emitter emits workflow platform events to beholder and optional durable sinks.
 type Emitter struct {
-	beholder beholder.Emitter
-	durable  func(ctx context.Context, body []byte, attrKVs ...any) error
+	beholder       beholder.Emitter
+	durable        func(ctx context.Context, body []byte, attrKVs ...any) error
+	durableEnabled bool
 }
 
 // EmitterOption configures an Emitter.
@@ -34,13 +35,17 @@ func WithDurableEmit(fn func(ctx context.Context, body []byte, attrKVs ...any) e
 	return func(e *Emitter) {
 		if fn != nil {
 			e.durable = fn
+			e.durableEnabled = true
 		}
 	}
 }
 
 // WithNoDurableEmit disables durable emission.
 func WithNoDurableEmit() EmitterOption {
-	return WithDurableEmit(func(context.Context, []byte, ...any) error { return nil })
+	return func(e *Emitter) {
+		e.durable = func(context.Context, []byte, ...any) error { return nil }
+		e.durableEnabled = false
+	}
 }
 
 // NewEmitter returns an Emitter writing to e. Nil defaults to beholder.GlobalEmitter().
@@ -48,7 +53,11 @@ func NewEmitter(e beholder.Emitter, opts ...EmitterOption) *Emitter {
 	if e == nil {
 		e = beholder.GlobalEmitter()
 	}
-	em := &Emitter{beholder: e, durable: durableemitter.GlobalEmit}
+	em := &Emitter{
+		beholder:       e,
+		durable:        durableemitter.GlobalEmit,
+		durableEnabled: durableemitter.GetGlobalEmitter() != nil,
+	}
 	for _, opt := range opts {
 		opt(em)
 	}
@@ -473,18 +482,19 @@ func (e *Emitter) emitProtoMessage(ctx context.Context, msg proto.Message) error
 }
 
 func (e *Emitter) emitRawMessage(ctx context.Context, body []byte, schema, entity string) error {
-	if err := e.beholder.Emit(ctx, body,
-		"beholder_data_schema", schema, // required
-		"beholder_domain", "platform", // required
-		"beholder_entity", entity); err != nil { // required
-		return err
+	if e.durableEnabled {
+		return e.durable(ctx, body,
+			"beholder_data_schema", schema,
+			"beholder_domain", "platform",
+			"beholder_entity", entity,
+			"source", "platform",
+			"type", entity)
 	}
 
-	err := e.durable(ctx, body, "source", "platform", "type", entity)
-	if err != nil && !errors.Is(err, durableemitter.ErrNotInitialized) {
-		return err
-	}
-	return nil
+	return e.beholder.Emit(ctx, body,
+		"beholder_data_schema", schema,
+		"beholder_domain", "platform",
+		"beholder_entity", entity)
 }
 
 // buildWorkflowMetadata populates a WorkflowMetadata from kvs (map[string]string).

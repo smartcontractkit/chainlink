@@ -206,8 +206,14 @@ func TestEmitter_WithDurableEmit(t *testing.T) {
 	require.NoError(t, e.EmitUserMetric(t.Context(), map[string]string{}, &eventsv2.WorkflowUserMetric{}))
 
 	entity := "workflows.v2." + events.WorkflowUserMetric
-	assert.Equal(t, 1, rec.Len(t, "beholder_entity", entity))
-	assert.Equal(t, []any{"source", "platform", "type", entity}, durableAttrs)
+	assert.Equal(t, 0, rec.Len(t, "beholder_entity", entity))
+	assert.Equal(t, []any{
+		"beholder_data_schema", events.SchemaUserMetricV2,
+		"beholder_domain", "platform",
+		"beholder_entity", entity,
+		"source", "platform",
+		"type", entity,
+	}, durableAttrs)
 
 	durableErr := errors.New("durable down")
 	e = events.NewEmitter(rec, events.WithDurableEmit(func(context.Context, []byte, ...any) error { return durableErr }))
