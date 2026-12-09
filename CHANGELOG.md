@@ -4,6 +4,12 @@
 
 ### Patch Changes
 
+- [#24363](https://github.com/smartcontractkit/chainlink/pull/24363) [`efb2554`](https://github.com/smartcontractkit/chainlink/commit/efb25544aaefb4de57ff11f615f0596378544872) - Removed zero FinalityDepth validation #changed
+
+## 2.75.2
+
+### Patch Changes
+
 - Hotfix release from v2.75.1-rc.0
 
 ## 2.75.0
