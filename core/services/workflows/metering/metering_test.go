@@ -850,8 +850,10 @@ func Test_Report_EmitReceipt(t *testing.T) {
 		t.Parallel()
 
 		rec := beholdertest.NewRecorder()
+		var durableBody []byte
 		var durableAttrs []any
-		emitter := events.NewEmitter(rec, events.WithDurableEmit(func(_ context.Context, _ []byte, attrKVs ...any) error {
+		emitter := events.NewEmitter(rec, events.WithDurableEmit(func(_ context.Context, body []byte, attrKVs ...any) error {
+			durableBody = body
 			durableAttrs = attrKVs
 			return nil
 		}))
@@ -863,23 +865,21 @@ func Test_Report_EmitReceipt(t *testing.T) {
 		require.NoError(t, report.EmitReceipt(t.Context()))
 
 		meteringEntity := fmt.Sprintf("%s.%s", events.ProtoPkg, events.MeteringReportEntity)
-		assert.Equal(t, 1, rec.Len(t, "beholder_entity", meteringEntity))
+		assert.Equal(t, 0, rec.Len(t, "beholder_entity", meteringEntity))
 
-		// Receipts must also reach the durable emitter, not just beholder.
-		assert.Equal(t, []any{"source", "platform", "type", meteringEntity}, durableAttrs)
+		assert.Equal(t, []any{
+			"beholder_data_schema", events.MeteringReportSchema,
+			"beholder_domain", "platform",
+			"beholder_entity", meteringEntity,
+			"source", "platform",
+			"type", meteringEntity,
+		}, durableAttrs)
 
-		messages := rec.Messages(t, "beholder_entity", meteringEntity)
-
-		for _, msg := range messages {
-			entity := msg.Attrs["beholder_entity"]
-			if entity == fmt.Sprintf("%s.%s", events.ProtoPkg, events.MeteringReportEntity) {
-				var report eventspb.MeteringReport
-				require.NoError(t, proto.Unmarshal(msg.Body, &report))
-				assert.Equal(t, testWorkflowID, report.Metadata.WorkflowID)
-				assert.NotEmpty(t, report.Metadata.WorkflowExecutionID)
-				assert.Equal(t, testAccountID, report.Metadata.WorkflowOwner)
-			}
-		}
+		var meteringReport eventspb.MeteringReport
+		require.NoError(t, proto.Unmarshal(durableBody, &meteringReport))
+		assert.Equal(t, testWorkflowID, meteringReport.Metadata.WorkflowID)
+		assert.NotEmpty(t, meteringReport.Metadata.WorkflowExecutionID)
+		assert.Equal(t, testAccountID, meteringReport.Metadata.WorkflowOwner)
 	})
 
 	t.Run("returns an error if not initialized", func(t *testing.T) {
