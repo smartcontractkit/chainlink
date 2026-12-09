@@ -2,15 +2,15 @@ package state
 
 // KV is the key-value store the scheduling state transition runs over. It has
 // the same signatures and nil semantics as libocr's
-// ocr3_1types.KeyValueStateReadWriter, so the Phase 1 OCR3.1 plugin can pass
-// its store in unchanged. Read returns (nil, nil) for a missing key.
+// ocr3_1types.KeyValueStateReadWriter. Read returns (nil, nil) for a missing
+// key.
 type KV interface {
 	Read(key []byte) ([]byte, error)
 	Write(key, value []byte) error
 	Delete(key []byte) error
 }
 
-// MemoryKV is an in-memory KV for Phase 0 and tests. It is not safe for
+// MemoryKV is an in-memory KV for the local backend and tests. It is not safe for
 // concurrent use.
 type MemoryKV struct {
 	m map[string][]byte
