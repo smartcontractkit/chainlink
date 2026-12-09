@@ -2,6 +2,8 @@ package standardcapabilities
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -29,7 +31,13 @@ type registeredCapabilities struct {
 	// probe is closed when the read of the registry that answers started has returned.
 	// Nil when no read is waiting.
 	probe chan struct{}
+	// removed is true once removeAll has started, until acceptAdds. Meanwhile nothing is
+	// added: the plugin is about to be stopped, and an entry that is added now would
+	// outlive it.
+	removed bool
 }
+
+var errPluginIsStopped = errors.New("capability not added to registry: its plugin is being stopped")
 
 // registryProbeID is the ID that answers reads. No capability has it.
 const registryProbeID = "registry-probe@1.0.0"
@@ -39,6 +47,12 @@ func trackRegisteredCapabilities(registry core.CapabilitiesRegistry) *registered
 }
 
 func (r *registeredCapabilities) Add(ctx context.Context, c capabilities.BaseCapability) error {
+	r.mu.Lock()
+	removed := r.removed
+	r.mu.Unlock()
+	if removed {
+		return errPluginIsStopped
+	}
 	info, err := c.Info(ctx)
 	if err != nil {
 		return err
@@ -47,9 +61,21 @@ func (r *registeredCapabilities) Add(ctx context.Context, c capabilities.BaseCap
 		return err
 	}
 	r.mu.Lock()
-	r.ids[info.ID] = struct{}{}
+	removed = r.removed
+	if !removed {
+		r.ids[info.ID] = struct{}{}
+	}
 	r.mu.Unlock()
-	return nil
+	if !removed {
+		return nil
+	}
+	// removeAll started during the Add, and did not see this capability.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRegistryRemoveTimeout)
+	defer cancel()
+	if err := r.CapabilitiesRegistry.Remove(ctx, info.ID); err != nil {
+		return fmt.Errorf("%w, and its removal failed: %w", errPluginIsStopped, err)
+	}
+	return errPluginIsStopped
 }
 
 func (r *registeredCapabilities) Remove(ctx context.Context, id string) error {
@@ -65,12 +91,14 @@ func (r *registeredCapabilities) Remove(ctx context.Context, id string) error {
 // removeAll removes from the registry what the plugin added and did not remove itself.
 // It must be called while the plugin is still running: the calls in flight can then
 // finish, so the removal is not held up by them. It does nothing when the registry does
-// not answer within the timeout, or when stop is closed first.
+// not answer within the timeout, or when stop is closed first. Add fails from then on,
+// until acceptAdds.
 func (r *registeredCapabilities) removeAll(lggr logger.Logger, timeout time.Duration, stop <-chan struct{}) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
+	r.removed = true
 	ids := slices.Sorted(maps.Keys(r.ids))
 	r.mu.Unlock()
 	if len(ids) == 0 {
@@ -91,6 +119,16 @@ func (r *registeredCapabilities) removeAll(lggr logger.Logger, timeout time.Dura
 			lggr.Warnw("Failed to remove capability from registry", "capabilityID", id, "err", err)
 		}
 	}
+}
+
+// acceptAdds lets the next plugin process add its capabilities.
+func (r *registeredCapabilities) acceptAdds() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.removed = false
+	r.mu.Unlock()
 }
 
 // answers reports whether a read of the registry returns within the timeout. It returns

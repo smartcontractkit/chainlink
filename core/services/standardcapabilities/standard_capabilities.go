@@ -395,6 +395,7 @@ func (s *StandardCapabilities) closePluginLoop() {
 		s.log.Warnw("error closing standard capabilities service before retrying the start", "err", err)
 	}
 	s.capabilitiesLoop = nil
+	s.registered.acceptAdds()
 }
 
 // Ready is a non-blocking check for the service's ready state.  Errors if not
