@@ -2872,6 +2872,19 @@ RequireBFTQuorum = false # Default
 ```
 RequireBFTQuorum selects the relay's signature quorum.
 
+## CRE.Scheduler
+```toml
+[CRE.Scheduler]
+Enabled = false # Default
+```
+
+
+### Enabled
+```toml
+Enabled = false # Default
+```
+Enabled runs the workflow scheduler capability and adds it to the node's local capabilities registry.
+
 ## Sharding
 ```toml
 [Sharding]

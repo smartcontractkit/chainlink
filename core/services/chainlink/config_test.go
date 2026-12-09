@@ -599,6 +599,9 @@ func TestConfig_Marshal(t *testing.T) {
 			TrustEnclaves:    new(bool),
 			RequireBFTQuorum: new(bool),
 		},
+		Scheduler: &toml.SchedulerConfig{
+			Enabled: new(bool),
+		},
 	}
 	full.Billing = toml.Billing{
 		URL:        new("localhost:4319"),

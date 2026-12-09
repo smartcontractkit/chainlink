@@ -2088,6 +2088,7 @@ type CreConfig struct {
 	// the workflow's WASM Subscribe() call on every engine start.
 	CachedTriggerSubscriptionsEnabled *bool                    `toml:",omitempty"`
 	ConfidentialRelay                 *ConfidentialRelayConfig `toml:",omitempty"`
+	Scheduler                         *SchedulerConfig         `toml:",omitempty"`
 }
 
 // WorkflowFetcherConfig holds the configuration for fetching workflow files
@@ -2106,6 +2107,11 @@ type ConfidentialRelayConfig struct {
 	TrustEnclaves *bool `toml:",omitempty"`
 	// RequireBFTQuorum selects the required signature quorum.
 	RequireBFTQuorum *bool `toml:",omitempty"`
+}
+
+// SchedulerConfig holds the configuration for the workflow scheduler capability.
+type SchedulerConfig struct {
+	Enabled *bool `toml:",omitempty"`
 }
 
 // LinkingConfig holds the configuration for connecting to the CRE linking service
@@ -2187,6 +2193,15 @@ func (c *CreConfig) setFrom(f *CreConfig) {
 		}
 		if v := f.ConfidentialRelay.RequireBFTQuorum; v != nil {
 			c.ConfidentialRelay.RequireBFTQuorum = v
+		}
+	}
+
+	if f.Scheduler != nil {
+		if c.Scheduler == nil {
+			c.Scheduler = &SchedulerConfig{}
+		}
+		if v := f.Scheduler.Enabled; v != nil {
+			c.Scheduler.Enabled = v
 		}
 	}
 }

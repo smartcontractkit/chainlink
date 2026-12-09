@@ -427,6 +427,9 @@ Enabled = false
 TrustEnclaves = false
 RequireBFTQuorum = false
 
+[CRE.Scheduler]
+Enabled = false
+
 [Billing]
 URL = 'localhost:4319'
 TLSEnabled = true

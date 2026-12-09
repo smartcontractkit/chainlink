@@ -166,6 +166,19 @@ func (c *creConfig) ConfidentialRelay() config.CREConfidentialRelay {
 	return &confidentialRelayConfig{enabled: enabled, trustEnclaves: trustEnclaves, requireBFTQuorum: requireBFTQuorum}
 }
 
+type schedulerConfig struct {
+	enabled bool
+}
+
+func (s *schedulerConfig) Enabled() bool { return s.enabled }
+
+func (c *creConfig) Scheduler() config.CREScheduler {
+	if c.c.Scheduler == nil || c.c.Scheduler.Enabled == nil {
+		return &schedulerConfig{}
+	}
+	return &schedulerConfig{enabled: *c.c.Scheduler.Enabled}
+}
+
 func (c *creConfig) LocalSecretOverrides() map[string]map[string]string {
 	return c.s.LocalSecretOverrides
 }

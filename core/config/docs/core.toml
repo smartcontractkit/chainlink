@@ -1029,6 +1029,10 @@ TrustEnclaves = false # Default
 # RequireBFTQuorum selects the relay's signature quorum.
 RequireBFTQuorum = false # Default
 
+[CRE.Scheduler]
+# Enabled runs the workflow scheduler capability and adds it to the node's local capabilities registry.
+Enabled = false # Default
+
 # Sharding holds settings for node sharding configuration.
 [Sharding]
 # ShardingEnabled enables workflow sharding across multiple nodes.

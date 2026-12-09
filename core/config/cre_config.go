@@ -21,6 +21,7 @@ type CRE interface {
 	CachedTriggerSubscriptionsEnabled() bool
 	LocalSecretOverrides() map[string]map[string]string
 	ConfidentialRelay() CREConfidentialRelay
+	Scheduler() CREScheduler
 }
 
 // WorkflowFetcher defines configuration for fetching workflow files
@@ -37,6 +38,11 @@ type CREConfidentialRelay interface {
 	TrustEnclaves() bool
 	// RequireBFTQuorum selects the required signature quorum
 	RequireBFTQuorum() bool
+}
+
+// CREScheduler defines configuration for the workflow scheduler capability.
+type CREScheduler interface {
+	Enabled() bool
 }
 
 // CRELinking defines configuration for connecting to the CRE linking service
