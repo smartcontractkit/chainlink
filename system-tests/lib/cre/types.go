@@ -65,6 +65,7 @@ const (
 	HTTPActionCapability        CapabilityFlag = "http-action"
 	SolanaCapability            CapabilityFlag = "solana"
 	ConfidentialRelayCapability CapabilityFlag = "confidential-relay"
+	SchedulerCapability         CapabilityFlag = "scheduler"
 	// ConfidentialWorkflowsCapability doubles as the enclave application name.
 	ConfidentialWorkflowsCapability CapabilityFlag = "confidential-workflows"
 	ConsensusQueueCapability        CapabilityFlag = "consensus-queue"

@@ -22,6 +22,7 @@ func NewDefaultCapabilityFlagsProvider() *DefaultCapbilityFlagsProvider {
 			cre.ConfidentialRelayCapability,
 			cre.ConfidentialWorkflowsCapability,
 			cre.ConsensusQueueCapability,
+			cre.SchedulerCapability,
 		},
 	}
 }
@@ -46,6 +47,7 @@ func NewExtensibleCapabilityFlagsProvider(extraGlobalFlags []string) *Extensible
 			cre.ConfidentialRelayCapability,
 			cre.ConfidentialWorkflowsCapability,
 			cre.ConsensusQueueCapability,
+			cre.SchedulerCapability,
 		}, extraGlobalFlags...),
 		chainSpecificCapabilities: []cre.CapabilityFlag{
 			cre.EVMCapability,

@@ -12,6 +12,7 @@ import (
 	http_actions_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/http_action"
 	http_trigger_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/http_trigger"
 	consensus_queue_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/queue"
+	scheduler_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/scheduler"
 	solana_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/solana/v2"
 	stellar_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/stellar"
 	vault_feature "github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/vault"
@@ -32,5 +33,6 @@ func New() cre.Features {
 		&confidential_relay_feature.ConfidentialRelay{},
 		&confidential_workflows_feature.ConfidentialWorkflows{},
 		&consensus_queue_feature.ConsensusQueue{},
+		&scheduler_feature.Scheduler{},
 	)
 }
