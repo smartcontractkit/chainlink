@@ -16339,7 +16339,7 @@ If a transaction is mined in a block more than this many blocks ago, and is reor
 Therefore, this number represents a number of blocks we consider large enough that no re-org this deep will ever feasibly happen.
 
 Special cases:
-`FinalityDepth`=0 would imply that transactions can be final even before they were mined into a block. This is not supported.
+`FinalityDepth`=0 would imply the chain supports instant finality where latest block equals the finalized block. Do NOT use it for near-instant finality chains. It should only be used for true instant finality such as private Besu chains that use QBFT consensus.
 `FinalityDepth`=1 implies that transactions are final after we see them in one block.
 
 Examples:
