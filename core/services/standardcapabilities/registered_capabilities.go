@@ -2,6 +2,8 @@ package standardcapabilities
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -26,13 +28,24 @@ type registeredCapabilities struct {
 
 	mu  sync.Mutex
 	ids map[string]struct{}
+	// removed is true once removeAll has started. From then on nothing is added: the
+	// plugin is about to be stopped, and an entry that is added now would outlive it.
+	removed bool
 }
+
+var errPluginIsStopped = errors.New("capability not added to registry: its plugin is being stopped")
 
 func trackRegisteredCapabilities(registry core.CapabilitiesRegistry) *registeredCapabilities {
 	return &registeredCapabilities{CapabilitiesRegistry: registry, ids: map[string]struct{}{}}
 }
 
 func (r *registeredCapabilities) Add(ctx context.Context, c capabilities.BaseCapability) error {
+	r.mu.Lock()
+	removed := r.removed
+	r.mu.Unlock()
+	if removed {
+		return errPluginIsStopped
+	}
 	info, err := c.Info(ctx)
 	if err != nil {
 		return err
@@ -41,9 +54,21 @@ func (r *registeredCapabilities) Add(ctx context.Context, c capabilities.BaseCap
 		return err
 	}
 	r.mu.Lock()
-	r.ids[info.ID] = struct{}{}
+	removed = r.removed
+	if !removed {
+		r.ids[info.ID] = struct{}{}
+	}
 	r.mu.Unlock()
-	return nil
+	if !removed {
+		return nil
+	}
+	// removeAll started during the Add, and did not see this capability.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRegistryRemoveTimeout)
+	defer cancel()
+	if err := r.CapabilitiesRegistry.Remove(ctx, info.ID); err != nil {
+		return fmt.Errorf("%w, and its removal failed: %w", errPluginIsStopped, err)
+	}
+	return errPluginIsStopped
 }
 
 func (r *registeredCapabilities) Remove(ctx context.Context, id string) error {
@@ -58,7 +83,7 @@ func (r *registeredCapabilities) Remove(ctx context.Context, id string) error {
 
 // removeAll removes from the registry what the plugin added and did not remove itself.
 // It must be called while the plugin is still running: the calls in flight can then
-// finish, so the removal is not held up by them.
+// finish, so the removal is not held up by them. Add fails from then on.
 func (r *registeredCapabilities) removeAll(lggr logger.Logger, timeout time.Duration) {
 	if r == nil {
 		return
@@ -67,6 +92,7 @@ func (r *registeredCapabilities) removeAll(lggr logger.Logger, timeout time.Dura
 		timeout = defaultRegistryRemoveTimeout
 	}
 	r.mu.Lock()
+	r.removed = true
 	ids := slices.Sorted(maps.Keys(r.ids))
 	r.mu.Unlock()
 

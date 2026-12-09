@@ -556,3 +556,41 @@ func TestStandardCapabilities_HealthFollowsPlugin(t *testing.T) {
 		require.Error(t, report[std.Name()])
 	})
 }
+
+// A plugin that was relaunched after a crash adds its capability again. When that happens
+// while the job is closed, the entry must not stay in the registry after the plugin.
+func TestRegisteredCapabilities_NothingIsAddedOnceTheRemovalHasStarted(t *testing.T) {
+	t.Parallel()
+	const capabilityID = "evm:ChainSelector:16015286601757825753@1.0.0"
+	newInstance := func() capabilities.ExecutableCapability {
+		return readyCapability{CapabilityInfo: capabilities.MustNewCapabilityInfo(capabilityID, capabilities.CapabilityTypeAction, "test")}
+	}
+
+	// In this case the mock fails the test if the registry gets the Add.
+	t.Run("an Add after the removal", func(t *testing.T) {
+		t.Parallel()
+		registered := trackRegisteredCapabilities(mocks.NewCapabilitiesRegistry(t))
+		registered.removeAll(logger.TestLogger(t), time.Second)
+		require.ErrorIs(t, registered.Add(t.Context(), newInstance()), errPluginIsStopped)
+	})
+
+	t.Run("an Add that is in the registry while the removal runs", func(t *testing.T) {
+		t.Parallel()
+		reg := mocks.NewCapabilitiesRegistry(t)
+		registered := trackRegisteredCapabilities(reg)
+		inAdd, finishAdd := make(chan struct{}), make(chan struct{})
+		reg.EXPECT().Add(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, capabilities.BaseCapability) error {
+			close(inAdd)
+			<-finishAdd
+			return nil
+		}).Once()
+		reg.EXPECT().Remove(mock.Anything, capabilityID).Return(nil).Once()
+
+		added := make(chan error, 1)
+		go func() { added <- registered.Add(t.Context(), newInstance()) }()
+		<-inAdd
+		registered.removeAll(logger.TestLogger(t), time.Second) // it does not see the capability yet
+		close(finishAdd)
+		require.ErrorIs(t, <-added, errPluginIsStopped)
+	})
+}
