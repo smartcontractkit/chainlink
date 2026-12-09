@@ -327,7 +327,7 @@ func (e *baseEngine) Subscribe(ctx context.Context) ([]*sdkpb.TriggerSubscriptio
 		e.logger().Errorw("Failed to get log event limit; continuing with the value the limiter returned", "err", err)
 		e.metrics.IncrementLimitReadFallbackCounter(ctx, cresettings.Default.PerWorkflow.LogEventLimit.Key)
 	}
-	userLogChan := make(chan *protoevents.LogLine, maxUserLogEventsPerExecution)
+	userLogChan := make(chan *protoevents.LogLine, userLogChanSize(maxUserLogEventsPerExecution))
 	defer close(userLogChan)
 	e.srvcEng.GoCtx(subCtx, func(ctx context.Context) {
 		e.emitUserLogs(ctx, userLogChan, e.cfg.WorkflowID, e.eventLabels())
@@ -675,7 +675,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 		lggr.Errorw("Failed to get log event limit; continuing with the value the limiter returned", "err", err)
 		e.metrics.IncrementLimitReadFallbackCounter(ctx, cresettings.Default.PerWorkflow.LogEventLimit.Key)
 	}
-	userLogChan := make(chan *protoevents.LogLine, maxUserLogEventsPerExecution)
+	userLogChan := make(chan *protoevents.LogLine, userLogChanSize(maxUserLogEventsPerExecution))
 	defer close(userLogChan)
 	e.srvcEng.GoCtx(execCtx, func(ctx context.Context) {
 		e.emitUserLogs(ctx, userLogChan, executionID, loggerLabels)
@@ -925,6 +925,18 @@ func (e *baseEngine) deductStandardBalances(meteringReport *metering.Report) {
 }
 
 const emitUserLogsTimeout = 30 * time.Second
+
+// maxUserLogChanBuffer caps the user-log channel's burst buffer. LogEventLimit is enforced
+// per line by LogEvent.Check in emitUserLogs; the buffer is only a burst absorber, so it must
+// not scale with an arbitrarily large (or effectively unbounded) limit: make(chan) preallocates
+// the whole buffer, e.g. 16 GiB for a limit of math.MaxInt32.
+const maxUserLogChanBuffer = 10_000
+
+// userLogChanSize returns the user-log channel buffer size for a log event limit, clamped to
+// [0, maxUserLogChanBuffer]. Negative limits would otherwise panic in make.
+func userLogChanSize(limit int) int {
+	return min(max(limit, 0), maxUserLogChanBuffer)
+}
 
 // separate call for each workflow execution
 func (e *baseEngine) emitUserLogs(ctx context.Context, userLogChan chan *protoevents.LogLine, executionID string, executionLabels map[string]string) {
