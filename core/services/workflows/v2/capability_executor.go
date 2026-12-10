@@ -234,6 +234,14 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 
 	c.base.metrics.With(platform.KeyCapabilityID, request.Id).UpdateCapabilityExecutionDurationHistogram(ctx, executionDuration.Seconds())
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The WASM host cancelled the execution context, which it does when the guest returns
+			// while calls are still in flight. Such calls are not capability failures.
+			execLogger.Debugw("Capability call abandoned: workflow execution ended before it returned", "err", err)
+			// Use WithoutCancel as ctx is already canceled and we want to emit the event regardless of that.
+			_ = c.base.cfg.EventEmitter.EmitCapabilityFinishedEvent(context.WithoutCancel(ctx), loggerLabels, c.WorkflowExecutionID, request.Id, meteringRef, store.StatusErrored, request.Method, err)
+			return nil, fmt.Errorf("capability call abandoned, workflow execution ended: %w", err)
+		}
 		if capabilityError, ok := errors.AsType[caperrors.Error](err); ok {
 			if capabilityError.Origin() == caperrors.OriginUser {
 				execLogger.Debugw("Capability execution failed with user error", "userErr", err)
