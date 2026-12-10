@@ -234,6 +234,11 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 
 	c.base.metrics.With(platform.KeyCapabilityID, request.Id).UpdateCapabilityExecutionDurationHistogram(ctx, executionDuration.Seconds())
 	if err != nil {
+		if executionEnded(ctx) {
+			execLogger.Debugw("Capability call abandoned: workflow execution ended before it returned", "err", err)
+			_ = c.base.cfg.EventEmitter.EmitCapabilityFinishedEvent(ctx, loggerLabels, c.WorkflowExecutionID, request.Id, meteringRef, store.StatusErrored, request.Method, err)
+			return nil, fmt.Errorf("capability call abandoned, workflow execution ended: %w", err)
+		}
 		if capabilityError, ok := errors.AsType[caperrors.Error](err); ok {
 			if capabilityError.Origin() == caperrors.OriginUser {
 				execLogger.Debugw("Capability execution failed with user error", "userErr", err)
@@ -447,4 +452,11 @@ func (e *executionHelperWithRawSecrets) GetRawSecretsResponse(ctx context.Contex
 
 func (e *executionHelperWithRawSecrets) GetOwner() string {
 	return e.SecretsFetcher.(RawSecretsFetcher).GetOwner()
+}
+
+// executionEnded reports whether the WASM host cancelled the execution context, which it does
+// when the guest returns while calls are still in flight. Such calls are not capability failures.
+// Execution timeouts surface as context.DeadlineExceeded and are still counted.
+func executionEnded(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled)
 }
