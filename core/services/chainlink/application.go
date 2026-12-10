@@ -474,6 +474,9 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 				AuthPublicKeyHex: csaPubKeyHex,
 				AuthKeySigner:    csaKeystore,
 			},
+			// Same source as the beholder client: [Telemetry.ResourceAttributes] plus service.* defaults.
+			// The whitelisted subset is sent as chainlink-resource-* gRPC metadata.
+			ResourceAttributes: cfg.Telemetry().ResourceAttributes(),
 			RetransmitEnabled:  true, // host process owns retransmit
 			EmitterConfig:      &emitterCfg,
 			Meter:              meter,
