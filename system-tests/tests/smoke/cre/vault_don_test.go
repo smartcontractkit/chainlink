@@ -1104,8 +1104,8 @@ func executeVaultSecretsGetInvalidIdentifierViaWorkflowTest(
 }
 
 // executeVaultSecretsGetBatchTooBigViaWorkflowTest verifies an oversized
-// GetSecrets batch is rejected with the real user-facing cause, asserting the
-// message survives the workflow-DON -> vault-DON remote capability hop.
+// GetSecrets batch is rejected with the batch limit as the cause. The WASM
+// host enforces the Vault batch limit before the request reaches the Vault DON.
 func executeVaultSecretsGetBatchTooBigViaWorkflowTest(
 	t *testing.T, verifier *vaultVerifierHandle,
 	userLogsCh chan *workfloweventsv2.WorkflowUserLog, baseMessageCh chan *commonevents.BaseMessage,

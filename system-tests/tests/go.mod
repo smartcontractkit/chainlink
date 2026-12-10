@@ -73,10 +73,10 @@ require (
 	github.com/smartcontractkit/chain-selectors v1.0.112
 	github.com/smartcontractkit/chainlink-aptos v0.0.0-20260923062809-ca886ade4d26
 	github.com/smartcontractkit/chainlink-ccip/chains/solana v0.0.0-20260922043016-517a12a4220e
-	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261208143808-9d107bbf892e
+	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261209144508-67daf25e0231
 	github.com/smartcontractkit/chainlink-common/keystore v1.3.1-0.20261111193935-c83f8e2996fb
 	github.com/smartcontractkit/chainlink-common/pkg/chipingress v0.0.11-0.20261119075727-f272852ab605
-	github.com/smartcontractkit/chainlink-confidential-compute v1.5.0
+	github.com/smartcontractkit/chainlink-confidential-compute v1.5.1
 	github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20261207215549-e718e505610b
 	github.com/smartcontractkit/chainlink-deployments-framework v0.126.0
 	github.com/smartcontractkit/chainlink-evm/contracts/cre/gobindings v0.0.0-20260403151002-2c91155b5501
