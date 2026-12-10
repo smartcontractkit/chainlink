@@ -16,8 +16,12 @@ import (
 	"google.golang.org/grpc"
 
 	capkeystore "github.com/smartcontractkit/capabilities/libs/capability/keystore"
+	ocrremote "github.com/smartcontractkit/capabilities/libs/capability/ocr/remote"
+	"github.com/smartcontractkit/libocr/commontypes"
 	"github.com/smartcontractkit/libocr/offchainreporting2plus/ocr3types"
+	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry/remote"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -26,6 +30,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	settingsremote "github.com/smartcontractkit/chainlink-common/pkg/settings/remote"
 	"github.com/smartcontractkit/chainlink/v2/core/config/env"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr/capregconfig"
 	"github.com/smartcontractkit/chainlink/v2/plugins"
 )
 
@@ -50,6 +55,7 @@ type V2 struct {
 	registry         registry.CapabilitiesRegistry
 	creSettings      settings.Broadcaster
 	keystores        capkeystore.Keystores
+	ocr              *OCR
 
 	emptyLoop atomic.Pointer[loop.EmptyService]
 	loopID    string
@@ -78,6 +84,74 @@ type V2Params struct {
 	CRESettings settings.Broadcaster
 	// Keystores are served to the process. The zero value serves none.
 	Keystores capkeystore.Keystores
+
+	// OCR is lent to the process. Nil lends no OCR.
+	OCR *OCR
+}
+
+// OCR is the node's networking, which the node lends a process to run its own OCR oracles over.
+type OCR struct {
+	Network       func(context.Context) (ocrtypes.BinaryNetworkEndpointFactory, error)
+	PeerID        string
+	Bootstrappers []commontypes.BootstrapperLocator
+}
+
+// envVars are the env vars the process reads its OCR config from, with the node serving its peer's networking at
+// networkURL.
+func (o *OCR) envVars(networkURL string) ([]string, error) {
+	bootstrappers := make([]string, len(o.Bootstrappers))
+	for i, b := range o.Bootstrappers {
+		text, err := b.MarshalText()
+		if err != nil {
+			return nil, err
+		}
+
+		bootstrappers[i] = string(text)
+	}
+
+	return []string{
+		"CL_OCR_URL=" + networkURL,
+		"CL_OCR_PEER_ID=" + o.PeerID,
+		"CL_OCR_BOOTSTRAPPERS=" + strings.Join(bootstrappers, ","),
+	}, nil
+}
+
+// ocrConfigRegistry is registry with each capability's OCR3 configs as the node's oracles run them, with their
+// transmitters as the registry's proxy carries them.
+type ocrConfigRegistry struct {
+	registry.CapabilitiesRegistry
+	ocrConfigs capregconfig.OCRConfigService
+}
+
+func (r ocrConfigRegistry) ConfigForCapability(ctx context.Context, capabilityID string, donID uint32) (capabilities.CapabilityConfiguration, error) {
+	cfg, err := r.CapabilitiesRegistry.ConfigForCapability(ctx, capabilityID, donID)
+	if err != nil || len(cfg.Ocr3Configs) == 0 {
+		return cfg, err
+	}
+
+	ocr3Configs := make(map[string]ocrtypes.ContractConfig, len(cfg.Ocr3Configs))
+	for key, cc := range cfg.Ocr3Configs {
+		if nodeConfig, ok := r.ocrConfigs.GetContractConfig(capabilityID, key); ok {
+			cc = nodeConfig
+		}
+
+		cc.Transmitters = bareHexTransmitters(cc.Transmitters)
+		ocr3Configs[key] = cc
+	}
+
+	cfg.Ocr3Configs = ocr3Configs
+	return cfg, nil
+}
+
+// bareHexTransmitters is transmitters without a 0x prefix. The registry's proxy carries each transmitter as the bytes
+// its hex decodes to, and the node's own accounts are 0x-prefixed.
+func bareHexTransmitters(transmitters []ocrtypes.Account) []ocrtypes.Account {
+	bare := make([]ocrtypes.Account, len(transmitters))
+	for i, t := range transmitters {
+		bare[i] = ocrtypes.Account(strings.TrimPrefix(string(t), "0x"))
+	}
+
+	return bare
 }
 
 func NewV2(p V2Params) (*V2, error) {
@@ -91,6 +165,7 @@ func NewV2(p V2Params) (*V2, error) {
 		registry:         p.Registry,
 		creSettings:      p.CRESettings,
 		keystores:        p.Keystores,
+		ocr:              p.OCR,
 		stopChan:         make(services.StopChan),
 	}, nil
 }
@@ -131,6 +206,21 @@ func (s *V2) Start(ctx context.Context) error {
 		if s.keystores != (capkeystore.Keystores{}) {
 			capkeystore.RegisterServers(srv.Server, s.keystores)
 			envVars = append(envVars, "CL_KEYSTORE_URL="+srv.addr())
+		}
+
+		if s.ocr != nil {
+			ocrEnv, err := s.ocr.envVars(srv.addr())
+			if err != nil {
+				srv.close()
+				return fmt.Errorf("failed to prepare OCR env vars: %w", err)
+			}
+
+			if err = ocrremote.RegisterServer(srv.Server, s.log, s.ocr.Network); err != nil {
+				srv.close()
+				return fmt.Errorf("failed to serve the node's OCR networking: %w", err)
+			}
+
+			envVars = append(envVars, ocrEnv...)
 		}
 
 		s.startGRPCServer(srv)
@@ -214,7 +304,7 @@ func (s *V2) newGRPCServer(ctx context.Context) (*server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen for the server: %w", err)
 	}
-	srv := grpc.NewServer(grpc.MaxRecvMsgSize(maxRecvMsgSize))
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(max(maxRecvMsgSize, ocrremote.MaxMessageSize)))
 	return &server{listener: listener, Server: srv}, nil
 }
 
@@ -295,18 +385,40 @@ func envVarsFromConfigJSON(app, configJSON string) ([]string, error) {
 	return cfgEnv, nil
 }
 
+// envName is the env var name capability.Run reads key under, as chainlink-common's x/config names it: digits stay
+// with the word before them, an acronym ends before a capitalized word, as HTTP in HTTPServer, and a lone s after an
+// acronym is its plural, as in KeyBundleIDs.
 func envName(key string) string {
+	r := []rune(key)
 	var b strings.Builder
-	var prev rune
-	for i, r := range key {
-		switch {
-		case r == '-' || r == '.':
-			r = '_'
-		case unicode.IsUpper(r) && i > 0 && (unicode.IsLower(prev) || unicode.IsDigit(prev)):
-			b.WriteRune('_')
+	for i, c := range r {
+		if c == '_' || c == '-' || c == '.' {
+			b.WriteByte('_')
+			continue
 		}
-		b.WriteRune(unicode.ToUpper(r))
-		prev = r
+
+		if i > 0 && unicode.IsUpper(c) && startsWord(r, i) {
+			b.WriteByte('_')
+		}
+
+		b.WriteRune(unicode.ToUpper(c))
 	}
+
 	return b.String()
+}
+
+// startsWord reports whether the capital at r[i] begins a word: after a lowercase letter or a digit, or as the last
+// capital of an acronym before a lowercase word. A lone s after an acronym is its plural.
+func startsWord(r []rune, i int) bool {
+	prev := r[i-1]
+	if unicode.IsLower(prev) || unicode.IsDigit(prev) {
+		return true
+	}
+
+	if !unicode.IsUpper(prev) || i+1 >= len(r) || !unicode.IsLower(r[i+1]) {
+		return false
+	}
+
+	plural := r[i+1] == 's' && (i+2 == len(r) || !unicode.IsLower(r[i+2]))
+	return !plural
 }

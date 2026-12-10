@@ -187,9 +187,8 @@ func (d *Delegate) NewServices(
 ) ([]job.ServiceCtx, error) {
 	log := logger.Sugared(logger.Named(d.logger, "StandardCapabilities")).Named(strconv.Itoa(int(jobID))).Named(jobName)
 
-	if filepath.Base(command) == conversions.CronCmd && d.cronV2Active(ctx) {
-		v2cmd := filepath.Join(filepath.Dir(command), conversions.CronV2Cmd)
-		return d.newServicesV2(ctx, log, v2cmd, conversions.CronCmd, configJSON, capabilityDonID)
+	if v2Cmd, ok := d.v2Command(ctx, command); ok {
+		return d.newServicesV2(ctx, log, v2Cmd, filepath.Base(command), configJSON, capabilityDonID)
 	}
 
 	// Warn when neither the job spec nor the TOML config provide bootstrap peers.
@@ -419,7 +418,49 @@ func (d *Delegate) NewServices(
 	return []job.ServiceCtx{standardCapability}, nil
 }
 
-func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command, app, configJSON string, capabilityDonID uint32) ([]job.ServiceCtx, error) {
+// v2Command is the v2 binary to run command's capability with, if its v2 is active.
+func (d *Delegate) v2Command(ctx context.Context, command string) (string, bool) {
+	var v2Cmd string
+	var active bool
+	switch filepath.Base(command) {
+	case conversions.CronCmd:
+		v2Cmd = conversions.CronV2Cmd
+		active = d.cronV2Active(ctx)
+	case conversions.ConsensusCmd:
+		v2Cmd = conversions.ConsensusV2Cmd
+		active = d.consensusV2Active(ctx)
+	default:
+		return "", false
+	}
+
+	return filepath.Join(filepath.Dir(command), v2Cmd), active
+}
+
+// ocrForV2 is the node's OCR networking as every v2 process is lent it. A process finds its keys and transmitter in
+// its capability's OCR config itself, and one that runs no oracle ignores it.
+func (d *Delegate) ocrForV2() (*OCR, error) {
+	peerID, err := d.getPeerID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the node's peer ID: %w", err)
+	}
+
+	return &OCR{
+		Network:       generic.NewOCRNetwork(d.ocrPeerWrapper),
+		PeerID:        peerID.String(),
+		Bootstrappers: d.defaultBootstrappers,
+	}, nil
+}
+
+func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command, app, configJSON string,
+	capabilityDonID uint32) ([]job.ServiceCtx, error) {
+	var ocr *OCR
+	if d.ocrPeerWrapper != nil {
+		var err error
+		if ocr, err = d.ocrForV2(); err != nil {
+			return nil, err
+		}
+	}
+
 	// The capability ID depends on the capability, not on how it runs, so look it up by app name.
 	capabilityID := conversions.GetCapabilityIDFromCommand(app, configJSON)
 
@@ -432,9 +473,10 @@ func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command
 		ConfigJSON:       configJSON,
 		CapDonIDResolver: idResolver,
 		PluginRegistrar:  d.cfg,
-		Registry:         d.registry,
+		Registry:         d.registryForV2(),
 		CRESettings:      d.creSettings,
 		Keystores:        d.keystoresForV2(),
+		OCR:              ocr,
 	})
 	if err != nil {
 		return nil, err
@@ -450,6 +492,16 @@ func (d *Delegate) keystoresForV2() capkeystore.Keystores {
 	return capkeystore.Keystores{OCR: ocrKeystore{ks: d.ks.OCR2()}}
 }
 
+// registryForV2 is the registry a v2 process is served: OCR3 configs come as the node's oracles run them, digest
+// included, since only the node knows the registry's chain and address the digest is computed from.
+func (d *Delegate) registryForV2() registry.CapabilitiesRegistry {
+	if d.registry == nil || d.ocrConfigService == nil {
+		return d.registry
+	}
+
+	return ocrConfigRegistry{CapabilitiesRegistry: d.registry, ocrConfigs: d.ocrConfigService}
+}
+
 // newCapDonIDResolver picks how the capability DON ID is obtained. On the job-spec
 // boot path it is resolved at Start rather than here, since the registry may not
 // have synced yet right after node start. Resolution is skipped without an
@@ -463,9 +515,17 @@ func (d *Delegate) newCapDonIDResolver(log logger.Logger, capabilityID string, c
 }
 
 func (d *Delegate) cronV2Active(ctx context.Context) bool {
-	flag, err := limits.MakeRangeLimiter(d.limitsFactory, cresettings.Default.CRONV2ActivePeriod)
+	return d.v2Active(ctx, "cron", cresettings.Default.CRONV2ActivePeriod)
+}
+
+func (d *Delegate) consensusV2Active(ctx context.Context) bool {
+	return d.v2Active(ctx, "consensus", cresettings.Default.ConsensusV2ActivePeriod)
+}
+
+func (d *Delegate) v2Active(ctx context.Context, name string, period settings.IsSetting[settings.Range[commonconfig.Timestamp]]) bool {
+	flag, err := limits.MakeRangeLimiter(d.limitsFactory, period)
 	if err != nil {
-		d.logger.Errorw("Failed to create cron v2 flag; using cron v1", "err", err)
+		d.logger.Errorw("Failed to create "+name+" v2 flag; using "+name+" v1", "err", err)
 		return false
 	}
 	defer flag.Close()
