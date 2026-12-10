@@ -3,6 +3,7 @@
 ```mermaid
 flowchart LR
 
+	capabilities/libs --> chainlink-common/keystore
 	capabilities/libs --> chainlink-common/x/config
 	click capabilities/libs href "https://github.com/smartcontractkit/capabilities"
 	ccip-contract-examples/chains/evm
@@ -286,6 +287,7 @@ flowchart LR
 ```mermaid
 flowchart LR
 
+	capabilities/libs --> chainlink-common/keystore
 	capabilities/libs --> chainlink-common/x/config
 	click capabilities/libs href "https://github.com/smartcontractkit/capabilities"
 	ccip-contract-examples/chains/evm --> chainlink-ccip
