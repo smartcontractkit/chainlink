@@ -345,6 +345,10 @@ func (r *runner) InitializePipeline(spec Spec) (pipeline *Pipeline, err error) {
 			// orm added to BridgeTask
 			bt.orm = r.btORM
 			bt.specID = spec.ID
+			// In-memory (synthetic) specs have no pipeline_specs row, so their
+			// bridge tasks must not read or write the persisted bridge response
+			// cache. See pipeline.Spec.InMemory.
+			bt.cacheDisabled = spec.InMemory
 			// URL is "safe" because it comes from the node's own database. We
 			// must use the unrestrictedHTTPClient because some node operators
 			// may run external adapters on their own hardware

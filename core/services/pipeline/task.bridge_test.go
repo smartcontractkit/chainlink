@@ -19,12 +19,14 @@ import (
 	"github.com/pkg/errors"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
 	"github.com/smartcontractkit/chainlink/v2/core/bridges"
+	bridgesmocks "github.com/smartcontractkit/chainlink/v2/core/bridges/mocks"
 	"github.com/smartcontractkit/chainlink/v2/core/internal/cltest"
 	"github.com/smartcontractkit/chainlink/v2/core/internal/testutils/configtest"
 	clhttptest "github.com/smartcontractkit/chainlink/v2/core/internal/testutils/httptest"
@@ -423,6 +425,112 @@ func TestBridgeTask_UsesBridgeConnManagerCacheFallback(t *testing.T) {
 	assert.True(t, btelem2.LocalCacheHit)
 	// The cache-fallback body is served from the bridge cache persisted above.
 	assert.JSONEq(t, string(cachedResponse), string(btelem2.ResponseData))
+}
+
+// TestBridgeTask_CacheDisabledSkipsBridgeCache verifies that a bridge task under an
+// in-memory (synthetic) spec performs no bridge cache read or write, even with a
+// cache TTL set.
+func TestBridgeTask_CacheDisabledSkipsBridgeCache(t *testing.T) {
+	t.Parallel()
+
+	cfg := configtest.NewTestGeneralConfig(t)
+
+	s1 := httptest.NewServer(fakeStringResponder(t, `{"data":{"result":"9700"}}`))
+	defer s1.Close()
+	feedURL, err := url.ParseRequestURI(s1.URL)
+	require.NoError(t, err)
+
+	orm := bridgesmocks.NewORM(t)
+	orm.On("FindBridge", mock.Anything, mock.Anything).Return(bridges.BridgeType{
+		Name: "testbridge",
+		URL:  models.WebURL(*feedURL),
+	}, nil)
+
+	task := pipeline.BridgeTask{
+		BaseTask:    pipeline.NewBaseTask(0, "ds1", nil, nil, 0),
+		Name:        "testbridge",
+		RequestData: btcUSDPairing,
+		CacheTTL:    "30s",
+	}
+	c := clhttptest.NewTestLocalOnlyHTTPClient()
+	task.HelperSetDependencies(cfg.JobPipeline(), cfg.WebServer(), orm, 1, uuid.UUID{}, c)
+	pipeline.TestingSetBridgeCacheDisabled(&task, true)
+
+	result, runInfo := task.Run(t.Context(), logger.TestLogger(t), pipeline.NewVarsFrom(nil), nil)
+	require.NoError(t, result.Error)
+	require.False(t, runInfo.IsRetryable)
+
+	orm.AssertNotCalled(t, "UpsertBridgeResponse", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	orm.AssertNotCalled(t, "GetCachedResponse", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+// TestBridgeTask_NonPositiveSpecIDSkipsCacheUpsert verifies the defensive guard: a
+// bridge task with a non-positive spec ID does not write to the bridge cache.
+func TestBridgeTask_NonPositiveSpecIDSkipsCacheUpsert(t *testing.T) {
+	t.Parallel()
+
+	cfg := configtest.NewTestGeneralConfig(t)
+
+	s1 := httptest.NewServer(fakeStringResponder(t, `{"data":{"result":"9700"}}`))
+	defer s1.Close()
+	feedURL, err := url.ParseRequestURI(s1.URL)
+	require.NoError(t, err)
+
+	orm := bridgesmocks.NewORM(t)
+	orm.On("FindBridge", mock.Anything, mock.Anything).Return(bridges.BridgeType{
+		Name: "testbridge",
+		URL:  models.WebURL(*feedURL),
+	}, nil)
+
+	task := pipeline.BridgeTask{
+		BaseTask:    pipeline.NewBaseTask(0, "ds1", nil, nil, 0),
+		Name:        "testbridge",
+		RequestData: btcUSDPairing,
+		CacheTTL:    "30s",
+	}
+	c := clhttptest.NewTestLocalOnlyHTTPClient()
+	task.HelperSetDependencies(cfg.JobPipeline(), cfg.WebServer(), orm, 0, uuid.UUID{}, c)
+
+	result, runInfo := task.Run(t.Context(), logger.TestLogger(t), pipeline.NewVarsFrom(nil), nil)
+	require.NoError(t, result.Error)
+	require.False(t, runInfo.IsRetryable)
+
+	orm.AssertNotCalled(t, "UpsertBridgeResponse", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+// TestBridgeTask_NormalSpecUpsertsBridgeCache is a regression guard: a normal spec
+// with a cache TTL still writes to the bridge cache.
+func TestBridgeTask_NormalSpecUpsertsBridgeCache(t *testing.T) {
+	t.Parallel()
+
+	cfg := configtest.NewTestGeneralConfig(t)
+
+	s1 := httptest.NewServer(fakeStringResponder(t, `{"data":{"result":"9700"}}`))
+	defer s1.Close()
+	feedURL, err := url.ParseRequestURI(s1.URL)
+	require.NoError(t, err)
+
+	orm := bridgesmocks.NewORM(t)
+	orm.On("FindBridge", mock.Anything, mock.Anything).Return(bridges.BridgeType{
+		Name: "testbridge",
+		URL:  models.WebURL(*feedURL),
+	}, nil)
+	orm.On("UpsertBridgeResponse", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+
+	task := pipeline.BridgeTask{
+		BaseTask:    pipeline.NewBaseTask(0, "ds1", nil, nil, 0),
+		Name:        "testbridge",
+		RequestData: btcUSDPairing,
+		CacheTTL:    "30s",
+	}
+	c := clhttptest.NewTestLocalOnlyHTTPClient()
+	task.HelperSetDependencies(cfg.JobPipeline(), cfg.WebServer(), orm, 7, uuid.UUID{}, c)
+
+	result, runInfo := task.Run(t.Context(), logger.TestLogger(t), pipeline.NewVarsFrom(nil), nil)
+	require.NoError(t, result.Error)
+	require.False(t, runInfo.IsRetryable)
+
+	orm.AssertCalled(t, "UpsertBridgeResponse", mock.Anything, "ds1", int32(7), mock.Anything)
 }
 
 func TestBridgeTask_HandlesIntermittentFailure(t *testing.T) {

@@ -51,6 +51,12 @@ func (t *BridgeTask) HelperSetBridgeConnManager(bridgeConnManager bridgeconn.Bri
 	t.bridgeConnManager = bridgeConnManager
 }
 
+// TestingSetBridgeCacheDisabled toggles the bridge task's cache-disabled flag for
+// tests in external test packages (e.g. pipeline_test).
+func TestingSetBridgeCacheDisabled(t *BridgeTask, disabled bool) {
+	t.cacheDisabled = disabled
+}
+
 func (t *HTTPTask) HelperSetDependencies(config Config, restrictedHTTPClient, unrestrictedHTTPClient *http.Client) {
 	t.config = config
 	t.httpClient = restrictedHTTPClient
