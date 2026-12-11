@@ -441,3 +441,18 @@ func TestUserMetricUnsupportedTypeRejected(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported user metric type")
 }
+
+func TestExecutionEnded(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, executionEnded(t.Context()))
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.True(t, executionEnded(cancelled))
+
+	timedOut, cancelTimeout := context.WithTimeout(t.Context(), 0)
+	defer cancelTimeout()
+	<-timedOut.Done()
+	assert.False(t, executionEnded(timedOut), "execution timeouts must still count as capability failures")
+}
