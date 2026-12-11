@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	CronCmd   = "cron"
-	CronV2Cmd = "cronv2"
+	CronCmd                  = "cron"
+	CronV2Cmd                = "cronv2"
+	ConfidentialHTTPCmd      = "confidential-http"
+	ConfidentialWorkflowsCmd = "confidential-workflows"
 )
 
 // WARNING: Hacky and brittle - used during the current std-capability transition to map
@@ -79,6 +81,10 @@ func GetCapabilityIDFromCommand(command string, config string) string {
 		return "http-trigger@1.0.0-alpha"
 	case "http_action":
 		return "http-actions@1.0.0-alpha" // plural "actions"
+	case ConfidentialHTTPCmd:
+		return "confidential-http@1.0.0-alpha"
+	case ConfidentialWorkflowsCmd:
+		return "confidential-workflows@1.0.0-alpha"
 	case "mock":
 		return "mock@1.0.0"
 	default:
@@ -111,6 +117,10 @@ func GetCommandFromCapabilityID(capabilityID string) string {
 		return "http_trigger"
 	case strings.HasPrefix(capabilityID, "http-actions"):
 		return "http_action"
+	case strings.HasPrefix(capabilityID, "confidential-http@"):
+		return ConfidentialHTTPCmd
+	case strings.HasPrefix(capabilityID, "confidential-workflows@"):
+		return ConfidentialWorkflowsCmd
 	case strings.HasPrefix(capabilityID, "mock"):
 		return "mock"
 	default:

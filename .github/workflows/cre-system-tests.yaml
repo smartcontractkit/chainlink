@@ -330,8 +330,11 @@ jobs:
             "${{ secrets.AWS_ACCOUNT_ID_PROD }}.dkr.ecr.${{ secrets.QA_AWS_REGION
             }}.amazonaws.com/job-distributor:0.28.0"
           chainlink-image: "${{ env.CHAINLINK_IMAGE_FULL }}"
+          # v1.0.6: PublishBatchNoAck + domain-header propagation (CTF #2890).
+          # Required by Test_CRE_TelemetryManagerDomainEmitters; backward compatible
+          # for all other suites (Publish/PublishBatch behavior unchanged).
           chip-router-image: "${{ secrets.QA_AWS_ACCOUNT_NUMBER }}.dkr.ecr.${{
-            secrets.QA_AWS_REGION }}.amazonaws.com/local-cre-chip-router:v1.0.1"
+            secrets.QA_AWS_REGION }}.amazonaws.com/local-cre-chip-router:v1.0.6"
           ctf-configs: ${{ matrix.tests.configs }}
           # The confidential workflows tests start enclaves on the harness's
           # default ports; the gateway needs them allowlisted to reach them.

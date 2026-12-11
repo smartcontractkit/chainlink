@@ -171,6 +171,32 @@ func Test_CRE_V2_Stellar_Suite(t *testing.T) {}
 	assert.Equal(t, "configs/workflow-gateway-capabilities-don-vault-stall-purge.toml", bucketBVault.Configs)
 }
 
+func TestBuildCRESmokeMatrix_TelemetryTopology(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "smoke_test.go")
+	content := `package smoke_test
+
+import "testing"
+
+func Test_CRE_TelemetryManagerDomainEmitters(t *testing.T) {}
+`
+	require.NoError(t, os.WriteFile(testFile, []byte(content), 0o600))
+
+	res, err := matrix.BuildCRESmokeMatrix(context.Background(), matrix.CRESmokeOptions{
+		Dir:        tmpDir,
+		RunID:      "123456",
+		RunAttempt: "1",
+		SpotFlag:   "spot=co",
+	})
+	require.NoError(t, err)
+	require.Len(t, res, 1)
+	assert.Equal(t, "Test_CRE_TelemetryManagerDomainEmitters", res[0].TestName)
+	assert.Equal(t, "workflow-gateway-capabilities", res[0].Topology)
+	assert.Equal(t, "configs/workflow-gateway-capabilities-don-telemetry-domains.toml", res[0].Configs)
+}
+
 func TestBuildCRESmokeMatrix_MissingRunID(t *testing.T) {
 	t.Parallel()
 
