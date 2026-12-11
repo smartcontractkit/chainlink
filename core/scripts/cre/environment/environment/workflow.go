@@ -39,6 +39,7 @@ func workflowCmds() *cobra.Command {
 	workflowCmd.AddCommand(deleteAllWorkflowsCmd())
 	workflowCmd.AddCommand(compileWorkflowCmd())
 	workflowCmd.AddCommand(deployWorkflowCmd())
+	workflowCmd.AddCommand(httpTriggerWorkflowCmd())
 
 	return workflowCmd
 }
