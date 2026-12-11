@@ -97,7 +97,7 @@ plugins:
 
   capability-solana:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/solana"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "7b5a1ddbf84bb46200b21232347134f56bfc5c62"
       installPath: "."
 
   capability-aptos:
