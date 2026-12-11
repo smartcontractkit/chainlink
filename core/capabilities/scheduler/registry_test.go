@@ -13,28 +13,38 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 )
 
-// The capability adds itself to the registry on Start, as both a trigger and
-// an executable, and removes itself on Close. Remove keeps the registry entry
-// but empties it, so the entry then reports the capability as unavailable.
+// The capability adds the action and the trigger to the registry on Start and
+// removes both on Close. Remove keeps the registry entry but empties it, so
+// the entry then reports the capability as unavailable.
 func TestCapability_RegistryAddOnStartRemoveOnClose(t *testing.T) {
 	ctx := context.Background()
 	lggr := logger.Test(t)
 	reg := registry.NewRegistry(lggr)
-	cap := New(lggr, NewLocalBackend(lggr, clockwork.NewFakeClock(), time.Second))
+	clock := clockwork.NewFakeClock()
+	cap := New(lggr, NewLocalBackend(lggr, clock, time.Second, DefaultStateConfig()), Options{Clock: clock})
 	cap.SetRegistry(reg)
 
 	require.NoError(t, cap.Start(ctx))
-	_, err := reg.GetTrigger(ctx, CapabilityID)
+	_, err := reg.GetExecutable(ctx, SchedulerID)
 	require.NoError(t, err)
-	_, err = reg.GetExecutable(ctx, CapabilityID)
+	_, err = reg.GetTrigger(ctx, ScheduledTriggerID)
 	require.NoError(t, err)
 
-	got, err := reg.Get(ctx, CapabilityID)
+	action, err := reg.Get(ctx, SchedulerID)
 	require.NoError(t, err)
-	_, err = got.Info(ctx)
+	trigger, err := reg.Get(ctx, ScheduledTriggerID)
 	require.NoError(t, err)
+	actionInfo, err := action.Info(ctx)
+	require.NoError(t, err)
+	triggerInfo, err := trigger.Info(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, SchedulerID, actionInfo.ID)
+	assert.Equal(t, ScheduledTriggerID, triggerInfo.ID)
+	assert.NotEqual(t, actionInfo.Description, triggerInfo.Description)
 
 	require.NoError(t, cap.Close())
-	_, err = got.Info(ctx)
+	_, err = action.Info(ctx)
+	assert.ErrorContains(t, err, "capability unavailable")
+	_, err = trigger.Info(ctx)
 	assert.ErrorContains(t, err, "capability unavailable")
 }

@@ -4,19 +4,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // Storage layout:
 //
-//	sch/<id>        one schedule, JSON encoded
-//	due/<minute>    JSON list of schedule IDs whose next due time falls in that minute
+//	sch/<id>        one schedule, JSON encoded. It stays after the schedule ends, with its terminal status
+//	due/<minute>    JSON list of schedule IDs whose next event falls in that minute
+//	org/<org>       the org's count of non-terminal schedules, as a decimal string
 //	cursor          the last fully processed minute, as RFC3339
 
 const (
 	schPrefix    = "sch/"
 	duePrefix    = "due/"
+	orgPrefix    = "org/"
 	cursorKey    = "cursor"
 	minuteLayout = time.RFC3339 // minutes are stored truncated, so seconds are always zero
 )
@@ -25,17 +28,19 @@ func schKey(id string) string { return schPrefix + id }
 
 func dueKey(minute time.Time) string { return duePrefix + minute.UTC().Format(minuteLayout) }
 
+func orgKey(org string) string { return orgPrefix + org }
+
 // minuteOf truncates t to its minute, in UTC.
 func minuteOf(t time.Time) time.Time {
 	return t.UTC().Truncate(time.Minute)
 }
 
-// Transition runs one scheduling round over kv: it applies the requests in
-// order, fires every schedule whose latest due time is at or before now, and
+// Transition runs one scheduling round over kv. It applies the requests in
+// order, handles every schedule whose next event is at or before now, and
 // moves the cursor. It is pure with respect to its inputs, so every node that
-// runs it over the same state with the same requests and now gets the same
-// outcome.
-func Transition(kv KV, requests []Request, now time.Time) (Outcome, error) {
+// runs it over the same state with the same config, requests and now gets the
+// same outcome.
+func Transition(kv KV, cfg Config, requests []Request, now time.Time) (Outcome, error) {
 	var out Outcome
 
 	// The first minute this round reads is cursor+1, or now's minute on the
@@ -50,18 +55,19 @@ func Transition(kv KV, requests []Request, now time.Time) (Outcome, error) {
 		from = cursor.Add(time.Minute)
 	}
 
-	// 1. Apply requests in the given order.
+	// 1. Apply requests in the given order. A Cancel or MarkSuccess in the same
+	// round as a due time wins, because the walk below skips terminal schedules.
 	for _, req := range requests {
-		res, err := applyRequest(kv, req, from)
+		res, err := applyRequest(kv, cfg, req, from, now)
 		if err != nil {
 			return Outcome{}, err
 		}
 		out.Results = append(out.Results, res)
 	}
 
-	// 2. Walk the buckets from the first unread minute to now's minute. Fire
-	// each due schedule once at its latest due time, then re-bucket it or
-	// delete it. Stale IDs left in buckets by deletes are skipped.
+	// 2. Walk the buckets from the first unread minute to now's minute. Handle
+	// each schedule once, then re-bucket it or drop it from the buckets when it
+	// ends. IDs of schedules that ended in the meantime are skipped.
 	//
 	// Each bucket is read when it is processed, not up front. A schedule that
 	// fires from an earlier bucket can move into a later one in this same
@@ -80,43 +86,43 @@ func Transition(kv KV, requests []Request, now time.Time) (Outcome, error) {
 				return Outcome{}, err
 			}
 			if raw == nil {
-				// Stale ID, the schedule was cancelled, completed or exhausted.
 				continue
 			}
 			s, err := decodeSchedule(raw)
 			if err != nil {
 				return Outcome{}, fmt.Errorf("corrupt schedule %q: %w", id, err)
 			}
-			fireNumber, due, ok := latestDue(s, now)
-			if !ok || fireNumber < s.NextFire {
-				// Not due yet. Keep the ID if this bucket still holds its next due time.
-				if minuteOf(dueTime(s, s.NextFire)).Equal(minute) {
-					kept = append(kept, id)
-				}
+			if s.Status.Terminal() {
+				// Ended by a request after it was bucketed.
 				continue
 			}
-			s.NextFire = fireNumber + 1
-			out.Firings = append(out.Firings, Firing{Schedule: s, FireNumber: fireNumber, Due: due})
-			if exhausted(s, fireNumber) {
-				if err := kv.Delete([]byte(schKey(id))); err != nil {
+			firing, changed := step(&s, now)
+			if firing != nil {
+				out.Firings = append(out.Firings, *firing)
+			}
+			if changed {
+				if err := writeSchedule(kv, s); err != nil {
+					return Outcome{}, err
+				}
+			}
+			if s.Status.Terminal() {
+				if err := addToOrg(kv, s.Org, -1); err != nil {
 					return Outcome{}, err
 				}
 				continue
 			}
-			if err := writeSchedule(kv, s); err != nil {
-				return Outcome{}, err
-			}
-			nextBucket := dueKey(minuteOf(dueTime(s, s.NextFire)))
+			nextBucket := dueKey(minuteOf(nextEventTime(s)))
 			if nextBucket == key {
 				kept = append(kept, id)
-			} else {
+			} else if changed {
 				if err := addToBucket(kv, nextBucket, id); err != nil {
 					return Outcome{}, err
 				}
 			}
+			// Unchanged and in another bucket: that bucket already holds it.
 		}
 		// 3. Rewrite or delete the processed bucket. The current minute's bucket
-		// is read again next round, because it can still hold later due times.
+		// is read again next round, because it can still hold later events.
 		if len(kept) == 0 {
 			if err := kv.Delete([]byte(key)); err != nil {
 				return Outcome{}, err
@@ -138,47 +144,107 @@ func Transition(kv KV, requests []Request, now time.Time) (Outcome, error) {
 	return out, nil
 }
 
+// step moves a non-terminal schedule forward to now. It returns the firing it
+// produced, if any, and whether s changed.
+func step(s *Schedule, now time.Time) (*Firing, bool) {
+	if s.Kind == OneTime {
+		if now.Before(s.Start) {
+			return nil, false
+		}
+		f := &Firing{FireNumber: 1, Due: s.Start, Status: FireFired}
+		s.NextFire = 2
+		end(s, Fired, now)
+		f.Schedule = *s
+		return f, true
+	}
+
+	if endReached(*s, now) {
+		// Past the end, only the end matters. Regular due times missed on the
+		// way are not fired.
+		if !s.TerminateOnSuccess {
+			end(s, Fired, now)
+			return nil, true
+		}
+		f := &Firing{FireNumber: lastRegularFire(*s) + 1, Due: s.End, Status: FireConditionNeverMet}
+		s.NextFire = f.FireNumber + 1
+		end(s, ConditionNeverMet, now)
+		f.Schedule = *s
+		return f, true
+	}
+
+	fireNumber, due, ok := latestDue(*s, now)
+	if !ok || fireNumber < s.NextFire {
+		return nil, false
+	}
+	s.NextFire = fireNumber + 1
+	s.Status = Active
+	return &Firing{Schedule: *s, FireNumber: fireNumber, Due: due, Status: FireFired}, true
+}
+
+// end moves s to a terminal status.
+func end(s *Schedule, status Status, now time.Time) {
+	s.Status = status
+	s.EndedAt = now
+}
+
 // applyRequest applies one request. firstUnread is the earliest minute this
-// round reads. A new schedule whose first due time is before it goes in that
-// minute's bucket instead, so it is read this round and fires at its latest due
-// time. Otherwise its bucket would never be read again.
-func applyRequest(kv KV, req Request, firstUnread time.Time) (Result, error) {
+// round reads. A new schedule whose next event is before it goes in that
+// minute's bucket instead, so it is read this round. Otherwise its bucket would
+// never be read again.
+func applyRequest(kv KV, cfg Config, req Request, firstUnread, now time.Time) (Result, error) {
 	switch req.Kind {
 	case Create:
 		if req.Schedule == nil {
-			return Result{RequestID: req.ID, Reason: "missing schedule"}, nil
+			return Result{RequestID: req.ID, Code: InvalidRequest, Detail: "missing schedule"}, nil
 		}
 		existing, err := kv.Read([]byte(schKey(req.ID)))
 		if err != nil {
 			return Result{}, err
 		}
 		if existing != nil {
-			// Retried create: the ID is the idempotency key.
-			return Result{RequestID: req.ID, Accepted: true}, nil
+			// Retried create: the ID is the idempotency key. This holds for a
+			// schedule that already ended too.
+			return Result{RequestID: req.ID, Code: Accepted}, nil
 		}
 		s := *req.Schedule
 		s.ID = req.ID
-		if s.NextFire == 0 {
-			s.NextFire = 1
+		s.NextFire = 1
+		s.Status = Pending
+		s.EndedAt = time.Time{}
+		if cfg.MaxActivePerOrg > 0 {
+			active, err := readOrg(kv, s.Org)
+			if err != nil {
+				return Result{}, err
+			}
+			if active >= cfg.MaxActivePerOrg {
+				return Result{
+					RequestID: req.ID,
+					Code:      LimitReached,
+					Detail:    fmt.Sprintf("limit=%d active=%d", cfg.MaxActivePerOrg, active),
+				}, nil
+			}
 		}
 		if err := writeSchedule(kv, s); err != nil {
 			return Result{}, err
 		}
-		bucket := minuteOf(dueTime(s, s.NextFire))
+		if err := addToOrg(kv, s.Org, 1); err != nil {
+			return Result{}, err
+		}
+		bucket := minuteOf(nextEventTime(s))
 		if bucket.Before(firstUnread) {
 			bucket = firstUnread
 		}
 		if err := addToBucket(kv, dueKey(bucket), s.ID); err != nil {
 			return Result{}, err
 		}
-		return Result{RequestID: req.ID, Accepted: true}, nil
-	case Cancel, Complete:
+		return Result{RequestID: req.ID, Code: Accepted}, nil
+	case Cancel, MarkSuccess:
 		existing, err := kv.Read([]byte(schKey(req.ID)))
 		if err != nil {
 			return Result{}, err
 		}
 		if existing == nil {
-			return Result{RequestID: req.ID, Reason: "schedule not found"}, nil
+			return Result{RequestID: req.ID, Code: NotFound, Detail: "schedule not found"}, nil
 		}
 		s, err := decodeSchedule(existing)
 		if err != nil {
@@ -187,17 +253,63 @@ func applyRequest(kv KV, req Request, firstUnread time.Time) (Result, error) {
 		if s.Owner != req.Owner || s.Name != req.Name {
 			// Another workflow's schedule. Answer as if it did not exist, so
 			// the caller learns nothing about it.
-			return Result{RequestID: req.ID, Reason: "schedule not found"}, nil
+			return Result{RequestID: req.ID, Code: NotFound, Detail: "schedule not found"}, nil
 		}
-		if err := kv.Delete([]byte(schKey(req.ID))); err != nil {
+		if s.Status.Terminal() {
+			return Result{RequestID: req.ID, Code: InvalidState, Detail: "schedule is " + s.Status.String()}, nil
+		}
+		next := Cancelled
+		if req.Kind == MarkSuccess {
+			if s.Kind != Interval || !s.TerminateOnSuccess || s.Status != Active {
+				return Result{
+					RequestID: req.ID,
+					Code:      InvalidState,
+					Detail: fmt.Sprintf("only an active interval schedule with terminate_on_success can be marked successful, schedule is %s %s terminate_on_success=%t",
+						s.Status, s.Kind, s.TerminateOnSuccess),
+				}, nil
+			}
+			next = Success
+		}
+		end(&s, next, now)
+		if err := writeSchedule(kv, s); err != nil {
 			return Result{}, err
 		}
-		// The ID stays in its due/ bucket and is skipped when read, so a delete
-		// is one key.
-		return Result{RequestID: req.ID, Accepted: true}, nil
+		if err := addToOrg(kv, s.Org, -1); err != nil {
+			return Result{}, err
+		}
+		// The ID stays in its due/ bucket and is skipped when read.
+		return Result{RequestID: req.ID, Code: Accepted}, nil
 	default:
-		return Result{RequestID: req.ID, Reason: "unknown request kind"}, nil
+		return Result{RequestID: req.ID, Code: InvalidRequest, Detail: "unknown request kind"}, nil
 	}
+}
+
+func readOrg(kv KV, org string) (int, error) {
+	raw, err := kv.Read([]byte(orgKey(org)))
+	if err != nil {
+		return 0, err
+	}
+	if raw == nil {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(string(raw))
+	if err != nil {
+		return 0, fmt.Errorf("corrupt org count %q: %w", org, err)
+	}
+	return n, nil
+}
+
+// addToOrg adds delta to the org's active count. The key is deleted at zero.
+func addToOrg(kv KV, org string, delta int) error {
+	n, err := readOrg(kv, org)
+	if err != nil {
+		return err
+	}
+	n += delta
+	if n <= 0 {
+		return kv.Delete([]byte(orgKey(org)))
+	}
+	return kv.Write([]byte(orgKey(org)), []byte(strconv.Itoa(n)))
 }
 
 func readCursor(kv KV) (time.Time, error) {
@@ -299,3 +411,11 @@ func KeyForBucket(minute time.Time) string { return dueKey(minuteOf(minute)) }
 
 // IsDueKey reports whether key is a due/ bucket, for tests.
 func IsDueKey(key string) bool { return strings.HasPrefix(key, duePrefix) }
+
+// ActiveInOrg returns the org's count of non-terminal schedules, for tests and debugging.
+func ActiveInOrg(kv KV, org string) (int, error) {
+	return readOrg(kv, org)
+}
+
+// IsOrgKey reports whether key is an org/ counter, for tests.
+func IsOrgKey(key string) bool { return strings.HasPrefix(key, orgPrefix) }

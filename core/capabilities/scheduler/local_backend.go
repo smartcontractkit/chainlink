@@ -23,6 +23,7 @@ type localBackend struct {
 	lggr          logger.Logger
 	clock         clockwork.Clock
 	roundInterval time.Duration
+	cfg           state.Config
 
 	kv      *state.MemoryKV
 	firings chan state.Firing
@@ -46,11 +47,12 @@ type submitResult struct {
 	err error
 }
 
-func NewLocalBackend(lggr logger.Logger, clock clockwork.Clock, roundInterval time.Duration) Backend {
+func NewLocalBackend(lggr logger.Logger, clock clockwork.Clock, roundInterval time.Duration, cfg state.Config) Backend {
 	return &localBackend{
 		lggr:          logger.Named(lggr, "SchedulerLocalBackend"),
 		clock:         clock,
 		roundInterval: roundInterval,
+		cfg:           cfg,
 		kv:            state.NewMemoryKV(),
 		firings:       make(chan state.Firing, 64),
 		stopCh:        make(chan struct{}),
@@ -126,7 +128,7 @@ func (b *localBackend) round() {
 	b.pending = nil
 	b.mu.Unlock()
 
-	outcome, err := state.Transition(b.kv, requestsOf(pending), b.clock.Now())
+	outcome, err := state.Transition(b.kv, b.cfg, requestsOf(pending), b.clock.Now())
 	if err != nil {
 		b.lggr.Errorw("scheduler round failed", "err", err)
 		for _, p := range pending {

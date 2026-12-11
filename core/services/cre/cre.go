@@ -251,8 +251,10 @@ func (s *Services) newSubservices(
 
 	if cfg.CRE().Scheduler().Enabled() {
 		clock := clockwork.NewRealClock()
-		schedulerCap := scheduler.New(lggr, scheduler.NewLocalBackend(lggr, clock, time.Second))
-		// newSubservices has no ctx, so the capability adds its server wrapper
+		schedulerCap := scheduler.New(lggr,
+			scheduler.NewLocalBackend(lggr, clock, time.Second, scheduler.DefaultStateConfig()),
+			scheduler.Options{Clock: clock})
+		// newSubservices has no ctx, so the capability adds its server wrappers
 		// to the registry on Start.
 		schedulerCap.SetRegistry(opts.CapabilitiesRegistry)
 		srvs = append(srvs, schedulerCap)

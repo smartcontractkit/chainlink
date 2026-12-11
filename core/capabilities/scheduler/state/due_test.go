@@ -12,19 +12,24 @@ var dueStart = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 func TestLatestDue(t *testing.T) {
 	recurring := Schedule{
 		ID:       "s",
+		Kind:     Interval,
 		Start:    dueStart,
 		Interval: 30 * time.Second,
 	}
-	oneOff := Schedule{
+	oneTime := Schedule{
 		ID:    "s",
+		Kind:  OneTime,
 		Start: dueStart,
 	}
 	withEnd := Schedule{
 		ID:       "s",
+		Kind:     Interval,
 		Start:    dueStart,
 		Interval: 30 * time.Second,
-		End:      dueStart.Add(90 * time.Second), // last due time is +90 s
+		End:      dueStart.Add(100 * time.Second), // last regular due time is +90 s
 	}
+	endOnDueTime := withEnd
+	endOnDueTime.End = dueStart.Add(90 * time.Second) // +90 s is not before End, so the last is +60 s
 
 	tests := []struct {
 		name     string
@@ -65,7 +70,7 @@ func TestLatestDue(t *testing.T) {
 			wantOK:   true,
 		},
 		{
-			name:     "after end",
+			name:     "after end, capped at the last due time before end",
 			s:        withEnd,
 			now:      dueStart.Add(10 * time.Minute),
 			wantFire: 4,
@@ -73,14 +78,22 @@ func TestLatestDue(t *testing.T) {
 			wantOK:   true,
 		},
 		{
-			name:   "one-off before start",
-			s:      oneOff,
+			name:     "end on a due time, that due time is not regular",
+			s:        endOnDueTime,
+			now:      dueStart.Add(10 * time.Minute),
+			wantFire: 3,
+			wantDue:  dueStart.Add(60 * time.Second),
+			wantOK:   true,
+		},
+		{
+			name:   "one-time before start",
+			s:      oneTime,
 			now:    dueStart.Add(-time.Second),
 			wantOK: false,
 		},
 		{
-			name:     "one-off after start",
-			s:        oneOff,
+			name:     "one-time after start",
+			s:        oneTime,
 			now:      dueStart.Add(time.Hour),
 			wantFire: 1,
 			wantDue:  dueStart,
@@ -100,14 +113,29 @@ func TestLatestDue(t *testing.T) {
 	}
 }
 
-func TestExhausted(t *testing.T) {
-	oneOff := Schedule{ID: "s", Start: dueStart}
-	assert.True(t, exhausted(oneOff, 1))
+func TestLastRegularFire(t *testing.T) {
+	s := Schedule{Kind: Interval, Start: dueStart, Interval: 30 * time.Second}
 
-	recurring := Schedule{ID: "s", Start: dueStart, Interval: 30 * time.Second}
-	assert.False(t, exhausted(recurring, 100))
+	s.End = dueStart.Add(100 * time.Second)
+	assert.Equal(t, uint64(4), lastRegularFire(s)) // +0, +30, +60, +90
 
-	withEnd := Schedule{ID: "s", Start: dueStart, Interval: 30 * time.Second, End: dueStart.Add(90 * time.Second)}
-	assert.False(t, exhausted(withEnd, 3)) // fire 4 at +90 s is still due, at End
-	assert.True(t, exhausted(withEnd, 4))  // fire 5 at +120 s is after End
+	s.End = dueStart.Add(90 * time.Second)
+	assert.Equal(t, uint64(3), lastRegularFire(s)) // +90 is not before End
+
+	s.End = dueStart.Add(time.Second)
+	assert.Equal(t, uint64(1), lastRegularFire(s)) // only Start
+}
+
+func TestNextEventTime(t *testing.T) {
+	oneTime := Schedule{Kind: OneTime, Start: dueStart, NextFire: 1}
+	assert.Equal(t, dueStart, nextEventTime(oneTime))
+
+	recurring := Schedule{Kind: Interval, Start: dueStart, Interval: 30 * time.Second, NextFire: 3}
+	assert.Equal(t, dueStart.Add(60*time.Second), nextEventTime(recurring))
+
+	withEnd := recurring
+	withEnd.End = dueStart.Add(90 * time.Second)
+	assert.Equal(t, dueStart.Add(60*time.Second), nextEventTime(withEnd), "fire 3 is still before End")
+	withEnd.NextFire = 4
+	assert.Equal(t, withEnd.End, nextEventTime(withEnd), "no regular due time left, End is next")
 }

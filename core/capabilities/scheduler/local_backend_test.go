@@ -16,11 +16,11 @@ import (
 func TestLocalBackend_SubmitWaitsForRound(t *testing.T) {
 	lggr := logger.Test(t)
 	clock := clockwork.NewFakeClock()
-	lb := NewLocalBackend(lggr, clock, time.Second).(*localBackend)
+	lb := NewLocalBackend(lggr, clock, time.Second, DefaultStateConfig()).(*localBackend)
 	require.NoError(t, lb.Start(t.Context()))
 	defer func() { _ = lb.Close() }()
 
-	s := &state.Schedule{ID: "a", Owner: "o", Name: "w", Target: "tick", Start: clock.Now(), NextFire: 1}
+	s := &state.Schedule{ID: "a", Owner: "o", Name: "w", Org: "org", Callback: "tick", Kind: state.OneTime, Start: clock.Now()}
 
 	type submitOut struct {
 		res state.Result
@@ -51,7 +51,7 @@ func TestLocalBackend_SubmitWaitsForRound(t *testing.T) {
 	select {
 	case out := <-done:
 		require.NoError(t, out.err)
-		assert.True(t, out.res.Accepted)
+		assert.Equal(t, state.Accepted, out.res.Code)
 	case <-time.After(5 * time.Second):
 		t.Fatal("Submit did not return after the round")
 	}
@@ -60,7 +60,7 @@ func TestLocalBackend_SubmitWaitsForRound(t *testing.T) {
 func TestLocalBackend_SubmitContextCancelled(t *testing.T) {
 	lggr := logger.Test(t)
 	clock := clockwork.NewFakeClock()
-	lb := NewLocalBackend(lggr, clock, time.Second).(*localBackend)
+	lb := NewLocalBackend(lggr, clock, time.Second, DefaultStateConfig()).(*localBackend)
 	require.NoError(t, lb.Start(t.Context()))
 	defer func() { _ = lb.Close() }()
 

@@ -10,13 +10,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jonboulle/clockwork"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
-	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/scheduler/workflow"
-	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/scheduler/workflow/server"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/scheduler/workflowscheduled"
+	triggerserver "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/scheduler/workflowscheduled/server"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/scheduler/workflowscheduler"
+	actionserver "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/scheduler/workflowscheduler/server"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
@@ -24,31 +27,84 @@ import (
 )
 
 const (
-	// CapabilityID is the ID the engine finds the scheduler under.
-	CapabilityID = server.SchedulerID
+	// SchedulerID is the ID of the action capability with Schedule, Cancel and MarkSuccess.
+	SchedulerID = actionserver.SchedulerID
+	// ScheduledTriggerID is the ID of the trigger capability that runs a callback when a schedule fires.
+	ScheduledTriggerID = triggerserver.ScheduledTriggerID
 
-	minInterval    = 30 * time.Second
-	maxPayloadSize = 4 * 1024
+	DefaultMinInterval     = time.Minute
+	DefaultMaxParamsBytes  = 10 * 1024
+	DefaultMaxStartDelay   = 7 * 24 * time.Hour
+	DefaultMaxActivePerOrg = 1000
 
-	// registrationBuffer bounds the queued firings per OnSchedule registration.
+	// registrationBuffer bounds the queued firings per trigger registration.
 	registrationBuffer = 64
 )
 
-var _ server.SchedulerCapability = (*Capability)(nil)
+// Detail prefixes of the scheduler errors. Each error message starts with one,
+// so the SDK can tell the kinds apart.
+const (
+	detailCallbackNotRegistered = "schedule.callback.not_registered"
+	detailRequestInvalid        = "schedule.request.invalid"
+	detailDelayRange            = "schedule.request.delay_range"
+	detailPayloadSize           = "schedule.request.payload_size"
+	detailLimitReached          = "schedule.limit.reached"
+	detailInvalidState          = "schedule.invalid_state"
+	detailNotFound              = "schedule.not_found"
+	detailInternal              = "schedule.internal"
+)
 
-// Capability implements server.SchedulerCapability on top of a Backend.
+var (
+	_ actionserver.SchedulerCapability         = (*Capability)(nil)
+	_ triggerserver.ScheduledTriggerCapability = (*scheduledTrigger)(nil)
+)
+
+// Options holds the scheduler limits. Zero values fall back to the defaults.
+type Options struct {
+	MinInterval    time.Duration
+	MaxParamsBytes int
+	MaxStartDelay  time.Duration
+	// Clock is the reference time for MaxStartDelay when a request has no
+	// execution timestamp.
+	Clock clockwork.Clock
+}
+
+func (o Options) withDefaults() Options {
+	if o.MinInterval <= 0 {
+		o.MinInterval = DefaultMinInterval
+	}
+	if o.MaxParamsBytes <= 0 {
+		o.MaxParamsBytes = DefaultMaxParamsBytes
+	}
+	if o.MaxStartDelay <= 0 {
+		o.MaxStartDelay = DefaultMaxStartDelay
+	}
+	if o.Clock == nil {
+		o.Clock = clockwork.NewRealClock()
+	}
+	return o
+}
+
+// DefaultStateConfig returns the state limits the scheduler runs with.
+func DefaultStateConfig() state.Config {
+	return state.Config{MaxActivePerOrg: DefaultMaxActivePerOrg}
+}
+
+// Capability serves workflow-scheduler@1.0.0 and workflow-scheduled-trigger@1.0.0
+// on top of a Backend. It owns the lifecycle of both.
 type Capability struct {
 	services.StateMachine
 
 	lggr    logger.Logger
 	backend Backend
+	opts    Options
 
-	// registry, when set, is where the capability adds itself on Start.
+	// registry, when set, is where the capability adds both servers on Start.
 	registry registry.CapabilitiesRegistryBase
 
 	// registrations are keyed by trigger ID. Several can share an owner,
-	// workflow name and target, when a workflow has more than one handler for
-	// the same target. Each firing goes to all of them.
+	// workflow name and callback, when a workflow has more than one handler for
+	// the same callback. Each firing goes to all of them.
 	mu            sync.Mutex
 	registrations map[string]*registration
 
@@ -57,108 +113,231 @@ type Capability struct {
 }
 
 type registrationKey struct {
-	owner, name, target string
+	owner, name, callback string
 }
 
 type registration struct {
 	key registrationKey
-	ch  chan capabilities.TriggerAndId[*workflow.Payload]
+	ch  chan capabilities.TriggerAndId[*workflowscheduled.ScheduledExecutionContext]
 }
 
-func New(lggr logger.Logger, backend Backend) *Capability {
+func New(lggr logger.Logger, backend Backend, opts Options) *Capability {
 	return &Capability{
 		lggr:          logger.Named(lggr, "SchedulerCapability"),
 		backend:       backend,
+		opts:          opts.withDefaults(),
 		registrations: make(map[string]*registration),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
 	}
 }
 
-// SetRegistry makes the capability add its server wrapper to the registry on
-// Start and remove it on Close.
+// SetRegistry makes the capability add both servers to the registry on Start
+// and remove them on Close.
 func (c *Capability) SetRegistry(r registry.CapabilitiesRegistryBase) {
 	c.registry = r
 }
 
-func (c *Capability) Schedule(ctx context.Context, metadata capabilities.RequestMetadata, input *workflow.ScheduleRequest) (*capabilities.ResponseAndMetadata[*workflow.ScheduleResponse], caperrors.Error) {
-	if err := validateScheduleRequest(input); err != nil {
-		return nil, caperrors.NewPublicUserError(err, caperrors.InvalidArgument)
+func rejectf(detail string, code caperrors.ErrorCode, format string, args ...any) caperrors.Error {
+	msg := detail
+	if format != "" {
+		msg += ": " + fmt.Sprintf(format, args...)
+	}
+	return caperrors.NewPublicUserError(errors.New(msg), code)
+}
+
+func internalError(err error) caperrors.Error {
+	return caperrors.NewPrivateSystemError(fmt.Errorf("%s: %w", detailInternal, err), caperrors.Internal)
+}
+
+func (c *Capability) Schedule(ctx context.Context, md capabilities.RequestMetadata, input *workflowscheduler.ScheduleRequest) (*capabilities.ResponseAndMetadata[*workflowscheduler.ScheduleReply], caperrors.Error) {
+	s, cerr := c.buildSchedule(md, input)
+	if cerr != nil {
+		return nil, cerr
 	}
 
-	id := scheduleID(metadata)
-	s := &state.Schedule{
-		ID:                id,
-		Owner:             metadata.WorkflowOwner,
-		Name:              metadata.WorkflowName,
-		Target:            input.Target,
-		Start:             input.StartTime.AsTime(),
-		Payload:           input.Payload,
-		ParentWorkflowID:  metadata.WorkflowID,
-		ParentExecutionID: metadata.WorkflowExecutionID,
-		NextFire:          1,
-	}
-	if input.Interval != nil {
-		s.Interval = input.Interval.AsDuration()
-	}
-	if input.EndTime != nil {
-		s.End = input.EndTime.AsTime()
-	}
-
-	res, err := c.backend.Submit(ctx, state.Request{ID: id, Kind: state.Create, Schedule: s})
+	res, err := c.backend.Submit(ctx, state.Request{ID: s.ID, Kind: state.Create, Schedule: s})
 	if err != nil {
-		return nil, caperrors.NewPrivateSystemError(fmt.Errorf("schedule request failed to commit: %w", err), caperrors.Unknown)
+		return nil, internalError(fmt.Errorf("schedule request failed to commit: %w", err))
 	}
-	if !res.Accepted {
-		return nil, caperrors.NewPublicUserError(errors.New(res.Reason), caperrors.InvalidArgument)
+	switch res.Code {
+	case state.Accepted:
+	case state.LimitReached:
+		return nil, caperrors.NewPublicSystemError(fmt.Errorf("%s: %s", detailLimitReached, res.Detail), caperrors.ResourceExhausted)
+	default:
+		return nil, internalError(fmt.Errorf("unexpected result %s: %s", res.Code, res.Detail))
 	}
 
 	c.lggr.Infow("schedule created",
-		"scheduleID", id, "target", input.Target,
-		"workflowOwner", metadata.WorkflowOwner, "workflowName", metadata.WorkflowName)
-	return &capabilities.ResponseAndMetadata[*workflow.ScheduleResponse]{
-		Response: &workflow.ScheduleResponse{ScheduleId: id},
+		"scheduleID", s.ID, "callback", s.Callback, "triggerType", s.Kind.String(),
+		"start", s.Start, "interval", s.Interval, "end", s.End, "terminateOnSuccess", s.TerminateOnSuccess,
+		"workflowOwner", md.WorkflowOwner, "workflowName", md.WorkflowName)
+	return &capabilities.ResponseAndMetadata[*workflowscheduler.ScheduleReply]{
+		Response: &workflowscheduler.ScheduleReply{
+			ScheduleId: s.ID,
+			Status:     workflowscheduler.ScheduleStatus_SCHEDULE_ACCEPTED,
+		},
 	}, nil
 }
 
-func (c *Capability) Cancel(ctx context.Context, metadata capabilities.RequestMetadata, input *workflow.CancelRequest) (*capabilities.ResponseAndMetadata[*workflow.CancelResponse], caperrors.Error) {
-	return c.stopSchedule(ctx, metadata, input.ScheduleId, state.Cancel)
+// buildSchedule validates the request and turns it into a stored schedule.
+// The checks run in a fixed order, so a request with several problems always
+// gets the same error.
+func (c *Capability) buildSchedule(md capabilities.RequestMetadata, input *workflowscheduler.ScheduleRequest) (*state.Schedule, caperrors.Error) {
+	if input == nil {
+		return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "request cannot be nil")
+	}
+	callback := input.GetCallback().GetCallback()
+	if callback == "" {
+		return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "callback is required")
+	}
+	if !c.isRegistered(registrationKey{owner: md.WorkflowOwner, name: md.WorkflowName, callback: callback}) {
+		return nil, rejectf(detailCallbackNotRegistered, caperrors.InvalidArgument,
+			"the workflow has no workflow-scheduled-trigger handler for callback %q", callback)
+	}
+
+	s := &state.Schedule{
+		Owner:              md.WorkflowOwner,
+		Name:               md.WorkflowName,
+		Org:                md.OrgID,
+		Callback:           callback,
+		Params:             input.Params,
+		ParentWorkflowID:   md.WorkflowID,
+		ParentWorkflowName: displayName(md),
+		ParentExecutionID:  md.WorkflowExecutionID,
+	}
+	if s.Org == "" {
+		s.Org = md.WorkflowOwner
+	}
+
+	var start *timestamppb.Timestamp
+	switch trigger := input.Trigger.(type) {
+	case *workflowscheduler.ScheduleRequest_OneTime:
+		s.Kind = state.OneTime
+		start = trigger.OneTime.GetScheduledFor()
+	case *workflowscheduler.ScheduleRequest_Cron:
+		s.Kind = state.Interval
+		cron := trigger.Cron
+		start = cron.GetStartDatetime()
+		s.TerminateOnSuccess = cron.GetTerminateOnSuccess()
+		if cron.GetInterval() == nil {
+			return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "cron interval is required")
+		}
+		if err := cron.GetInterval().CheckValid(); err != nil {
+			return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "cron interval is invalid: %v", err)
+		}
+		s.Interval = cron.GetInterval().AsDuration()
+		if s.Interval < c.opts.MinInterval {
+			return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "interval must be at least %s", c.opts.MinInterval)
+		}
+		if end := cron.GetEndDatetime(); end != nil {
+			if err := end.CheckValid(); err != nil {
+				return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "end_datetime is invalid: %v", err)
+			}
+			s.End = end.AsTime()
+		}
+	default:
+		return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "trigger is required, one_time or cron")
+	}
+
+	switch {
+	case start != nil:
+		if err := start.CheckValid(); err != nil {
+			return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "start time is invalid: %v", err)
+		}
+		s.Start = start.AsTime()
+	case !md.ExecutionTimestamp.IsZero():
+		s.Start = md.ExecutionTimestamp
+	default:
+		return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "start time is required when the execution has no timestamp")
+	}
+	s.Start = s.Start.UTC()
+	if !s.End.IsZero() {
+		s.End = s.End.UTC()
+		if !s.End.After(s.Start) {
+			return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "end_datetime must be after the start time")
+		}
+	}
+
+	reference := md.ExecutionTimestamp
+	if reference.IsZero() {
+		reference = c.opts.Clock.Now()
+	}
+	if s.Start.Sub(reference) > c.opts.MaxStartDelay {
+		return nil, rejectf(detailDelayRange, caperrors.InvalidArgument,
+			"start time is more than %s after %s", c.opts.MaxStartDelay, reference.UTC().Format(time.RFC3339))
+	}
+	if len(input.Params) > c.opts.MaxParamsBytes {
+		return nil, rejectf(detailPayloadSize, caperrors.InvalidArgument,
+			"params are %d bytes, at most %d allowed", len(input.Params), c.opts.MaxParamsBytes)
+	}
+
+	s.ID = scheduleID(md, input.IdempotencyKey)
+	return s, nil
 }
 
-func (c *Capability) Complete(ctx context.Context, metadata capabilities.RequestMetadata, input *workflow.CompleteRequest) (*capabilities.ResponseAndMetadata[*workflow.CompleteResponse], caperrors.Error) {
-	res, err := c.stopSchedule(ctx, metadata, input.ScheduleId, state.Complete)
-	if err != nil {
+func (c *Capability) Cancel(ctx context.Context, md capabilities.RequestMetadata, input *workflowscheduler.CancelRequest) (*capabilities.ResponseAndMetadata[*workflowscheduler.CancelReply], caperrors.Error) {
+	if err := c.stopSchedule(ctx, md, input.GetScheduleId(), state.Cancel); err != nil {
 		return nil, err
 	}
-	return &capabilities.ResponseAndMetadata[*workflow.CompleteResponse]{
-		Response: &workflow.CompleteResponse{Found: res.Response.Found},
-	}, nil
+	return &capabilities.ResponseAndMetadata[*workflowscheduler.CancelReply]{Response: &workflowscheduler.CancelReply{}}, nil
 }
 
-func (c *Capability) stopSchedule(ctx context.Context, metadata capabilities.RequestMetadata, id string, kind state.RequestKind) (*capabilities.ResponseAndMetadata[*workflow.CancelResponse], caperrors.Error) {
-	if id == "" {
-		return nil, caperrors.NewPublicUserError(errors.New("schedule_id cannot be empty"), caperrors.InvalidArgument)
+func (c *Capability) MarkSuccess(ctx context.Context, md capabilities.RequestMetadata, input *workflowscheduler.MarkSuccessRequest) (*capabilities.ResponseAndMetadata[*workflowscheduler.MarkSuccessReply], caperrors.Error) {
+	if err := c.stopSchedule(ctx, md, input.GetScheduleId(), state.MarkSuccess); err != nil {
+		return nil, err
 	}
-	req := state.Request{ID: id, Kind: kind, Owner: metadata.WorkflowOwner, Name: metadata.WorkflowName}
+	return &capabilities.ResponseAndMetadata[*workflowscheduler.MarkSuccessReply]{Response: &workflowscheduler.MarkSuccessReply{}}, nil
+}
+
+func (c *Capability) stopSchedule(ctx context.Context, md capabilities.RequestMetadata, id string, kind state.RequestKind) caperrors.Error {
+	if id == "" {
+		return rejectf(detailRequestInvalid, caperrors.InvalidArgument, "schedule_id is required")
+	}
+	req := state.Request{ID: id, Kind: kind, Owner: md.WorkflowOwner, Name: md.WorkflowName}
 	res, err := c.backend.Submit(ctx, req)
 	if err != nil {
-		return nil, caperrors.NewPrivateSystemError(fmt.Errorf("%s request failed to commit: %w", kind, err), caperrors.Unknown)
+		return internalError(fmt.Errorf("%s request failed to commit: %w", kind, err))
 	}
-	c.lggr.Infow("schedule stopped",
-		"scheduleID", id, "reason", stopReason(kind), "found", res.Accepted,
-		"workflowOwner", metadata.WorkflowOwner, "workflowName", metadata.WorkflowName)
-	return &capabilities.ResponseAndMetadata[*workflow.CancelResponse]{
-		Response: &workflow.CancelResponse{Found: res.Accepted},
-	}, nil
+	fields := []any{
+		"scheduleID", id, "reason", stopReason(kind), "result", res.Code.String(),
+		"workflowOwner", md.WorkflowOwner, "workflowName", md.WorkflowName,
+	}
+	switch res.Code {
+	case state.Accepted:
+		c.lggr.Infow("schedule stopped", fields...)
+		return nil
+	case state.NotFound:
+		c.lggr.Infow("schedule not stopped", fields...)
+		return rejectf(detailNotFound, caperrors.NotFound, "schedule %s", id)
+	case state.InvalidState:
+		c.lggr.Infow("schedule not stopped", append(fields, "detail", res.Detail)...)
+		return rejectf(detailInvalidState, caperrors.FailedPrecondition, "%s", res.Detail)
+	default:
+		return internalError(fmt.Errorf("unexpected result %s: %s", res.Code, res.Detail))
+	}
 }
 
-func (c *Capability) RegisterOnSchedule(_ context.Context, triggerID string, metadata capabilities.RequestMetadata, input *workflow.Config) (<-chan capabilities.TriggerAndId[*workflow.Payload], caperrors.Error) {
-	if input == nil || input.Target == "" {
-		return nil, caperrors.NewPublicUserError(errors.New("config target cannot be empty"), caperrors.InvalidArgument)
+func (c *Capability) isRegistered(key registrationKey) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, reg := range c.registrations {
+		if reg.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterTrigger subscribes a handler to the firings of its workflow's
+// schedules for one callback.
+func (c *Capability) RegisterTrigger(_ context.Context, triggerID string, md capabilities.RequestMetadata, input *workflowscheduled.TriggerConfig) (<-chan capabilities.TriggerAndId[*workflowscheduled.ScheduledExecutionContext], caperrors.Error) {
+	if input.GetCallback() == "" {
+		return nil, rejectf(detailRequestInvalid, caperrors.InvalidArgument, "callback is required")
 	}
 	reg := &registration{
-		key: registrationKey{owner: metadata.WorkflowOwner, name: metadata.WorkflowName, target: input.Target},
-		ch:  make(chan capabilities.TriggerAndId[*workflow.Payload], registrationBuffer),
+		key: registrationKey{owner: md.WorkflowOwner, name: md.WorkflowName, callback: input.GetCallback()},
+		ch:  make(chan capabilities.TriggerAndId[*workflowscheduled.ScheduledExecutionContext], registrationBuffer),
 	}
 
 	c.mu.Lock()
@@ -171,7 +350,7 @@ func (c *Capability) RegisterOnSchedule(_ context.Context, triggerID string, met
 	return reg.ch, nil
 }
 
-func (c *Capability) UnregisterOnSchedule(_ context.Context, triggerID string, _ capabilities.RequestMetadata, _ *workflow.Config) caperrors.Error {
+func (c *Capability) UnregisterTrigger(_ context.Context, triggerID string, _ capabilities.RequestMetadata, _ *workflowscheduled.TriggerConfig) caperrors.Error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r, ok := c.registrations[triggerID]; ok {
@@ -192,10 +371,17 @@ func (c *Capability) Start(ctx context.Context) error {
 			return fmt.Errorf("could not start the scheduler backend: %w", err)
 		}
 		if c.registry != nil {
-			// registry.Add needs the server wrapper, which implements the
-			// combined capability interface.
-			if err := c.registry.Add(ctx, server.NewSchedulerServer(c)); err != nil {
-				return errors.Join(fmt.Errorf("could not add the scheduler capability to the registry: %w", err), c.backend.Close())
+			// registry.Add needs the server wrappers, which implement the
+			// registry's capability interfaces. Their own Start and Close are
+			// never called, so the lifecycle stays here.
+			if err := c.registry.Add(ctx, actionserver.NewSchedulerServer(c)); err != nil {
+				return errors.Join(fmt.Errorf("could not add %s to the registry: %w", SchedulerID, err), c.backend.Close())
+			}
+			if err := c.registry.Add(ctx, triggerserver.NewScheduledTriggerServer(&scheduledTrigger{c})); err != nil {
+				return errors.Join(
+					fmt.Errorf("could not add %s to the registry: %w", ScheduledTriggerID, err),
+					c.registry.Remove(ctx, SchedulerID),
+					c.backend.Close())
 			}
 		}
 		go c.forwardFirings()
@@ -209,8 +395,10 @@ func (c *Capability) Close() error {
 		<-c.doneCh
 		err := c.backend.Close()
 		if c.registry != nil {
-			if rerr := c.registry.Remove(context.Background(), CapabilityID); rerr != nil {
-				c.lggr.Warnw("could not remove the scheduler capability from the registry", "err", rerr)
+			for _, id := range []string{SchedulerID, ScheduledTriggerID} {
+				if rerr := c.registry.Remove(context.Background(), id); rerr != nil {
+					c.lggr.Warnw("could not remove a scheduler capability from the registry", "capabilityID", id, "err", rerr)
+				}
 			}
 		}
 		c.mu.Lock()
@@ -232,30 +420,44 @@ func (c *Capability) forwardFirings() {
 		case <-c.stopCh:
 			return
 		case f := <-c.backend.Firings():
-			payload := &workflow.Payload{
-				ScheduleId:        f.Schedule.ID,
-				FireNumber:        f.FireNumber,
-				ScheduledTime:     timestamppb.New(f.Due),
-				Payload:           f.Schedule.Payload,
-				ParentWorkflowId:  f.Schedule.ParentWorkflowID,
-				ParentExecutionId: f.Schedule.ParentExecutionID,
-			}
-			event := capabilities.TriggerAndId[*workflow.Payload]{
-				Id:      fmt.Sprintf("%s/%d", f.Schedule.ID, f.FireNumber),
-				Trigger: payload,
-			}
-			c.deliver(f, event)
+			c.deliver(f, triggerEvent(f))
 		}
 	}
 }
 
+func triggerEvent(f state.Firing) capabilities.TriggerAndId[*workflowscheduled.ScheduledExecutionContext] {
+	status := workflowscheduled.ScheduledFireStatus_SCHEDULED_FIRE_STATUS_FIRED
+	if f.Status == state.FireConditionNeverMet {
+		status = workflowscheduled.ScheduledFireStatus_SCHEDULED_FIRE_STATUS_CONDITION_NEVER_MET
+	}
+	triggerType := workflowscheduled.TriggerType_TRIGGER_TYPE_CRON
+	if f.Schedule.Kind == state.OneTime {
+		triggerType = workflowscheduled.TriggerType_TRIGGER_TYPE_ONE_TIME
+	}
+	return capabilities.TriggerAndId[*workflowscheduled.ScheduledExecutionContext]{
+		Id: fmt.Sprintf("%s/%d", f.Schedule.ID, f.FireNumber),
+		Trigger: &workflowscheduled.ScheduledExecutionContext{
+			ScheduleId:         f.Schedule.ID,
+			Status:             status,
+			TriggerType:        triggerType,
+			ScheduledFor:       timestamppb.New(f.Due),
+			ParentWorkflowId:   f.Schedule.ParentWorkflowID,
+			ParentWorkflowName: f.Schedule.ParentWorkflowName,
+			ParentExecutionId:  f.Schedule.ParentExecutionID,
+			Params:             f.Schedule.Params,
+			FireNumber:         f.FireNumber,
+		},
+	}
+}
+
 // deliver sends event to every registration for the firing's owner, workflow
-// name and target. It holds the lock while sending, so a registration cannot
+// name and callback. It holds the lock while sending, so a registration cannot
 // be closed mid-send. Sends never block, so holding the lock is cheap.
-func (c *Capability) deliver(f state.Firing, event capabilities.TriggerAndId[*workflow.Payload]) {
-	key := registrationKey{owner: f.Schedule.Owner, name: f.Schedule.Name, target: f.Schedule.Target}
+func (c *Capability) deliver(f state.Firing, event capabilities.TriggerAndId[*workflowscheduled.ScheduledExecutionContext]) {
+	key := registrationKey{owner: f.Schedule.Owner, name: f.Schedule.Name, callback: f.Schedule.Callback}
 	fields := []any{
-		"scheduleID", f.Schedule.ID, "target", f.Schedule.Target, "fireNumber", f.FireNumber,
+		"scheduleID", f.Schedule.ID, "callback", f.Schedule.Callback, "fireNumber", f.FireNumber,
+		"fireStatus", f.Status.String(), "scheduleStatus", f.Schedule.Status.String(),
 		"workflowOwner", f.Schedule.Owner, "workflowName", f.Schedule.Name,
 	}
 
@@ -276,7 +478,7 @@ func (c *Capability) deliver(f state.Firing, event capabilities.TriggerAndId[*wo
 	if delivered == 0 {
 		// The schedule stays. A later firing reaches a registration made in
 		// the meantime.
-		c.lggr.Warnw("dropping firing, no OnSchedule registration for target", fields...)
+		c.lggr.Warnw("dropping firing, no workflow-scheduled-trigger registration for callback", fields...)
 		return
 	}
 	c.lggr.Infow("schedule fired", append(fields, "registrations", delivered)...)
@@ -293,65 +495,53 @@ func (c *Capability) Name() string {
 }
 
 func (c *Capability) Description() string {
-	return "Workflow scheduler capability. Lets a workflow run one of its own handlers later, once or on an interval."
+	return "Workflow scheduler. Lets a workflow schedule one of its own callbacks to run later, once or on an interval."
 }
 
 func (c *Capability) HealthReport() map[string]error {
 	return map[string]error{c.Name(): c.Healthy()}
 }
 
+// scheduledTrigger is the trigger side of Capability, with its own description.
+type scheduledTrigger struct {
+	*Capability
+}
+
+func (t *scheduledTrigger) Description() string {
+	return "Workflow scheduled trigger. Runs a workflow handler when a schedule for its callback fires."
+}
+
 func stopReason(kind state.RequestKind) string {
-	if kind == state.Complete {
-		return "completed"
+	if kind == state.MarkSuccess {
+		return "marked_success"
 	}
 	return "cancelled"
 }
 
-// scheduleID is the hex of sha256 over the workflow ID, execution ID and
-// reference ID of the request, each length-prefixed. All three are the same on
-// every node, so every node computes the same ID and a retried call is a no-op.
-func scheduleID(md capabilities.RequestMetadata) string {
+// displayName is the human readable workflow name when the metadata has one.
+func displayName(md capabilities.RequestMetadata) string {
+	if md.DecodedWorkflowName != "" {
+		return md.DecodedWorkflowName
+	}
+	return md.WorkflowName
+}
+
+// scheduleID is the same on every node, so every node computes the same ID
+// and a retried call is a no-op. With an idempotency key it is the hex of
+// sha256 over the workflow owner, workflow name and key, so the key spans
+// executions. Without one it is the hex of sha256 over the workflow ID,
+// execution ID and reference ID. Each part is length-prefixed.
+func scheduleID(md capabilities.RequestMetadata, idempotencyKey string) string {
+	parts := []string{md.WorkflowID, md.WorkflowExecutionID, md.ReferenceID}
+	if idempotencyKey != "" {
+		parts = []string{md.WorkflowOwner, md.WorkflowName, idempotencyKey}
+	}
 	h := sha256.New()
-	for _, s := range []string{md.WorkflowID, md.WorkflowExecutionID, md.ReferenceID} {
+	for _, s := range parts {
 		var lenBuf [4]byte
 		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
 		h.Write(lenBuf[:])
 		h.Write([]byte(s))
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-func validateScheduleRequest(input *workflow.ScheduleRequest) error {
-	if input == nil {
-		return errors.New("request cannot be nil")
-	}
-	if input.Target == "" {
-		return errors.New("target cannot be empty")
-	}
-	if input.StartTime == nil {
-		return errors.New("start_time is required")
-	}
-	if err := input.StartTime.CheckValid(); err != nil {
-		return fmt.Errorf("start_time is invalid: %w", err)
-	}
-	if input.Interval != nil {
-		if err := input.Interval.CheckValid(); err != nil {
-			return fmt.Errorf("interval is invalid: %w", err)
-		}
-		if d := input.Interval.AsDuration(); d != 0 && d < minInterval {
-			return fmt.Errorf("interval must be zero or at least %s", minInterval)
-		}
-	}
-	if input.EndTime != nil {
-		if err := input.EndTime.CheckValid(); err != nil {
-			return fmt.Errorf("end_time is invalid: %w", err)
-		}
-		if !input.EndTime.AsTime().After(input.StartTime.AsTime()) {
-			return errors.New("end_time must be after start_time")
-		}
-	}
-	if len(input.Payload) > maxPayloadSize {
-		return fmt.Errorf("payload is %d bytes, at most %d allowed", len(input.Payload), maxPayloadSize)
-	}
-	return nil
 }
