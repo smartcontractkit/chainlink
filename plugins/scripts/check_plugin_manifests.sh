@@ -43,15 +43,22 @@ binaries() {
     | sort -u
 }
 
+# Read both manifests before comparing. A yq failure (for example on malformed
+# YAML) stops the script here instead of being read as "no plugins".
+public_keys="$(keys "$PUBLIC")"
+private_keys="$(keys "$PRIVATE")"
+public_binaries="$(binaries "$PUBLIC")"
+private_binaries="$(binaries "$PRIVATE")"
+
 while IFS= read -r key; do
   [[ -n "$key" ]] || continue
   fail "plugin '${key}' is defined in both plugins.public.yaml and plugins.private.yaml. Remove it from one of them."
-done < <(comm -12 <(keys "$PUBLIC") <(keys "$PRIVATE"))
+done < <(comm -12 <(printf '%s\n' "$public_keys") <(printf '%s\n' "$private_keys"))
 
 while IFS= read -r bin; do
   [[ -n "$bin" ]] || continue
   fail "module '${bin% *}' (installPath '${bin##* }') is installed by both plugins.public.yaml and plugins.private.yaml. Remove it from one of them."
-done < <(comm -12 <(binaries "$PUBLIC") <(binaries "$PRIVATE"))
+done < <(comm -12 <(printf '%s\n' "$public_binaries") <(printf '%s\n' "$private_binaries"))
 
 if [[ "$failed" -ne 0 ]]; then
   exit 1
