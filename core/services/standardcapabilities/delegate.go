@@ -199,7 +199,11 @@ func (d *Delegate) NewServices(
 		log.Warnw("no bootstrap peers found in job spec or P2P.V2.DefaultBootstrappers; the oracle factory may fail to start")
 	}
 
-	kvStore := job.NewKVStore(jobID, d.ds)
+	// Standard capabilities get a process-local KV store, never the Postgres-backed one:
+	// registry-launched capabilities have no jobs row (jobID == 0), so job_kv_store's
+	// job_id foreign key would reject every write. Only the HTTP trigger uses the store,
+	// as a short-lived request cache; losing it on restart is acceptable.
+	kvStore := job.NewInMemoryKVStore()
 
 	// Enable signing and decryption for the capability, if available.
 	var ks core.Keystore
