@@ -706,8 +706,7 @@ jobs:
             --plugin-file ./plugins/plugins.public.yaml
       ##
       # A plugin must not be defined in both plugins.public.yaml and
-      # plugins.private.yaml, and every public plugin repository must have a
-      # private mirror. See the "Remote plugin manifests" section of
+      # plugins.private.yaml. See the "Remote plugin manifests" section of
       # plugins/README.md.
       ##
       - name: Plugin Manifests Check

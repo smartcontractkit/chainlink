@@ -25,9 +25,9 @@ jobs:
           persist-credentials: false
 
       # Fail before building if a plugin is defined in both the public and the
-      # private manifest. The mirror list is checked in CI Core, not here.
+      # private manifest.
       - name: Check plugin manifests
-        run: ./plugins/scripts/check_plugin_manifests.sh --skip-mirrors
+        run: ./plugins/scripts/check_plugin_manifests.sh
 
       - name: Check release tag
         id: release-tag-check
