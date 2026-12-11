@@ -15,6 +15,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -585,10 +586,22 @@ func GetLoggingPublishFn(
 // StartChipTestSink boots a per-test CHiP sink on an ephemeral port and registers it with the
 // shared chip ingress router, which owns the default ingress port.
 func StartChipTestSink(t *testing.T, publishFn chiptestsink.PublishFn) ChipSink {
+	return startChipTestSink(t, publishFn, nil)
+}
+
+// StartChipTestSinkWithNoAck is StartChipTestSink plus a hook for PublishBatchNoAck
+// events — the RPC Beholder domain emitters always use. The hook receives the RPC's
+// incoming metadata (chainlink-domain, x-include-nop-info, …).
+func StartChipTestSinkWithNoAck(t *testing.T, publishFn chiptestsink.PublishFn, noAckFn func(ctx context.Context, md metadata.MD, event *pb.CloudEvent) error) ChipSink {
+	return startChipTestSink(t, publishFn, noAckFn)
+}
+
+func startChipTestSink(t *testing.T, publishFn chiptestsink.PublishFn, noAckFn func(ctx context.Context, md metadata.MD, event *pb.CloudEvent) error) ChipSink {
 	startCh := make(chan struct{}, 1)
 	addrCh := make(chan string, 1)
 	server, sErr := chiptestsink.NewServer(chiptestsink.Config{
 		PublishFunc: publishFn,
+		NoAckFunc:   noAckFn,
 		GRPCListen:  "0.0.0.0:0",
 		Started:     startCh,
 		ActualAddr:  addrCh,
