@@ -1,0 +1,6 @@
+{
+  "authorizedKey": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+  "providerURL": "http://host.docker.internal:3001",
+  "pollEvery": "1m",
+  "deadline": "6m"
+}
