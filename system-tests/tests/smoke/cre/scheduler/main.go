@@ -8,15 +8,21 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"gopkg.in/yaml.v3"
 
 	"github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/cron"
-	"github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/workflow"
+	"github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/workflowscheduled"
+	"github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/workflowscheduler"
 	"github.com/smartcontractkit/cre-sdk-go/cre"
 	"github.com/smartcontractkit/cre-sdk-go/cre/wasm"
 
 	"github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/scheduler/config"
+)
+
+const (
+	callback = "tick"
+	// unregisteredCallback has no handler, so scheduling it is rejected.
+	unregisteredCallback = "nope"
 )
 
 func main() {
@@ -36,59 +42,107 @@ func RunSchedulerWorkflow(wfCfg config.Config, _ *slog.Logger, _ cre.SecretsProv
 			onCron,
 		),
 		cre.Handler(
-			workflow.OnSchedule(&workflow.Config{Target: "tick"}),
-			onSchedule,
+			workflowscheduled.Trigger(&workflowscheduled.TriggerConfig{Callback: callback}),
+			onScheduled,
 		),
 	}, nil
 }
 
-// onCron schedules the tick handler every 30 s. It uses runtime.Now(), never
-// time.Now(), so every node sends the same start_time.
+func scheduleRequest(cb string, mode string) *workflowscheduler.ScheduleRequest {
+	return &workflowscheduler.ScheduleRequest{
+		Callback: &workflowscheduler.Callback{Callback: cb},
+		Trigger: &workflowscheduler.ScheduleRequest_Cron{Cron: &workflowscheduler.CronTriggerConfig{
+			Interval:           durationpb.New(time.Minute),
+			TerminateOnSuccess: true,
+		}},
+		Params: []byte(mode),
+	}
+}
+
+// onCron schedules the tick callback every minute. It sets no start time, so
+// the capability starts the schedule at this execution's DON time, the same on
+// every node. It then schedules a callback with no handler and logs the
+// rejection.
 func onCron(wfCfg config.Config, runtime cre.Runtime, _ *cron.Payload) (any, error) {
 	logger := runtime.Logger()
+	client := &workflowscheduler.Scheduler{}
 
-	resp, err := (&workflow.Scheduler{}).Schedule(runtime, &workflow.ScheduleRequest{
-		Target:    "tick",
-		StartTime: timestamppb.New(runtime.Now().Add(30 * time.Second)),
-		Interval:  durationpb.New(30 * time.Second),
-		Payload:   []byte(wfCfg.Mode),
-	}).Await()
+	resp, err := client.Schedule(runtime, scheduleRequest(callback, wfCfg.Mode)).Await()
 	if err != nil {
 		return nil, fmt.Errorf("schedule failed: %w", err)
 	}
 	logger.Info("scheduled", "scheduleID", resp.ScheduleId)
+
+	_, err = client.Schedule(runtime, scheduleRequest(unregisteredCallback, wfCfg.Mode)).Await()
+	logger.Info("rejected", "callback", unregisteredCallback, "kind", rejectionKind(err), "err", errString(err))
 	return resp.ScheduleId, nil
 }
 
-// onSchedule runs on each firing. At StopAfter it stops the schedule with
-// Complete or Cancel per the mode.
-func onSchedule(wfCfg config.Config, runtime cre.Runtime, payload *workflow.Payload) (any, error) {
+// onScheduled runs on each firing. At StopAfter it stops the schedule with
+// MarkSuccess or Cancel per the mode, then repeats the call to check it is
+// rejected.
+func onScheduled(wfCfg config.Config, runtime cre.Runtime, payload *workflowscheduled.ScheduledExecutionContext) (any, error) {
 	logger := runtime.Logger()
 	logger.Info("scheduled run",
 		"scheduleID", payload.ScheduleId,
 		"fire", payload.FireNumber,
-		"parent", payload.ParentExecutionId)
+		"status", payload.Status.String(),
+		"triggerType", payload.TriggerType.String(),
+		"parent", payload.ParentExecutionId,
+		"params", string(payload.Params))
 
 	if payload.FireNumber != wfCfg.StopAfter {
 		return nil, nil
 	}
 
-	client := &workflow.Scheduler{}
-	switch wfCfg.Mode {
-	case "complete":
-		resp, err := client.Complete(runtime, &workflow.CompleteRequest{ScheduleId: payload.ScheduleId}).Await()
-		if err != nil {
-			return nil, fmt.Errorf("complete failed: %w", err)
-		}
-		logger.Info("stopped", "scheduleID", payload.ScheduleId, "via", "complete", "found", resp.Found)
-	case "cancel":
-		resp, err := client.Cancel(runtime, &workflow.CancelRequest{ScheduleId: payload.ScheduleId}).Await()
-		if err != nil {
-			return nil, fmt.Errorf("cancel failed: %w", err)
-		}
-		logger.Info("stopped", "scheduleID", payload.ScheduleId, "via", "cancel", "found", resp.Found)
-	default:
-		return nil, fmt.Errorf("unknown mode %q", wfCfg.Mode)
+	stop, err := stopFunc(wfCfg.Mode)
+	if err != nil {
+		return nil, err
 	}
+	if err := stop(runtime, payload.ScheduleId); err != nil {
+		return nil, fmt.Errorf("%s failed: %w", wfCfg.Mode, err)
+	}
+	logger.Info("stopped", "scheduleID", payload.ScheduleId, "via", wfCfg.Mode)
+
+	err = stop(runtime, payload.ScheduleId)
+	logger.Info("second stop", "scheduleID", payload.ScheduleId, "via", wfCfg.Mode, "kind", rejectionKind(err), "err", errString(err))
 	return nil, nil
+}
+
+func stopFunc(mode string) (func(cre.Runtime, string) error, error) {
+	client := &workflowscheduler.Scheduler{}
+	switch mode {
+	case "mark_success":
+		return func(runtime cre.Runtime, id string) error {
+			_, err := client.MarkSuccess(runtime, &workflowscheduler.MarkSuccessRequest{ScheduleId: id}).Await()
+			return err
+		}, nil
+	case "cancel":
+		return func(runtime cre.Runtime, id string) error {
+			_, err := client.Cancel(runtime, &workflowscheduler.CancelRequest{ScheduleId: id}).Await()
+			return err
+		}, nil
+	default:
+		return nil, fmt.Errorf("unknown mode %q", mode)
+	}
+}
+
+// rejectionKind is the scheduler rejection kind of err, NONE when err is nil
+// and UNKNOWN when err is not a scheduler rejection.
+func rejectionKind(err error) string {
+	if err == nil {
+		return "NONE"
+	}
+	rejection, ok := workflowscheduler.AsRejection(err)
+	if !ok {
+		return workflowscheduler.KindUnknown.String()
+	}
+	return rejection.Kind().String()
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

@@ -3,9 +3,10 @@ module github.com/smartcontractkit/chainlink/system-tests/tests/smoke/cre/schedu
 go 1.27.3
 
 require (
-	github.com/smartcontractkit/cre-sdk-go v1.22.0-beta.0.0.20261207155216-7f9d8572d0f3
+	github.com/smartcontractkit/cre-sdk-go v1.22.0-beta.0.0.20261211114759-afe0c458176e
 	github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/cron v1.3.0
-	github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/workflow v0.0.0-20261207155216-7f9d8572d0f3
+	github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/workflowscheduled v0.0.0-20261211114759-afe0c458176e
+	github.com/smartcontractkit/cre-sdk-go/capabilities/scheduler/workflowscheduler v0.0.0-20261211114759-afe0c458176e
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -19,7 +20,7 @@ require (
 	github.com/holiman/uint256 v1.3.2 // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	github.com/shopspring/decimal v1.4.0 // indirect
-	github.com/smartcontractkit/chainlink-protos/cre/go v0.0.0-20261207104951-74e1dc5767b8 // indirect
+	github.com/smartcontractkit/chainlink-protos/cre/go v0.0.0-20261211113238-e3a5e887752d // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	golang.org/x/sys v0.40.0 // indirect
 )

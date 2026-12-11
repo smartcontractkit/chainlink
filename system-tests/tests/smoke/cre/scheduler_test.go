@@ -21,23 +21,32 @@ import (
 )
 
 // Test_CRE_V2_Scheduler checks workflow scheduling end to end. A workflow
-// schedules its own tick handler every 30 s, the runs are seen, and the
-// schedule is stopped once with Complete and once with Cancel. Each scheduled
-// run's log line carries the parent execution ID.
+// schedules its own tick callback every minute with terminate_on_success, the
+// runs are seen, and the schedule is stopped once with MarkSuccess and once
+// with Cancel. Each scheduled run's log line carries the parent execution ID.
+// A repeated stop must be rejected as INVALID_STATE, and scheduling a callback
+// with no handler as CALLBACK_NOT_REGISTERED.
 //
 // It uses the scheduler topology, which lists "scheduler" in the workflow
 // DON's capabilities so its nodes start with [CRE.Scheduler] Enabled.
 //
-// Start local CRE with the scheduler topology first (the helpers reuse a
-// running environment):
+// The node image must contain the local scheduler code. Start local CRE with
+// the scheduler topology first (the helpers reuse a running environment), from
+// core/scripts/cre/environment:
 //
 //	CTF_CONFIGS=configs/workflow-gateway-capabilities-don-scheduler.toml go run . env start --local-node
+//
+// --local-node needs the cross-compiler in ~/clcross. Without it, build the
+// node binary in a golang container, copy it over chainlink-tmp:latest into an
+// image, and start with a copy of the topology that sets that image instead.
 //
 // Then, from system-tests/tests:
 //
 //	go test ./smoke/cre -run '^Test_CRE_V2_Scheduler$' -timeout 20m -v
 //
-//nolint:paralleltest // subtests share the environment; must run serially
+// The subtests run serially because they read the same user log channel.
+//
+//nolint:paralleltest // subtests share the environment and the log channel
 func Test_CRE_V2_Scheduler(t *testing.T) {
 	testLogger := framework.L
 	testEnv := t_helpers.SetupTestEnvironmentWithPerTestKeys(t,
@@ -66,8 +75,8 @@ func Test_CRE_V2_Scheduler(t *testing.T) {
 		mode      string
 		stopAfter uint64
 	}{
-		{"complete", "complete", 3},
-		{"cancel", "cancel", 2},
+		{"mark_success", "mark_success", 2},
+		{"cancel", "cancel", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workflowConfig := scheduler_config.Config{
@@ -78,27 +87,33 @@ func Test_CRE_V2_Scheduler(t *testing.T) {
 			workflowID := t_helpers.CompileAndDeployWorkflow(t, testEnv, testLogger,
 				t_helpers.UniqueWorkflowName(testEnv, "scheduler"+tc.name), &workflowConfig, workflowFileLocation)
 
-			// Wait for every fire up to the stop, then the stop line.
-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+			// Wait for every fire up to the stop, the stop line, the repeated
+			// stop and the rejected schedule.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 			seen := collectSchedulerLogs(ctx, userLogsCh, workflowID, func(s *schedulerLogs) bool {
-				return s.stopped != "" && s.allFiresUpTo(tc.stopAfter)
+				return s.stopped != "" && s.secondStop != "" && s.rejected != "" && s.allFiresUpTo(tc.stopAfter)
 			})
 			cancel()
 
 			require.True(t, seen.allFiresUpTo(tc.stopAfter), "expected fires 1..%d, got %v", tc.stopAfter, seen.fireNumbers())
 			require.NotEmpty(t, seen.stopped, "expected a stopped log line")
 			assert.Contains(t, seen.stopped, "via="+tc.mode)
-			assert.Contains(t, seen.stopped, "found=true")
-			// Every fire carries the ID of the run that called Schedule.
+			require.NotEmpty(t, seen.secondStop, "expected a second stop log line")
+			assert.Contains(t, seen.secondStop, "kind=INVALID_STATE")
+			require.NotEmpty(t, seen.rejected, "expected a rejected log line")
+			assert.Contains(t, seen.rejected, "kind=CALLBACK_NOT_REGISTERED")
+			// Every fire carries the ID of the run that called Schedule and the
+			// FIRED status.
 			parents := map[string]bool{}
-			for n, parent := range seen.fires {
-				assert.NotEmpty(t, parent, "fire %d must carry a parent execution ID", n)
-				parents[parent] = true
+			for n, f := range seen.fires {
+				assert.NotEmpty(t, f.parent, "fire %d must carry a parent execution ID", n)
+				assert.Equal(t, "SCHEDULED_FIRE_STATUS_FIRED", f.status, "fire %d status", n)
+				parents[f.parent] = true
 			}
 			assert.Len(t, parents, 1, "all fires must share one parent execution ID, got %v", parents)
 
-			// After the stop, no later fire for this workflow. Each fire is 30 s
-			// apart, so 75 s covers two more due times.
+			// After the stop, no later fire for this workflow. Each fire is a
+			// minute apart, so 75 s covers the next due time.
 			ctx, cancel = context.WithTimeout(t.Context(), 75*time.Second)
 			after := collectSchedulerLogs(ctx, userLogsCh, workflowID, func(*schedulerLogs) bool { return false })
 			cancel()
@@ -112,13 +127,22 @@ func Test_CRE_V2_Scheduler(t *testing.T) {
 var (
 	schedulerFireRe   = regexp.MustCompile(`\bfire=(\d+)`)
 	schedulerParentRe = regexp.MustCompile(`\bparent=(\S*)`)
+	schedulerStatusRe = regexp.MustCompile(`\bstatus=(\S*)`)
 )
+
+// schedulerFire is what one scheduled run logged.
+type schedulerFire struct {
+	parent string // parent execution ID
+	status string // fire status
+}
 
 // schedulerLogs is what one workflow's user logs showed. Every node sends its
 // own copy of each user log, so fires are keyed by fire number.
 type schedulerLogs struct {
-	fires   map[uint64]string // fire number to parent execution ID
-	stopped string            // the stop line, empty until seen
+	fires      map[uint64]schedulerFire
+	stopped    string // the stop line, empty until seen
+	secondStop string // the repeated stop line, empty until seen
+	rejected   string // the rejected schedule line, empty until seen
 }
 
 func (s *schedulerLogs) allFiresUpTo(n uint64) bool {
@@ -143,7 +167,7 @@ func (s *schedulerLogs) fireNumbers() []uint64 {
 // ctx ends. Logs of other workflows are dropped.
 func collectSchedulerLogs(ctx context.Context, ch <-chan *workfloweventsv2.WorkflowUserLog, workflowID string, done func(*schedulerLogs) bool) *schedulerLogs {
 	want := strings.TrimPrefix(strings.ToLower(workflowID), "0x")
-	s := &schedulerLogs{fires: map[uint64]string{}}
+	s := &schedulerLogs{fires: map[uint64]schedulerFire{}}
 	for !done(s) {
 		select {
 		case <-ctx.Done():
@@ -162,13 +186,20 @@ func collectSchedulerLogs(ctx context.Context, ch <-chan *workfloweventsv2.Workf
 				if err != nil {
 					continue
 				}
-				parent := ""
+				var f schedulerFire
 				if p := schedulerParentRe.FindStringSubmatch(l.Msg); p != nil {
-					parent = p[1]
+					f.parent = p[1]
 				}
-				s.fires[n] = parent
+				if p := schedulerStatusRe.FindStringSubmatch(l.Msg); p != nil {
+					f.status = p[1]
+				}
+				s.fires[n] = f
 			case strings.Contains(l.Msg, "msg=stopped"):
 				s.stopped = l.Msg
+			case strings.Contains(l.Msg, `msg="second stop"`):
+				s.secondStop = l.Msg
+			case strings.Contains(l.Msg, "msg=rejected"):
+				s.rejected = l.Msg
 			}
 		}
 	}
