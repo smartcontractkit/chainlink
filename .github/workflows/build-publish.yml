@@ -24,6 +24,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Fail before building if a plugin is defined in both the public and the
+      # private manifest.
+      - name: Check plugin manifests
+        run: ./plugins/scripts/check_plugin_manifests.sh
+
       - name: Check release tag
         id: release-tag-check
         uses: smartcontractkit/.github/actions/release-tag-check@9fc306ac63d8997c9ca0da283e56caaf71589f83 # release-tag-check/1.0.0
