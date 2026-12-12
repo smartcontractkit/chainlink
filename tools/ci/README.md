@@ -16,6 +16,10 @@
 | `ci matrix in-memory` | Parse in-memory test configuration and generate matrix | Inline `jq` matrix scripts |
 | `ci matrix ccip` | Generate CCIP system test matrix | Inline `jq` matrix scripts |
 | `ci matrix mixed-env` | Generate CRE mixed-environment test matrix | Inline `jq` matrix scripts |
+| `ci coverage pr` | Run affected-package diff coverage for any PR | `tools/coverage/patch.sh` |
+| `ci coverage publish-pr` | Publish trusted PR comments with nightly artifact links | Inline `gh`/`jq` comment handling |
+| `ci coverage collect` | Merge scheduled unit, integration, and E2E artifacts; keep race separate | `tools/coverage/collect.sh` |
+| `ci coverage badge` / `ci coverage publish-badge` | Generate and publish the orphan-branch badge | `tools/coverage/badge.py` and inline Git shell |
 
 ## Usage
 
@@ -28,6 +32,13 @@ tools/ci/.bin/ci --help
 tools/ci/.bin/ci version
 tools/ci/.bin/ci version --json
 ```
+
+## Coverage modes
+
+- Every PR runs the lightweight affected-package diff report. It is a fast spot check, not a substitute for full CI coverage.
+- Scheduled `develop` runs collect the heavy unit, integration, and E2E profiles into a 30-day report artifact. The PR comment links the latest nightly baseline artifacts.
+- The PR race pass uses `COUNT=5` without coverage. The big nightly race soak uses `COUNT=50` and stores a separate 7-day artifact; race coverage is never merged into normal coverage.
+- For an on-demand full PR report, run the desired coverage-producing CI suites (including the `run-e2e-coverage` label when E2E is needed), then dispatch **Coverage Collector** with the PR head as `target_sha` and base as `base_sha`.
 
 ## Testing
 
