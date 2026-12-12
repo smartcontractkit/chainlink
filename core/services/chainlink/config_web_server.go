@@ -3,6 +3,7 @@ package chainlink
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"time"
@@ -225,6 +226,20 @@ func (l *ldapConfig) QueryTimeout() time.Duration {
 
 func (l *ldapConfig) UserAPITokenDuration() commonconfig.Duration {
 	return *l.c.UserAPITokenDuration
+}
+
+func (l *oidcConfig) DeviceFlowAllowedCIDRs() []netip.Prefix {
+	if l.c.DeviceFlowAllowedCIDRs == nil {
+		return nil
+	}
+	return *l.c.DeviceFlowAllowedCIDRs
+}
+
+func (l *oidcConfig) TrustedProxyCIDRs() []netip.Prefix {
+	if l.c.TrustedProxyCIDRs == nil {
+		return nil
+	}
+	return *l.c.TrustedProxyCIDRs
 }
 
 func (l *ldapConfig) BaseUserAttr() string {

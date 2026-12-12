@@ -3,6 +3,7 @@ package oidcauth
 import (
 	"context"
 	"log"
+	"net/netip"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -53,6 +54,7 @@ func NewTestOIDCAuthenticator(
 		oauth2Config: oauth2Config,
 		lggr:         logger.Sugared(lggr).Named("OIDCAuthenticationProvider"),
 		auditLogger:  auditLogger,
+		deviceFlows:  newDeviceFlowStore(),
 	}
 
 	return &oidcAuth, nil
@@ -130,4 +132,12 @@ func (t *TestConfig) UserAPITokenEnabled() bool {
 
 func (t *TestConfig) UserAPITokenDuration() commonconfig.Duration {
 	return *commonconfig.MustNewDuration(24 * time.Hour)
+}
+
+func (t *TestConfig) DeviceFlowAllowedCIDRs() []netip.Prefix {
+	return []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
+}
+
+func (t *TestConfig) TrustedProxyCIDRs() []netip.Prefix {
+	return nil
 }

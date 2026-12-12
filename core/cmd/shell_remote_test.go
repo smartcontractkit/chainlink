@@ -376,6 +376,19 @@ func TestShell_CheckRemoteBuildCompatibility(t *testing.T) {
 			}
 		})
 	}
+
+	// The node's version strings reach the operator's terminal in the error.
+	t.Run("node version strings are quoted", func(t *testing.T) {
+		prompter := &cltest.MockCountingPrompter{T: t, EnteredStrings: []string{u.Email, cltest.Password}}
+		client := app.NewAuthenticatingShell(prompter)
+		client.HTTP = &mockHTTPClient{client.HTTP, `\u001b[2J1.1.1`, "53120d5"}
+
+		err := client.CheckRemoteBuildCompatibility(logger.TestLogger(t), false, "1.1.1", "53120d5")
+		var incompatible cmd.IncompatibleError
+		require.ErrorAs(t, err, &incompatible)
+		assert.Equal(t, strconv.Quote("\x1b[2J1.1.1"), incompatible.RemoteVersion)
+		assert.NotContains(t, err.Error(), "\x1b")
+	})
 }
 
 type mockHTTPClient struct {

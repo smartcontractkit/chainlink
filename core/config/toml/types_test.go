@@ -3,6 +3,7 @@ package toml
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -1114,4 +1115,28 @@ func TestWorkflowRegistry_ValidateFetchConfig(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
+}
+
+func TestValidateOIDCCIDRLists(t *testing.T) {
+	t.Parallel()
+	list := func(v ...string) *[]netip.Prefix {
+		out := make([]netip.Prefix, len(v))
+		for i, s := range v {
+			out[i] = netip.MustParsePrefix(s)
+		}
+		return &out
+	}
+
+	require.NoError(t, validateCIDRList("x", list("10.0.0.0/24", "2001:db8::/48")))
+	require.Error(t, validateCIDRList("x", &[]netip.Prefix{{}}), "zero prefix")
+	for _, bad := range []string{"10.0.0.5/24", "::ffff:10.0.0.0/120", "::ffff:0.0.0.0/96"} {
+		require.Error(t, validateCIDRList("x", list(bad)), bad)
+	}
+
+	require.NoError(t, validateTrustedProxyPrefixLengths(list("10.0.0.0/8", "10.0.0.0/24", "2001:db8::/32")))
+	for _, bad := range []string{"0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/7", "::/0", "2001::/16"} {
+		require.Error(t, validateTrustedProxyPrefixLengths(list(bad)), bad)
+	}
+	// Two halves that together trust every IPv4 address.
+	require.Error(t, validateTrustedProxyPrefixLengths(list("0.0.0.0/1", "128.0.0.0/1")))
 }
