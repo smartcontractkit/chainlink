@@ -1,6 +1,7 @@
 package ocrcommon_test
 
 import (
+	"context"
 	"encoding/json"
 	"math/big"
 	"strconv"
@@ -49,6 +50,37 @@ func Test_InMemoryDataSource(t *testing.T) {
 	val, err := ds.Observe(t.Context(), types.ReportTimestamp{})
 	require.NoError(t, err)
 	assert.Equal(t, mockValue, val.String()) // returns expected value after pipeline run
+}
+
+// Test_InMemoryDataSource_SetsInMemorySpec verifies that synthetic data sources
+// mark their spec InMemory so the pipeline runner excludes their bridge tasks from
+// the persisted bridge response cache.
+func Test_InMemoryDataSource_SetsInMemorySpec(t *testing.T) {
+	runner := pipelinemocks.NewRunner(t)
+	var gotSpec pipeline.Spec
+	runner.On("ExecuteRun",
+		mock.MatchedBy(func(context.Context) bool { return true }),
+		mock.AnythingOfType("pipeline.Spec"),
+		mock.IsType(pipeline.Vars{})).
+		Run(func(args mock.Arguments) {
+			gotSpec = args.Get(1).(pipeline.Spec)
+		}).
+		Return(&pipeline.Run{}, pipeline.TaskRunResults{
+			{
+				Result: pipeline.Result{
+					Value: mockValue,
+					Error: nil,
+				},
+				Task: &pipeline.HTTPTask{},
+			},
+		}, nil)
+
+	ds := ocrcommon.NewInMemoryDataSource(runner, job.Job{}, pipeline.Spec{ID: 42}, logger.TestLogger(t))
+	_, err := ds.Observe(t.Context(), types.ReportTimestamp{})
+	require.NoError(t, err)
+
+	assert.True(t, gotSpec.InMemory)
+	assert.Equal(t, int32(42), gotSpec.ID)
 }
 
 func Test_CachedInMemoryDataSourceErrHandling(t *testing.T) {
