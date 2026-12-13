@@ -81,6 +81,9 @@ type ShardFailoverManager struct {
 
 	mu    sync.RWMutex
 	cache map[string]cachedEvent
+	// finished holds events the primary reported as done, so a late or repeated
+	// delivery is not cached again.
+	finished map[string]time.Time
 
 	// replayMu orders replay spawns with close, so no replay starts after
 	// close waits for replayWG.
@@ -144,8 +147,9 @@ type FailoverConfig struct {
 // Call WireHooks before engine creation and SetEngine after.
 func NewShardFailoverManager(cfg ShardFailoverManagerConfig) *ShardFailoverManager {
 	m := &ShardFailoverManager{
-		cfg:   cfg,
-		cache: make(map[string]cachedEvent),
+		cfg:      cfg,
+		cache:    make(map[string]cachedEvent),
+		finished: make(map[string]time.Time),
 	}
 	if m.cfg.Failover.ExecutionConcurrency == nil {
 		m.cfg.Failover.ExecutionConcurrency = limits.UnlimitedResourcePoolLimiter[int]()
@@ -308,6 +312,7 @@ func (m *ShardFailoverManager) HandleExecutionStatusUpdate(msg *ringpb.Execution
 	case ringpb.ExecutionStatus_EXECUTION_STATUS_UNSPECIFIED:
 	case ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS,
 		ringpb.ExecutionStatus_EXECUTION_STATUS_USER_ERROR:
+		m.markFinished(msg.TriggerEventId)
 		m.removeCachedEvent(msg.TriggerEventId)
 
 	case ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR:
@@ -424,6 +429,10 @@ func (m *ShardFailoverManager) cacheEvent(ctx context.Context, event triggers.Co
 	eventID := event.Event.Event.ID
 	failoverAt := m.timeoutBasedFailoverDeadline(ctx)
 	m.mu.Lock()
+	if _, done := m.finished[eventID]; done {
+		m.mu.Unlock()
+		return
+	}
 	_, alreadyCached := m.cache[eventID]
 	m.cache[eventID] = cachedEvent{event: event, cachedAt: time.Now(), failoverAt: failoverAt}
 	m.mu.Unlock()
@@ -604,6 +613,12 @@ func (m *ShardFailoverManager) popCachedEvent(eventID string, exit string) (trig
 	return ce.event, true
 }
 
+func (m *ShardFailoverManager) markFinished(eventID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.finished[eventID] = time.Now()
+}
+
 func (m *ShardFailoverManager) removeCachedEvent(eventID string) {
 	m.mu.Lock()
 	_, cached := m.cache[eventID]
@@ -637,6 +652,11 @@ func (m *ShardFailoverManager) pruneExpiredCachedEvents(ctx context.Context) {
 	m.mu.Lock()
 	now := time.Now()
 	expired := 0
+	for id, at := range m.finished {
+		if now.Sub(at) > cachedExpiry {
+			delete(m.finished, id)
+		}
+	}
 	for id, ce := range m.cache {
 		if now.Sub(ce.cachedAt) > cachedExpiry {
 			delete(m.cache, id)
