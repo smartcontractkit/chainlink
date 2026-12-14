@@ -45,7 +45,8 @@ on:
         default: "3"
         type: string
       don-nodes:
-        description: "Number of available DON nodes after envcmd"
+        description: "Number of available DON nodes after envcmd. Only used by the
+          product/SOT upgrade path; the Git-tag rolling path uses upgrade-nodes only."
         required: false
         default: "5"
         type: string

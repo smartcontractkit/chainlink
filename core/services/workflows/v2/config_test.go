@@ -225,6 +225,32 @@ func TestNewLimiters_WASMAwaitBatch(t *testing.T) {
 	}
 }
 
+// TestNewLimiters_WASMSecretsRequest asserts the get_secrets limiters default to the Vault DON's limits.
+func TestNewLimiters_WASMSecretsRequest(t *testing.T) {
+	t.Parallel()
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Org: "org-1", Owner: testWorkflowOwnerA, Workflow: testWorkflowID})
+	l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, l.Close()) })
+
+	batch, err := l.WASMSecretsBatch.Limit(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, cresettings.Default.VaultRequestBatchSizeLimit.DefaultValue, batch)
+
+	for name, tc := range map[string]struct {
+		limiter limits.BoundLimiter[commonconfig.Size]
+		want    commonconfig.Size
+	}{
+		"key":       {l.WASMSecretKeySize, cresettings.Default.VaultIdentifierKeySizeLimit.DefaultValue},
+		"namespace": {l.WASMSecretNamespaceSize, cresettings.Default.VaultIdentifierNamespaceSizeLimit.DefaultValue},
+		"owner":     {l.WASMSecretOwnerSize, cresettings.Default.VaultIdentifierOwnerSizeLimit.DefaultValue},
+	} {
+		got, err := tc.limiter.Limit(ctx)
+		require.NoError(t, err, name)
+		assert.Equal(t, tc.want, got, name)
+	}
+}
+
 // defaultTestConfig returns a default v2.EngineConfig. CRE settings can optionally be configured by cfgFn.
 func defaultTestConfig(t *testing.T, cfgFn func(*cresettings.Workflows)) *v2.EngineConfig {
 	lf := limits.Factory{Logger: logger.TestLogger(t)}

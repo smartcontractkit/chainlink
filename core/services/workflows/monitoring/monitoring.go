@@ -88,9 +88,10 @@ type EngineMetrics struct {
 	triggerPayloadBytes                 metric.Int64Histogram
 	executionSemaphoreWaitSeconds       metric.Float64Histogram
 
-	donTimeCallsCounter    metric.Int64Counter
-	donTimeTimeoutsCounter metric.Int64Counter
-	donTimeErrorsCounter   metric.Int64Counter
+	donTimeCallsCounter           metric.Int64Counter
+	donTimeTimeoutsCounter        metric.Int64Counter
+	donTimeErrorsCounter          metric.Int64Counter
+	donTimeRequestDurationSeconds metric.Float64Histogram
 
 	orgIDMissingCounter metric.Int64Counter
 
@@ -554,6 +555,16 @@ func InitMonitoringResourcesWithMeter(meter metric.Meter) (em *EngineMetrics, er
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to register don time errors counter: %w", err)
+	}
+
+	em.donTimeRequestDurationSeconds, err = meter.Float64Histogram(
+		"platform_engine_dontime_request_duration_seconds",
+		metric.WithDescription("Time a workflow waits for DON Time, from request to response or timeout; attribute result: cached | response | recovered | fallback"),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register don time request duration histogram: %w", err)
 	}
 
 	em.orgIDMissingCounter, err = meter.Int64Counter(
@@ -1069,6 +1080,15 @@ func (c WorkflowsMetricLabeler) IncrementDonTimeTimeoutsCounter(ctx context.Cont
 func (c WorkflowsMetricLabeler) IncrementDonTimeErrorsCounter(ctx context.Context) {
 	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
 	c.em.donTimeErrorsCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
+}
+
+// RecordDonTimeRequestDurationSeconds records how long a GetDONTime call waited for its answer.
+// result is one of cached (answered from a stored timestamp), response (answered by an OCR round),
+// recovered (request timed out but consensus still produced the time) or fallback (local node time used).
+func (c WorkflowsMetricLabeler) RecordDonTimeRequestDurationSeconds(ctx context.Context, seconds float64, result string) {
+	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+	otelLabels = append(otelLabels, attribute.String("result", result))
+	c.em.donTimeRequestDurationSeconds.Record(ctx, seconds, metric.WithAttributes(otelLabels...))
 }
 
 // IncrementOrgIDMissingCounter increments the org_id_missing counter when the

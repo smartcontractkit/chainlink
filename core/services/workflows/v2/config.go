@@ -134,6 +134,12 @@ type EngineLimiters struct {
 	WASMAwaitCapabilitiesBatch limits.BoundLimiter[int]
 	WASMAwaitSecretsBatch      limits.BoundLimiter[int]
 
+	// Bound the size of a get_secrets request from a guest; the same Vault limits the Vault DON enforces.
+	WASMSecretsBatch        limits.BoundLimiter[int]
+	WASMSecretKeySize       limits.BoundLimiter[commonconfig.Size]
+	WASMSecretNamespaceSize limits.BoundLimiter[commonconfig.Size]
+	WASMSecretOwnerSize     limits.BoundLimiter[commonconfig.Size]
+
 	ChainWriteTargets     limits.BoundLimiter[int]
 	ChainReadCalls        limits.BoundLimiter[int]
 	ConsensusCalls        limits.BoundLimiter[int]
@@ -280,6 +286,22 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 	if err != nil {
 		return err
 	}
+	l.WASMSecretsBatch, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultRequestBatchSizeLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretKeySize, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultIdentifierKeySizeLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretNamespaceSize, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultIdentifierNamespaceSizeLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretOwnerSize, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultIdentifierOwnerSizeLimit)
+	if err != nil {
+		return err
+	}
 	l.ExecutionTime, err = lf.MakeTimeLimiter(cfg.ExecutionTimeout)
 	if err != nil {
 		return err
@@ -421,6 +443,10 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 		l.WASMModulePendingCalls,
 		l.WASMAwaitCapabilitiesBatch,
 		l.WASMAwaitSecretsBatch,
+		l.WASMSecretsBatch,
+		l.WASMSecretKeySize,
+		l.WASMSecretNamespaceSize,
+		l.WASMSecretOwnerSize,
 		l.SecretsConcurrency,
 		l.ExecutionTime,
 		l.CapabilityCallTime,
@@ -472,6 +498,10 @@ func (l *EngineLimiters) Close() error {
 		l.WASMModulePendingCalls,
 		l.WASMAwaitCapabilitiesBatch,
 		l.WASMAwaitSecretsBatch,
+		l.WASMSecretsBatch,
+		l.WASMSecretKeySize,
+		l.WASMSecretNamespaceSize,
+		l.WASMSecretOwnerSize,
 		l.SecretsConcurrency,
 		l.ExecutionTime,
 		l.CapabilityCallTime,

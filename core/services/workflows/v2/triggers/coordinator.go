@@ -901,10 +901,12 @@ func (c *coordinator) admitEvent(ctx context.Context, cw *coordinatedWorkflow, t
 	case err == nil:
 		return true
 	case errors.Is(err, ErrAdmissionCached):
-		// Deliberately left un-ACKed so it can be replayed on failover. Checked
-		// before ctx.Err(), as in the legacy put, so an event cached just before
-		// an unregister is not counted as an unregistered drop.
+		// ACKed so the trigger capability stops resending it; the failover cache
+		// keeps it for replay. Checked before ctx.Err(), as in the legacy put, so
+		// an event cached just before an unregister is not counted as an
+		// unregistered drop.
 		cw.lggr.Infow("Trigger event cached for failover, not enqueuing", "triggerID", event.TriggerCapID, "eventID", event.Event.Event.ID)
+		c.ackCachedEvent(context.WithoutCancel(ctx), cw, event)
 	case ctx.Err() != nil:
 		// Unregistered during the check. Nothing was decided, so the event is not ACKed.
 		cw.lggr.Infow("Trigger admission cut short, dropping event without ACK", "triggerID", event.TriggerCapID, "eventID", event.Event.Event.ID, "err", err)
@@ -1029,6 +1031,14 @@ func logExecuteResult(lggr logger.Logger, event CoordinatedEvent, err error, rou
 
 // dropDeniedEvent handles an event the engine's admission check rejected with err. The event will never execute, so
 // it is ACKed and counted as dropped.
+func (c *coordinator) ackCachedEvent(ctx context.Context, cw *coordinatedWorkflow, event CoordinatedEvent) {
+	eventID := event.Event.Event.ID
+	registrationID := RegistrationID(cw.wid.Hex(), event.TriggerIndex)
+	if ackErr := Ack(ctx, cw.lggr, cw.metrics, event.TriggerCapID, registrationID, eventID, cw.handles[registrationID]); ackErr != nil {
+		cw.lggr.Errorw("Failed to ACK cached trigger event", "triggerID", event.TriggerCapID, "eventID", eventID, "err", ackErr)
+	}
+}
+
 func (c *coordinator) dropDeniedEvent(ctx context.Context, cw *coordinatedWorkflow, event CoordinatedEvent, err error) {
 	eventID := event.Event.Event.ID
 	registrationID := RegistrationID(cw.wid.Hex(), event.TriggerIndex)

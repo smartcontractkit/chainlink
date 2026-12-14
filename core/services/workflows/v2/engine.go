@@ -300,6 +300,11 @@ func (e *engine) put(ctx context.Context, event triggers.CoordinatedEvent) error
 	if err := e.base.cfg.Hooks.OnTriggerAdmission(ctx, event); err != nil {
 		if errors.Is(err, ErrAdmissionCache) {
 			e.base.logger().Infow("Trigger event cached for failover, not enqueuing", "triggerID", triggerID, "eventID", eventID)
+			// ACKed so the trigger capability stops resending it; the failover cache keeps it for replay.
+			registrationID := triggers.RegistrationID(e.base.cfg.WorkflowID, event.TriggerIndex)
+			if ackErr := e.base.cfg.TriggerAcknowledger.Ack(ctx, event.TriggerCapID, registrationID, eventID); ackErr != nil {
+				e.base.logger().Errorw("failed to ACK cached trigger event", "eventID", eventID, "err", ackErr)
+			}
 			return err
 		}
 		if ctx.Err() != nil {

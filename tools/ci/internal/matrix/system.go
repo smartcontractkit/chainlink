@@ -45,6 +45,9 @@ type CRERegressionEntry struct {
 }
 
 var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
+	"Test_CRE_TelemetryManagerDomainEmitters": {
+		{Topology: "workflow-gateway-capabilities", Configs: "configs/workflow-gateway-capabilities-don-telemetry-domains.toml"},
+	},
 	"Test_CRE_V2_Suite_Bucket_B": {
 		{Topology: "workflow-gateway-capabilities", Configs: "configs/workflow-gateway-capabilities-don.toml"},
 		{Topology: "workflow-gateway-capabilities-vault-stall-purge", Configs: "configs/workflow-gateway-capabilities-don-vault-stall-purge.toml"},
@@ -95,6 +98,9 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 		{Topology: "workflow-sharded-capabilities", Configs: "configs/workflow-sharded-capabilities-don.toml"},
 	},
 	"Test_CRE_V2_ShardedCapabilitiesDon2DonDiscoveryRouting": {
+		{Topology: "workflow-sharded-capabilities", Configs: "configs/workflow-sharded-capabilities-don.toml"},
+	},
+	"Test_CRE_V2_ShardFailoverLogTriggerRedelivery": {
 		{Topology: "workflow-sharded-capabilities", Configs: "configs/workflow-sharded-capabilities-don.toml"},
 	},
 	"Test_CRE_V2_ShardRingOCROverrides": {
