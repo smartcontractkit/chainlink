@@ -90,6 +90,7 @@ jobs:
             buildcmd: "just cli"
             envcmd: "cl u env.toml,products/ocr2/basic.toml"
             testcmd: "cl test ocr2 TestSmoke/rounds"
+            # 3 out of 5 nodes will be upgraded
             upgrade-nodes: "3"
             node-name-template: "don-node%d"
             versions-back: "3"
@@ -112,8 +113,9 @@ jobs:
             buildcmd: "echo nothing-to-build" # added to prevent `just cli` from being used (default buildcmd if not provided)
             envcmd: "go run -C ../../core/scripts/cre/environment . env start"
             testcmd: "go test -v -run Test_Upgrade_Suite ./smoke/cre"
-            upgrade-nodes: "3"
-            node-name-template: "workflow-node%d"
+            # 2 out of 4 nodes will be upgraded
+            upgrade-nodes: "2"
+            node-name-template: "workflow-node%d,capabilities-node%d"
             versions-back: "3"
             exclude-refs: "ccip"
             working-directory: "./system-tests/tests"

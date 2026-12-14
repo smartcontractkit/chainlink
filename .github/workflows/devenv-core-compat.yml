@@ -77,10 +77,14 @@ jobs:
       envcmd: "go run -C ../../core/scripts/cre/environment . env start"
       # bash command to run the test verifying your product
       testcmd: "go test -v -run Test_Upgrade_Suite ./smoke/cre"
-      # number of CL nodes to upgrade with new version
-      upgrade-nodes: "3"
+      # 2 upgraded + 2 old forces every  quorum to span versions,
+      # which is what the compatibility test needs.
+      upgrade-nodes: "2"
       # cl node Docker container name template, omit if you are using 'devenv'
-      node-name-template: "workflow-node%d"
+      # Upgrade both CRE DONs so version skew is exercised on the workflow
+      # and the capabilities side at the same time. The compat tool upgrades
+      # `upgrade-nodes` containers per template.
+      node-name-template: "workflow-node%d,capabilities-node%d"
       # previous versions to test (sorted by tags, SemVer)
       versions-back: "3"
       # patterns to exclude specific refs
