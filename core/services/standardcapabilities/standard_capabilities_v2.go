@@ -198,7 +198,7 @@ func (s *V2) Close() error {
 		s.launchWG.Wait()
 
 		// Before the process is stopped: see registeredCapabilities.
-		s.registered.removeAll(s.log, defaultRegistryRemoveTimeout)
+		s.registered.removeAll(s.log, defaultRegistryRemoveTimeout, nil)
 
 		var err error
 		if emptyLoop := s.emptyLoop.Load(); emptyLoop != nil {
