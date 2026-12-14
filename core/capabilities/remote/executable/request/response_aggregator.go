@@ -2,8 +2,8 @@ package request
 
 import (
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
+	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 // ResponseAggregator decides the outcome of a client request from peer replies.

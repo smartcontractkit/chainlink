@@ -8,7 +8,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
+	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 )
 
 type DonConfiguration struct {

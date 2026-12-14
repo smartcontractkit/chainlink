@@ -5,9 +5,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
@@ -43,10 +44,10 @@ func TestEngine_BuildLabelsIncludesShardAndWorkflowDon(t *testing.T) {
 	name, err := types.NewWorkflowName("test-workflow")
 	require.NoError(t, err)
 	engine := &baseEngine{cfg: &EngineConfig{ShardIndex: 2, WorkflowName: name}}
-	peerID := p2ptypes.PeerID{1}
+	peerID := ragetypes.PeerID{1}
 	node := &capabilities.Node{
 		PeerID:      &peerID,
-		WorkflowDON: capabilities.DON{ID: 7, F: 1, Members: []p2ptypes.PeerID{{1}, {2}, {3}, {4}}},
+		WorkflowDON: capabilities.DON{ID: 7, F: 1, Members: []ragetypes.PeerID{{1}, {2}, {3}, {4}}},
 	}
 
 	labels := map[string]string{}

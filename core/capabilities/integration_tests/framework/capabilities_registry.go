@@ -12,7 +12,7 @@ import (
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	kcr "github.com/smartcontractkit/chainlink-evm/gethwrappers/workflow/generated/capabilities_registry_wrapper_v2"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
+	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	registrysyncerv2 "github.com/smartcontractkit/chainlink/v2/core/services/registrysyncer/v2"
 )
 

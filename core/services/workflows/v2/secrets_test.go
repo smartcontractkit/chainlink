@@ -31,7 +31,6 @@ import (
 	"github.com/smartcontractkit/chainlink-protos/cre/go/values"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/monitoring"
 )
 
@@ -973,7 +972,7 @@ func TestSecretsFetcher_ReturnsErrorIfCantCombineShares(t *testing.T) {
 }
 
 func CreateLocalRegistry(t *testing.T, pid ragetypes.PeerID) *registry.RegistryMetadata {
-	workflowDonNodes := []p2ptypes.PeerID{
+	workflowDonNodes := []ragetypes.PeerID{
 		pid,
 		RandomUTF8BytesWord(),
 		RandomUTF8BytesWord(),
@@ -983,7 +982,7 @@ func CreateLocalRegistry(t *testing.T, pid ragetypes.PeerID) *registry.RegistryM
 	dID := uint32(1)
 	localRegistry := registry.NewRegistryMetadata(
 		logger.TestLogger(t),
-		func() (p2ptypes.PeerID, error) { return pid, nil },
+		func() (ragetypes.PeerID, error) { return pid, nil },
 		map[registry.DonID]registry.DON{
 			registry.DonID(dID): {
 				DON: capabilities.DON{
@@ -996,7 +995,7 @@ func CreateLocalRegistry(t *testing.T, pid ragetypes.PeerID) *registry.RegistryM
 				},
 			},
 		},
-		map[p2ptypes.PeerID]registry.NodeInfo{
+		map[ragetypes.PeerID]registry.NodeInfo{
 			workflowDonNodes[0]: {
 				NodeOperatorID:      1,
 				WorkflowDONId:       dID,
@@ -1041,7 +1040,7 @@ func CreateLocalRegistryWith1Node(t *testing.T, pid ragetypes.PeerID, workflowPu
 }
 
 func createLocalRegistryWithThreshold(t *testing.T, pid ragetypes.PeerID, workflowPublicKey [32]byte, vaultPublicKey []byte, threshold int) *registry.RegistryMetadata {
-	workflowDonNodes := []p2ptypes.PeerID{
+	workflowDonNodes := []ragetypes.PeerID{
 		pid,
 	}
 
@@ -1059,7 +1058,7 @@ func createLocalRegistryWithThreshold(t *testing.T, pid ragetypes.PeerID, workfl
 	dID := uint32(1)
 	localRegistry := registry.NewRegistryMetadata(
 		logger.TestLogger(t),
-		func() (p2ptypes.PeerID, error) { return pid, nil },
+		func() (ragetypes.PeerID, error) { return pid, nil },
 		map[registry.DonID]registry.DON{
 			registry.DonID(dID): {
 				DON: capabilities.DON{
@@ -1077,7 +1076,7 @@ func createLocalRegistryWithThreshold(t *testing.T, pid ragetypes.PeerID, workfl
 				},
 			},
 		},
-		map[p2ptypes.PeerID]registry.NodeInfo{
+		map[ragetypes.PeerID]registry.NodeInfo{
 			workflowDonNodes[0]: {
 				NodeOperatorID:      1,
 				WorkflowDONId:       dID,
