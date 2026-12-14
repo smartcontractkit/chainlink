@@ -8,6 +8,8 @@ import (
 )
 
 func TestReadSanitizedJSON_RedactsNestedSecrets(t *testing.T) {
+	t.Parallel()
+
 	body := `{"query":"mutation { updatePassword(input:{oldPassword: \"hunter2\", newPassword:\"s3cret\"}) { __typename } createAPIToken(input:{password:\"pw\"}) { __typename } }",` +
 		`"variables":{"input":{"oldPassword":"OLDPW","newPassword":"NEWPW","list":[{"apiKey":"AK"},{"name":"keep"}]}},` +
 		`"token":"TOP","name":"visible"}`
@@ -28,6 +30,8 @@ func TestReadSanitizedJSON_RedactsNestedSecrets(t *testing.T) {
 }
 
 func TestRedactQuery(t *testing.T) {
+	t.Parallel()
+
 	got := redact(url.Values{"api_key": {"K"}, "x": {"1"}})
 	if strings.Contains(got, "K&") || strings.Contains(got, "=K") || !strings.Contains(got, "x=1") {
 		t.Errorf("unexpected redact output %q", got)
