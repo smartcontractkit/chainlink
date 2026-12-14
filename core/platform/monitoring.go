@@ -30,6 +30,12 @@ const (
 	ValueWorkflowVersion   = "1.0.0"
 	ValueWorkflowVersionV2 = "2.0.0"
 	KeyCapabilityErrorCode = "capabilityErrorCode"
+	KeyCapabilityMethod    = "capabilityMethod"
+	KeyCapabilityOutcome   = "capabilityOutcome"
+
+	ValueCapabilityOutcomeSuccess     = "success"
+	ValueCapabilityOutcomeUserError   = "user_error"
+	ValueCapabilityOutcomeSystemError = "system_error"
 
 	// Registry and version keys
 	WorkflowRegistryAddress       = "workflowRegistryAddress"
