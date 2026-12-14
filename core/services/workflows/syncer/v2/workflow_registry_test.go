@@ -39,7 +39,35 @@ import (
 	v2 "github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2"
 )
 
-func Test_generateReconciliationEventsV2(t *testing.T) {
+type plannedEvent struct {
+	Event
+	id string
+}
+
+func testSnapshot(source string) sourceSnapshot {
+	return sourceSnapshot{Name: source, Identifier: source}
+}
+
+func planActions(wr *workflowRegistry, metadata []WorkflowMetadataView, height, source string) ([]*action, error) {
+	return plan(planInput{
+		Source:   source,
+		Head:     toLocalHead(&types.Head{Height: height}),
+		Registry: metadata,
+		Desired:  metadata,
+		Engines:  wr.engineRegistry.GetAll(),
+	})
+}
+
+func planEvents(wr *workflowRegistry, metadata []WorkflowMetadataView, height, source string) ([]plannedEvent, error) {
+	actions, err := planActions(wr, metadata, height, source)
+	events := make([]plannedEvent, 0, len(actions))
+	for _, a := range actions {
+		events = append(events, plannedEvent{Event: a.event, id: a.key.id})
+	}
+	return events, err
+}
+
+func Test_planV2(t *testing.T) {
 	t.Parallel()
 	// Validate that if no engines are on the node in the registry,
 	// and we see that the contract has workflow state,
@@ -47,7 +75,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("WorkflowActivatedEvent_whenNoEnginesInRegistry", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// No engines are in the workflow registry
 		er := NewEngineRegistry()
@@ -93,8 +120,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		// The only event is WorkflowActivatedEvent
@@ -117,7 +143,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("WorkflowUpdatedEvent", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// Engine already in the workflow registry
 		er := NewEngineRegistry()
@@ -167,8 +192,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		require.Len(t, events, 2)
@@ -196,7 +220,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("RetiredIDReusedByDifferentRecord_TearsDownStaleEngine", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		wfID := [32]byte{1}
@@ -235,8 +258,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		require.Len(t, events, 1)
@@ -247,7 +269,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("SameIDMatchingIdentity_NoOpRegardlessOfTag", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		wfID := [32]byte{1}
@@ -285,8 +306,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 		require.Empty(t, events)
 	})
@@ -294,7 +314,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("ActiveCollisionFromOtherSource_DoesNotEvictOtherSourceEngine", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		wfID := wfTypes.WorkflowID([32]byte{1})
 		privateSource := "grpc:private:v1"
 		publicSource := "contract:1:0xpublic"
@@ -316,7 +335,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			WorkflowID: wfID, Owner: []byte("attacker"), Status: WorkflowStatusActive,
 			WorkflowName: "attacker-workflow", Tag: "attacker-tag", Source: publicSource,
 		}}
-		events, err := wr.generateReconciliationEvents(ctx, map[string]*reconciliationEvent{}, metadata, &types.Head{Height: "123"}, publicSource)
+		events, err := planEvents(wr, metadata, "123", publicSource)
 		require.NoError(t, err)
 		require.Empty(t, events, "the other source's engine must not be torn down")
 	})
@@ -324,7 +343,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("PausedCollisionFromOtherSource_DoesNotStopOtherSourceEngine", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		wfID := wfTypes.WorkflowID([32]byte{9})
 		privateSource := "grpc:private-policy:v1"
 		publicSource := "contract:1:0xpublic"
@@ -346,7 +364,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			WorkflowID: wfID, Owner: []byte("attacker"), Status: WorkflowStatusPaused,
 			WorkflowName: "public-paused-collision", Source: publicSource,
 		}}
-		events, err := wr.generateReconciliationEvents(ctx, map[string]*reconciliationEvent{}, metadata, &types.Head{Height: "500"}, publicSource)
+		events, err := planEvents(wr, metadata, "500", publicSource)
 		require.NoError(t, err)
 		require.Empty(t, events, "no WorkflowPaused must be emitted for the other source's engine")
 	})
@@ -354,7 +372,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("WorkflowDeletedEvent", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// Engine already in the workflow registry
 		er := NewEngineRegistry()
@@ -381,8 +398,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		// The workflow metadata is empty
 		metadata := []WorkflowMetadataView{}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		// The only event is WorkflowDeletedEvent
@@ -395,7 +411,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		require.Equal(t, expectedDeletedEvent, events[0].Data)
 	})
 
-	t.Run("generateReconciliationEvents is side-effect free; pre-dispatch drains delete targets", func(t *testing.T) {
+	t.Run("planning is side-effect free; pre-dispatch drains delete targets", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
 		ctx := t.Context()
@@ -423,16 +439,15 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		require.NoError(t, err)
 
 		metadata := []WorkflowMetadataView{}
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		actions, err := planActions(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
-		require.Len(t, events, 1)
-		require.Equal(t, WorkflowDeleted, events[0].Name)
+		require.Len(t, actions, 1)
+		require.Equal(t, WorkflowDeleted, actions[0].event.Name)
 
 		_, draining := drainingEngine.DrainStartedAt()
-		require.False(t, draining, "generateReconciliationEvents should not mutate engine state")
+		require.False(t, draining, "plan should not mutate engine state")
 
-		wr.applyPreDispatchReconcileActions(ctx, events)
+		wr.beginDrains(ctx, actions)
 		_, draining = drainingEngine.DrainStartedAt()
 		require.True(t, draining, "pre-dispatch actions should initiate drain for delete events")
 	})
@@ -440,7 +455,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("No change", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// No engines are in the workflow registry
 		er := NewEngineRegistry()
@@ -486,8 +500,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		// The only event is WorkflowActivatedEvent
@@ -511,7 +524,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		require.NoError(t, err)
 
 		// Repeated ticks do not make any new events
-		events, err = wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err = planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 		require.Empty(t, events)
 	})
@@ -519,7 +532,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("A paused workflow doesn't start a new workflow", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// No engines are in the workflow registry
 		er := NewEngineRegistry()
@@ -565,8 +577,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 		// No events
 		require.Empty(t, events)
@@ -575,7 +586,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 	t.Run("A paused workflow deletes a running workflow", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// Engine already in the workflow registry
 		er := NewEngineRegistry()
@@ -624,8 +634,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		// The only event is WorkflowPausedEvent
@@ -637,229 +646,9 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		require.Equal(t, expectedPausedEvent.WorkflowID, events[0].Data.(WorkflowPausedEvent).WorkflowID)
 	})
 
-	t.Run("reconciles with a pending event if it has the same signature", func(t *testing.T) {
-		t.Parallel()
-		lggr := logger.TestLogger(t)
-		ctx := t.Context()
-		workflowDonNotifier := capabilities.NewDonNotifier()
-		// Engine already in the workflow registry
-		er := NewEngineRegistry()
-		wr, err := NewWorkflowRegistry(
-			lggr,
-			func(ctx context.Context, bytes []byte) (types.ContractReader, error) {
-				return nil, nil
-			},
-			"",
-			"test-chain-selector",
-			Config{
-				QueryCount:   20,
-				SyncStrategy: SyncStrategyReconciliation,
-			},
-			&eventHandler{},
-			workflowDonNotifier,
-			er,
-		)
-		fakeClock := clockwork.NewFakeClock()
-		wr.clock = fakeClock
-		require.NoError(t, err)
-
-		// The workflow metadata gets updated
-		binaryURL := "b1"
-		configURL := "c1"
-		wfID := [32]byte{1}
-		owner := []byte{}
-		wfName := "wf name 1"
-		createdAt := uint64(1000000)
-		tag := "tag1"
-		attributes := []byte{}
-		donFamily := "A"
-		metadata := []WorkflowMetadataView{
-			{
-				WorkflowID:   wfID,
-				Owner:        owner,
-				CreatedAt:    createdAt,
-				Status:       WorkflowStatusActive,
-				WorkflowName: wfName,
-				BinaryURL:    binaryURL,
-				ConfigURL:    configURL,
-				Tag:          tag,
-				Attributes:   attributes,
-				DonFamily:    donFamily,
-			},
-		}
-
-		event := WorkflowActivatedEvent{
-			WorkflowID:    wfID,
-			WorkflowOwner: owner,
-			CreatedAt:     createdAt,
-			Status:        WorkflowStatusActive,
-			WorkflowName:  wfName,
-			BinaryURL:     binaryURL,
-			ConfigURL:     configURL,
-			WorkflowTag:   tag,
-			Attributes:    attributes,
-		}
-		signature := fmt.Sprintf("%s-%s-%s", WorkflowActivated, event.WorkflowID.Hex(), toSpecStatus(WorkflowStatusActive))
-		retryCount := 2
-		nextRetryAt := fakeClock.Now().Add(5 * time.Minute)
-		pendingEvents := map[string]*reconciliationEvent{
-			event.WorkflowID.Hex(): {
-				Event: Event{
-					Data: event,
-					Name: WorkflowActivated,
-				},
-				signature:   signature,
-				id:          event.WorkflowID.Hex(),
-				retryCount:  retryCount,
-				nextRetryAt: nextRetryAt,
-			},
-		}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
-		require.NoError(t, err)
-
-		// The only event is WorkflowActivatedEvent
-		// Since there's a failing event in the pendingEvents queue, we should expect to see
-		// that event returned to us.
-		require.Empty(t, pendingEvents)
-		require.Len(t, events, 1)
-		require.Equal(t, WorkflowActivated, events[0].Name)
-		require.Equal(t, event, events[0].Data)
-		require.Equal(t, retryCount, events[0].retryCount)
-		require.Equal(t, nextRetryAt, events[0].nextRetryAt)
-	})
-
-	t.Run("dropped activation is not re-enqueued", func(t *testing.T) {
-		t.Parallel()
-		lggr := logger.TestLogger(t)
-		ctx := t.Context()
-		workflowDonNotifier := capabilities.NewDonNotifier()
-		er := NewEngineRegistry()
-		wr, err := NewWorkflowRegistry(
-			lggr,
-			func(ctx context.Context, bytes []byte) (types.ContractReader, error) {
-				return nil, nil
-			},
-			"",
-			"test-chain-selector",
-			Config{
-				QueryCount:   20,
-				SyncStrategy: SyncStrategyReconciliation,
-			},
-			&eventHandler{},
-			workflowDonNotifier,
-			er,
-		)
-		require.NoError(t, err)
-
-		wfID := wfTypes.WorkflowID([32]byte{1})
-		owner := []byte{}
-		wfName := "wf name 1"
-		metadata := []WorkflowMetadataView{
-			{
-				WorkflowID:   wfID,
-				Owner:        owner,
-				Status:       WorkflowStatusActive,
-				WorkflowName: wfName,
-			},
-		}
-		source := "TestSource"
-		signature := fmt.Sprintf("%s-%s-%s", WorkflowActivated, wfID.Hex(), toSpecStatus(WorkflowStatusActive))
-		wr.droppedActivations.drop(source, wfID.Hex(), signature)
-
-		events, err := wr.generateReconciliationEvents(ctx, map[string]*reconciliationEvent{}, metadata, &types.Head{Height: "123"}, source)
-		require.NoError(t, err)
-		require.Empty(t, events)
-	})
-
-	t.Run("a paused workflow clears a pending activated event", func(t *testing.T) {
-		t.Parallel()
-		lggr := logger.TestLogger(t)
-		ctx := t.Context()
-		workflowDonNotifier := capabilities.NewDonNotifier()
-		// Engine already in the workflow registry
-		er := NewEngineRegistry()
-		wr, err := NewWorkflowRegistry(
-			lggr,
-			func(ctx context.Context, bytes []byte) (types.ContractReader, error) {
-				return nil, nil
-			},
-			"",
-			"test-chain-selector",
-			Config{
-				QueryCount:   20,
-				SyncStrategy: SyncStrategyReconciliation,
-			},
-			&eventHandler{},
-			workflowDonNotifier,
-			er,
-		)
-		fakeClock := clockwork.NewFakeClock()
-		wr.clock = fakeClock
-		require.NoError(t, err)
-
-		// The workflow metadata gets updated
-		binaryURL := "b1"
-		configURL := "c1"
-		wfID := [32]byte{1}
-		owner := []byte{}
-		wfName := "wf name 1"
-		createdAt := uint64(1000000)
-		tag := "tag1"
-		attributes := []byte{}
-		donFamily := "A"
-		metadata := []WorkflowMetadataView{
-			{
-				WorkflowID:   wfID,
-				Owner:        owner,
-				CreatedAt:    createdAt,
-				Status:       WorkflowStatusPaused,
-				WorkflowName: wfName,
-				BinaryURL:    binaryURL,
-				ConfigURL:    configURL,
-				Tag:          tag,
-				Attributes:   attributes,
-				DonFamily:    donFamily,
-			},
-		}
-		// Now let's emit an event with the same signature; this should remove the event
-		// from the pending queue.
-		event := WorkflowActivatedEvent{
-			WorkflowID:    wfID,
-			WorkflowOwner: owner,
-			CreatedAt:     createdAt,
-			Status:        WorkflowStatusActive,
-			WorkflowName:  wfName,
-			BinaryURL:     binaryURL,
-			ConfigURL:     configURL,
-			WorkflowTag:   tag,
-			Attributes:    attributes,
-		}
-		signature := fmt.Sprintf("%s-%s-%s", WorkflowRegistered, event.WorkflowID.Hex(), toSpecStatus(WorkflowStatusActive))
-		retryCount := 2
-		nextRetryAt := fakeClock.Now().Add(5 * time.Minute)
-		pendingEvents := map[string]*reconciliationEvent{
-			event.WorkflowID.Hex(): {
-				Event: Event{
-					Data: event,
-					Name: WorkflowRegistered,
-				},
-				signature:   signature,
-				id:          event.WorkflowID.Hex(),
-				retryCount:  retryCount,
-				nextRetryAt: nextRetryAt,
-			},
-		}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
-		require.NoError(t, err)
-
-		require.Empty(t, pendingEvents)
-		require.Empty(t, events)
-	})
-
 	t.Run("delete events are handled before any other events", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// Engine already in the workflow registry
 		er := NewEngineRegistry()
@@ -910,8 +699,7 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 
 		// Delete event happens before activate event
@@ -919,10 +707,9 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		require.Equal(t, events[1].Name, WorkflowActivated)
 	})
 
-	t.Run("pending delete events are handled when workflow metadata no longer exists", func(t *testing.T) {
+	t.Run("an engine absent from the metadata is deleted", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		// Engine already in the workflow registry
 		er := NewEngineRegistry()
@@ -944,47 +731,22 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			workflowDonNotifier,
 			er,
 		)
-		fakeClock := clockwork.NewFakeClock()
-		wr.clock = fakeClock
 		require.NoError(t, err)
-
-		// A workflow is to be removed, but hits a failure, causing it to stay pending
-		event := WorkflowDeletedEvent{
-			WorkflowID: wfID,
-			Source:     "TestSource",
-		}
-		pendingEvents := map[string]*reconciliationEvent{
-			hex.EncodeToString(wfID[:]): {
-				Event: Event{
-					Data: event,
-					Name: WorkflowDeleted,
-				},
-				id:          hex.EncodeToString(wfID[:]),
-				signature:   fmt.Sprintf("%s-%s", WorkflowDeleted, hex.EncodeToString(wfID[:])),
-				nextRetryAt: time.Now(),
-				retryCount:  5,
-			},
-		}
 
 		// No workflows in metadata
 		metadata := []WorkflowMetadataView{}
 
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 		require.Len(t, events, 1)
 		require.Equal(t, WorkflowDeleted, events[0].Name)
-		require.Empty(t, pendingEvents)
 	})
 
-	// Reproduces the pending-delete reappearance race: a WorkflowDeleted event was deferred
-	// (e.g. ErrDrainInProgress) and stored in pendingEvents; before the next deletion retry
-	// runs the workflow re-appears as Active in the metadata while its engine is still in
-	// the registry. The Active+engineFound branch must drop the stale pending entry,
-	// otherwise generateReconciliationEvents trips its end-of-loop invariant check.
-	t.Run("active workflow with running engine clears stale pending WorkflowDeleted", func(t *testing.T) {
+	// A deletion deferred via ErrDrainInProgress can be superseded: before the retry runs the
+	// workflow re-appears as Active while its engine is still in the registry. Nothing is planned.
+	t.Run("active workflow with running engine plans nothing", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		er := NewEngineRegistry()
 		wfID := [32]byte{1}
@@ -1007,18 +769,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		idHex := hex.EncodeToString(wfID[:])
-		pendingEvents := map[string]*reconciliationEvent{
-			idHex: {
-				Event: Event{
-					Data: WorkflowDeletedEvent{WorkflowID: wfID, Source: "TestSource"},
-					Name: WorkflowDeleted,
-				},
-				id:        idHex,
-				signature: fmt.Sprintf("%s-%s", WorkflowDeleted, idHex),
-			},
-		}
-
 		metadata := []WorkflowMetadataView{
 			{
 				WorkflowID: wfID,
@@ -1026,19 +776,17 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 		require.Empty(t, events, "engine already matches desired Active state; no new events expected")
-		require.Empty(t, pendingEvents, "stale WorkflowDeleted pending entry must be cleared")
 	})
 
 	// Same scenario as above but the registered engine is in a draining state. The minimal
 	// fix should still clear the stale pending entry without panicking; this guards against
 	// regressions if the branch is later extended to emit a replacement WorkflowActivated.
-	t.Run("active workflow with draining engine clears stale pending WorkflowDeleted", func(t *testing.T) {
+	t.Run("active workflow with draining engine plans nothing", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		er := NewEngineRegistry()
 		wfID := [32]byte{1}
@@ -1063,18 +811,6 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		idHex := hex.EncodeToString(wfID[:])
-		pendingEvents := map[string]*reconciliationEvent{
-			idHex: {
-				Event: Event{
-					Data: WorkflowDeletedEvent{WorkflowID: wfID, Source: "TestSource"},
-					Name: WorkflowDeleted,
-				},
-				id:        idHex,
-				signature: fmt.Sprintf("%s-%s", WorkflowDeleted, idHex),
-			},
-		}
-
 		metadata := []WorkflowMetadataView{
 			{
 				WorkflowID: wfID,
@@ -1082,77 +818,9 @@ func Test_generateReconciliationEventsV2(t *testing.T) {
 			},
 		}
 
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		events, err := planEvents(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
 		require.Empty(t, events)
-		require.Empty(t, pendingEvents)
-	})
-
-	t.Run("pending activate events are handled when workflow metadata no longer exists", func(t *testing.T) {
-		t.Parallel()
-		lggr := logger.TestLogger(t)
-		ctx := t.Context()
-		workflowDonNotifier := capabilities.NewDonNotifier()
-		er := NewEngineRegistry()
-		wr, err := NewWorkflowRegistry(
-			lggr,
-			func(ctx context.Context, bytes []byte) (types.ContractReader, error) {
-				return nil, nil
-			},
-			"",
-			"test-chain-selector",
-			Config{
-				QueryCount:   20,
-				SyncStrategy: SyncStrategyReconciliation,
-			},
-			&eventHandler{},
-			workflowDonNotifier,
-			er,
-		)
-		fakeClock := clockwork.NewFakeClock()
-		wr.clock = fakeClock
-		require.NoError(t, err)
-
-		// A workflow is added, but hits a failure during creation, causing it to stay pending
-		binaryURL := "b1"
-		configURL := "c1"
-		wfID := [32]byte{1}
-		owner := []byte{}
-		wfName := "wf name 1"
-		createdAt := uint64(1000000)
-		tag := "tag1"
-		attributes := []byte{}
-		event := WorkflowActivatedEvent{
-			WorkflowID:    wfID,
-			WorkflowOwner: owner,
-			CreatedAt:     createdAt,
-			Status:        WorkflowStatusActive,
-			WorkflowName:  wfName,
-			BinaryURL:     binaryURL,
-			ConfigURL:     configURL,
-			WorkflowTag:   tag,
-			Attributes:    attributes,
-		}
-		pendingEvents := map[string]*reconciliationEvent{
-			hex.EncodeToString(wfID[:]): {
-				Event: Event{
-					Data: event,
-					Name: WorkflowActivated,
-				},
-				id:          hex.EncodeToString(wfID[:]),
-				signature:   fmt.Sprintf("%s-%s-%s", WorkflowActivated, hex.EncodeToString(wfID[:]), toSpecStatus(WorkflowStatusActive)),
-				nextRetryAt: time.Now(),
-				retryCount:  5,
-			},
-		}
-
-		// The workflow then gets removed
-		metadata := []WorkflowMetadataView{}
-
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
-		require.NoError(t, err)
-		require.Empty(t, events)
-		require.Empty(t, pendingEvents)
 	})
 }
 
@@ -1292,12 +960,11 @@ func (m *mockContractReader) Start(
 	return m.startErr
 }
 
-func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
+func Test_plan_SourceIsolation(t *testing.T) {
 	t.Parallel()
 	t.Run("only deletes engines from specified source", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: engines from two sources
@@ -1326,9 +993,7 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 
 		// Reconcile ContractWorkflowSource with empty metadata
 		// Should only delete contract engine, not GRPC engine
-		pendingEvents := make(map[string]*reconciliationEvent)
-		events, err := wr.generateReconciliationEvents(
-			ctx, pendingEvents, []WorkflowMetadataView{}, &types.Head{Height: "123"}, ContractWorkflowSourceName)
+		events, err := planEvents(wr, []WorkflowMetadataView{}, "123", ContractWorkflowSourceName)
 
 		require.NoError(t, err)
 		require.Len(t, events, 1)
@@ -1341,7 +1006,6 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 	t.Run("activates workflows tagged with source", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		er := NewEngineRegistry()
 
@@ -1374,9 +1038,7 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 			ConfigURL:    "http://config.url",
 		}}
 
-		pendingEvents := make(map[string]*reconciliationEvent)
-		events, err := wr.generateReconciliationEvents(
-			ctx, pendingEvents, metadata, &types.Head{Height: "123"}, GRPCWorkflowSourceName)
+		events, err := planEvents(wr, metadata, "123", GRPCWorkflowSourceName)
 
 		require.NoError(t, err)
 		require.Len(t, events, 1)
@@ -1389,7 +1051,6 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 	t.Run("does not delete engines from other sources when source returns empty", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: engines from two sources
@@ -1418,9 +1079,7 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 
 		// Reconcile GRPCWorkflowSource with empty metadata
 		// Should only generate delete event for GRPC engine, not contract engine
-		pendingEvents := make(map[string]*reconciliationEvent)
-		events, err := wr.generateReconciliationEvents(
-			ctx, pendingEvents, []WorkflowMetadataView{}, &types.Head{Height: "123"}, GRPCWorkflowSourceName)
+		events, err := planEvents(wr, []WorkflowMetadataView{}, "123", GRPCWorkflowSourceName)
 
 		require.NoError(t, err)
 		require.Len(t, events, 1)
@@ -1435,7 +1094,6 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 	t.Run("handles paused workflow from source", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: engine exists for a workflow
@@ -1469,9 +1127,7 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 			WorkflowName: "test-workflow",
 		}}
 
-		pendingEvents := make(map[string]*reconciliationEvent)
-		events, err := wr.generateReconciliationEvents(
-			ctx, pendingEvents, metadata, &types.Head{Height: "123"}, ContractWorkflowSourceName)
+		events, err := planEvents(wr, metadata, "123", ContractWorkflowSourceName)
 
 		require.NoError(t, err)
 		require.Len(t, events, 1)
@@ -1484,7 +1140,6 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 	t.Run("no events when source has no engines and returns empty metadata", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: engine only from contract source
@@ -1511,9 +1166,7 @@ func Test_generateReconciliationEvents_SourceIsolation(t *testing.T) {
 
 		// Reconcile GRPCWorkflowSource with empty metadata
 		// Should generate no events since GRPC has no engines
-		pendingEvents := make(map[string]*reconciliationEvent)
-		events, err := wr.generateReconciliationEvents(
-			ctx, pendingEvents, []WorkflowMetadataView{}, &types.Head{Height: "123"}, GRPCWorkflowSourceName)
+		events, err := planEvents(wr, []WorkflowMetadataView{}, "123", GRPCWorkflowSourceName)
 
 		require.NoError(t, err)
 		require.Empty(t, events)
@@ -1527,7 +1180,6 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 	t.Run("source failure does not delete engines from that source", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: engines from ContractWorkflowSource and GRPCWorkflowSource
@@ -1555,7 +1207,6 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 		require.NoError(t, err)
 
 		// Simulate: contract source succeeds with its workflow
-		contractPendingEvents := make(map[string]*reconciliationEvent)
 		contractMetadata := []WorkflowMetadataView{{
 			WorkflowID:   wfIDContract,
 			Owner:        []byte{1, 2, 3},
@@ -1565,13 +1216,12 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 			BinaryURL:    "http://binary.url",
 			ConfigURL:    "http://config.url",
 		}}
-		contractEvents, err := wr.generateReconciliationEvents(
-			ctx, contractPendingEvents, contractMetadata, &types.Head{Height: "123"}, ContractWorkflowSourceName)
+		contractEvents, err := planEvents(wr, contractMetadata, "123", ContractWorkflowSourceName)
 		require.NoError(t, err)
 		require.Empty(t, contractEvents, "No events expected since engine already exists")
 
 		// Simulate: GRPC source FAILS (returns error, so we skip reconciliation)
-		// In the actual sync loop, we would NOT call generateReconciliationEvents
+		// In the actual sync loop, we would NOT call plan
 		// when the source fetch fails. This test validates that by NOT calling the method
 		// for the failed source, the GRPC engine is preserved.
 
@@ -1586,7 +1236,6 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 	t.Run("source recovers after failure - normal reconciliation resumes", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: engines from GRPCWorkflowSource
@@ -1614,10 +1263,9 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 		require.NoError(t, err)
 
 		// Tick 1: GRPC source fails (skip reconciliation - both engines preserved)
-		// ... (simulated by not calling generateReconciliationEvents)
+		// ... (simulated by not calling plan)
 
 		// Tick 2: GRPC source recovers with only wfIDGrpc1
-		grpcPendingEvents := make(map[string]*reconciliationEvent)
 		grpcMetadata := []WorkflowMetadataView{{
 			WorkflowID:   wfIDGrpc1,
 			Owner:        []byte{1, 2, 3},
@@ -1627,8 +1275,7 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 			BinaryURL:    "http://binary.url",
 			ConfigURL:    "http://config.url",
 		}}
-		events, err := wr.generateReconciliationEvents(
-			ctx, grpcPendingEvents, grpcMetadata, &types.Head{Height: "124"}, GRPCWorkflowSourceName)
+		events, err := planEvents(wr, grpcMetadata, "124", GRPCWorkflowSourceName)
 		require.NoError(t, err)
 
 		// Should generate delete event for wfIDGrpc2 (no longer in metadata)
@@ -1669,7 +1316,7 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		// Both sources fail - we don't call generateReconciliationEvents for either
+		// Both sources fail - we don't call plan for either
 		// This is simulated by simply not calling the method
 
 		// Both engines should still exist
@@ -1680,7 +1327,6 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 	t.Run("independent source reconciliation preserves isolation", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 
 		// Setup: multiple workflows from each source
@@ -1712,7 +1358,6 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 		require.NoError(t, err)
 
 		// Contract source: wfIDContract1 removed (only wfIDContract2 remains)
-		contractPending := make(map[string]*reconciliationEvent)
 		contractMeta := []WorkflowMetadataView{{
 			WorkflowID:   wfIDContract2,
 			Status:       WorkflowStatusActive,
@@ -1721,8 +1366,7 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 			BinaryURL:    "http://binary.url",
 			ConfigURL:    "http://config.url",
 		}}
-		contractEvents, err := wr.generateReconciliationEvents(
-			ctx, contractPending, contractMeta, &types.Head{Height: "123"}, ContractWorkflowSourceName)
+		contractEvents, err := planEvents(wr, contractMeta, "123", ContractWorkflowSourceName)
 		require.NoError(t, err)
 
 		// Should delete wfIDContract1
@@ -1731,7 +1375,6 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 		require.Equal(t, wfTypes.WorkflowID(wfIDContract1), contractEvents[0].Data.(WorkflowDeletedEvent).WorkflowID)
 
 		// GRPC source: wfIDGrpc2 removed (only wfIDGrpc1 remains)
-		grpcPending := make(map[string]*reconciliationEvent)
 		grpcMeta := []WorkflowMetadataView{{
 			WorkflowID:   wfIDGrpc1,
 			Status:       WorkflowStatusActive,
@@ -1740,8 +1383,7 @@ func Test_PerSourceReconciliation_FailureIsolation(t *testing.T) {
 			BinaryURL:    "http://binary.url",
 			ConfigURL:    "http://config.url",
 		}}
-		grpcEvents, err := wr.generateReconciliationEvents(
-			ctx, grpcPending, grpcMeta, &types.Head{Height: "123"}, GRPCWorkflowSourceName)
+		grpcEvents, err := planEvents(wr, grpcMeta, "123", GRPCWorkflowSourceName)
 		require.NoError(t, err)
 
 		// Should delete wfIDGrpc2, but NOT any contract workflows
@@ -1825,35 +1467,13 @@ func Test_ParallelEventHandling(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		pendingEvents := map[string]*reconciliationEvent{}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, []WorkflowMetadataView{}, &types.Head{Height: "123"}, "TestSource")
+		actions, err := planActions(wr, []WorkflowMetadataView{}, "123", "TestSource")
 		require.NoError(t, err)
-		require.Len(t, events, n)
+		require.Len(t, actions, n)
 
-		// Simulate the parallel event loop from syncUsingReconciliationStrategy
-		sourceIdentifier := "TestSource"
-		pendingEventsBySource := map[string]map[string]*reconciliationEvent{
-			sourceIdentifier: {},
-		}
-		reconcileReport := newReconcileReport()
-
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		for _, event := range events {
-			mu.Lock()
-			reconcileReport.NumEventsByType[string(event.Name)]++
-			mu.Unlock()
-
-			wg.Go(func() {
-				handleErr := wr.handleWithMetrics(ctx, event.Event)
-				if handleErr != nil {
-					mu.Lock()
-					pendingEventsBySource[sourceIdentifier][event.id] = event
-					mu.Unlock()
-				}
-			})
-		}
-		wg.Wait()
+		stats := wr.dispatch(ctx, testSnapshot("TestSource"), wr.newReconcileState().retries, actions)
+		require.Equal(t, n, stats.Dispatched)
+		require.Equal(t, n, stats.EventsByType[string(WorkflowDeleted)])
 
 		handled := handler.GetEvents()
 		require.Len(t, handled, n)
@@ -1867,8 +1487,6 @@ func Test_ParallelEventHandling(t *testing.T) {
 			require.True(t, handledIDs[id], "expected workflow %x to be handled", id)
 		}
 
-		require.Empty(t, pendingEventsBySource[sourceIdentifier])
-		require.Equal(t, n, reconcileReport.NumEventsByType[string(WorkflowDeleted)])
 	})
 
 	t.Run("processes mixed event types concurrently", func(t *testing.T) {
@@ -1896,7 +1514,6 @@ func Test_ParallelEventHandling(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		pendingEvents := map[string]*reconciliationEvent{}
 		metadata := []WorkflowMetadataView{
 			{
 				WorkflowID:   newID,
@@ -1908,19 +1525,11 @@ func Test_ParallelEventHandling(t *testing.T) {
 				DonFamily:    "A",
 			},
 		}
-		events, err := wr.generateReconciliationEvents(ctx, pendingEvents, metadata, &types.Head{Height: "123"}, "TestSource")
+		actions, err := planActions(wr, metadata, "123", "TestSource")
 		require.NoError(t, err)
-		require.Len(t, events, 2) // 1 delete + 1 activate
+		require.Len(t, actions, 2) // 1 delete + 1 activate
 
-		var wg sync.WaitGroup
-		for _, event := range events {
-			wg.Add(1)
-			go func(evt *reconciliationEvent) {
-				defer wg.Done()
-				_ = wr.handleWithMetrics(ctx, evt.Event)
-			}(event)
-		}
-		wg.Wait()
+		wr.dispatch(ctx, testSnapshot("TestSource"), wr.newReconcileState().retries, actions)
 
 		handled := handler.GetEvents()
 		require.Len(t, handled, 2)
