@@ -442,7 +442,7 @@ func (s *Shell) runNode(c *cli.Context) error {
 			lggr.Debug("Importing eth key")
 			id, err2 := chain_selectors.GetChainIDFromSelector(k.ChainDetails().ChainSelector)
 			if err2 != nil {
-				return s.errorOut(fmt.Errorf("error getting chain id from selector when trying to import eth key %v: %w", k.JSON(), err2))
+				return s.errorOut(fmt.Errorf("error getting chain id from selector when trying to import eth key for chain selector %d: %w", k.ChainDetails().ChainSelector, err2))
 			}
 			cid, _ := big.NewInt(0).SetString(id, 10)
 			if cid == nil {
@@ -451,12 +451,12 @@ func (s *Shell) runNode(c *cli.Context) error {
 			_, err2 = app.GetKeyStore().Eth().Import(rootCtx, []byte(k.JSON()), k.Password(), cid)
 			if err2 != nil {
 				if errors.Is(err2, keystore.ErrKeyExists) {
-					lggr.Debugf("Eth key %s already exists for chain %v", k.JSON(), k.ChainDetails())
+					lggr.Debugf("Eth key already exists for chain %v", k.ChainDetails())
 					continue
 				}
 				return s.errorOut(fmt.Errorf("error importing eth key: %w", err2))
 			}
-			lggr.Debugf("Imported eth key %s for chain %v", k.JSON(), k.ChainDetails())
+			lggr.Debugf("Imported eth key for chain %v", k.ChainDetails())
 		}
 
 		for _, cs := range s.Config.EVMConfigs() {
@@ -513,10 +513,10 @@ func (s *Shell) runNode(c *cli.Context) error {
 
 	if s.Config.P2P().Enabled() {
 		if s.Config.ImportedP2PKey().JSON() != "" {
-			lggr.Debugf("Importing p2p key %s", s.Config.ImportedP2PKey().JSON())
+			lggr.Debug("Importing p2p key")
 			_, err2 := app.GetKeyStore().P2P().Import(rootCtx, []byte(s.Config.ImportedP2PKey().JSON()), s.Config.ImportedP2PKey().Password())
 			if errors.Is(err2, keystore.ErrKeyExists) {
-				lggr.Debugf("P2P key already exists %s", s.Config.ImportedP2PKey().JSON())
+				lggr.Debug("P2P key already exists")
 			} else if err2 != nil {
 				return s.errorOut(fmt.Errorf("error importing p2p key: %w", err2))
 			}
@@ -532,12 +532,12 @@ func (s *Shell) runNode(c *cli.Context) error {
 			_, err2 := app.GetKeyStore().Solana().Import(rootCtx, []byte(k.JSON()), k.Password())
 			if err2 != nil {
 				if errors.Is(err2, keystore.ErrKeyExists) {
-					lggr.Debugf("Sol key %s already exists for chain %v", k.JSON(), k.ChainDetails())
+					lggr.Debugf("Sol key already exists for chain %v", k.ChainDetails())
 					continue
 				}
 				return s.errorOut(fmt.Errorf("error importing sol key: %w", err2))
 			}
-			lggr.Debugf("Imported sol key %s for chain %v", k.JSON(), k.ChainDetails())
+			lggr.Debugf("Imported sol key for chain %v", k.ChainDetails())
 		}
 
 		err2 := app.GetKeyStore().Solana().EnsureKey(rootCtx)
@@ -557,12 +557,12 @@ func (s *Shell) runNode(c *cli.Context) error {
 			_, err2 := app.GetKeyStore().Aptos().Import(rootCtx, []byte(k.JSON()), k.Password())
 			if err2 != nil {
 				if errors.Is(err2, keystore.ErrKeyExists) {
-					lggr.Debugf("Aptos key %s already exists for chain %v", k.JSON(), k.ChainDetails())
+					lggr.Debugf("Aptos key already exists for chain %v", k.ChainDetails())
 					continue
 				}
 				return s.errorOut(fmt.Errorf("error importing aptos key: %w", err2))
 			}
-			lggr.Debugf("Imported aptos key %s for chain %v", k.JSON(), k.ChainDetails())
+			lggr.Debugf("Imported aptos key for chain %v", k.ChainDetails())
 		}
 
 		err2 := app.GetKeyStore().Aptos().EnsureKey(rootCtx)
@@ -576,12 +576,12 @@ func (s *Shell) runNode(c *cli.Context) error {
 			_, err2 := app.GetKeyStore().Stellar().Import(rootCtx, []byte(k.JSON()), k.Password())
 			if err2 != nil {
 				if errors.Is(err2, keystore.ErrKeyExists) {
-					lggr.Debugf("Stellar key %s already exists for chain %v", k.JSON(), k.ChainDetails())
+					lggr.Debugf("Stellar key already exists for chain %v", k.ChainDetails())
 					continue
 				}
 				return s.errorOut(fmt.Errorf("error importing stellar key: %w", err2))
 			}
-			lggr.Debugf("Imported stellar key %s for chain %v", k.JSON(), k.ChainDetails())
+			lggr.Debugf("Imported stellar key for chain %v", k.ChainDetails())
 		}
 
 		err2 := app.GetKeyStore().Stellar().EnsureKey(rootCtx)
@@ -615,10 +615,10 @@ func (s *Shell) runNode(c *cli.Context) error {
 	}
 	if s.Config.CRE().EnableDKGRecipient() {
 		if s.Config.ImportedDKGRecipientKey().JSON() != "" {
-			lggr.Debugf("Importing DKG recipient key %s", s.Config.ImportedDKGRecipientKey().JSON())
+			lggr.Debug("Importing DKG recipient key")
 			_, err2 := app.GetKeyStore().DKGRecipient().Import(rootCtx, []byte(s.Config.ImportedDKGRecipientKey().JSON()), s.Config.ImportedDKGRecipientKey().Password())
 			if errors.Is(err2, keystore.ErrKeyExists) {
-				lggr.Debugf("DKG recipient key already exists %s", s.Config.ImportedDKGRecipientKey().JSON())
+				lggr.Debug("DKG recipient key already exists")
 			} else if err2 != nil {
 				return s.errorOut(fmt.Errorf("error importing dkg recipient key: %w", err2))
 			}
