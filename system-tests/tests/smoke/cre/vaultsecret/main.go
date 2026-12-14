@@ -124,8 +124,10 @@ func evaluateInvalidIdentifiers(input config.TriggerInput, runtime cre.Runtime) 
 }
 
 // evaluateBatchTooBig submits a GetSecrets batch larger than the vault request
-// batch size limit and verifies the WASM host rejects it with the batch limit
-// as the cause, before the request leaves the workflow node.
+// batch size limit and verifies it is rejected with the user-facing cause. The
+// workflow node's WASM host rejects the batch before it is sent, as nodes with
+// chainlink-common#2594 do; older nodes send it and the vault DON rejects it
+// across the remote capability hop.
 func evaluateBatchTooBig(input config.TriggerInput, runtime cre.Runtime) (string, error) {
 	if len(input.BatchSecretKeys) == 0 {
 		return "", fmt.Errorf("expectBatchTooBig requires batchSecretKeys to be set")
@@ -144,7 +146,7 @@ func evaluateBatchTooBig(input config.TriggerInput, runtime cre.Runtime) (string
 		runtime.Logger().Error("Expected batch size validation to fail but GetSecrets succeeded", "count", len(reqs))
 		return "", fmt.Errorf("expected batch size validation failure for %d secrets, but batch was retrieved", len(reqs))
 	}
-	if !strings.Contains(err.Error(), "requests exceeds the limit of") {
+	if !strings.Contains(err.Error(), "exceeds the limit of") && !strings.Contains(err.Error(), "request batch size exceeds maximum of") {
 		runtime.Logger().Error("GetSecrets failed with an unexpected error", "count", len(reqs), "error", err)
 		return "", fmt.Errorf("expected batch size rejection for %d secrets, got: %w", len(reqs), err)
 	}
