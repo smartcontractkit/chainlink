@@ -44,18 +44,25 @@ type plannedEvent struct {
 	id string
 }
 
-func testSnapshot(source string) sourceSnapshot {
-	return sourceSnapshot{Name: source, Identifier: source}
+func planActions(wr *workflowRegistry, metadata []WorkflowMetadataView, height, source string) ([]*action, error) {
+	res := plan(planInput{
+		Sources: []sourceView{{
+			Name:       source,
+			Identifier: source,
+			Head:       toLocalHead(&types.Head{Height: height}),
+			Healthy:    true,
+			Registry:   metadata,
+			Desired:    metadata,
+		}},
+		Engines: wr.engineRegistry.GetAll(),
+	})
+	return res.Actions, res.Failed[source]
 }
 
-func planActions(wr *workflowRegistry, metadata []WorkflowMetadataView, height, source string) ([]*action, error) {
-	return plan(planInput{
-		Source:   source,
-		Head:     toLocalHead(&types.Head{Height: height}),
-		Registry: metadata,
-		Desired:  metadata,
-		Engines:  wr.engineRegistry.GetAll(),
-	})
+func dispatchActions(ctx context.Context, wr *workflowRegistry, actions []*action, source string) {
+	wr.dispatch(ctx, wr.newReconcileState().retries,
+		[]sourceView{{Name: source, Identifier: source}},
+		planResult{Actions: actions, Planned: map[string]struct{}{source: {}}})
 }
 
 func planEvents(wr *workflowRegistry, metadata []WorkflowMetadataView, height, source string) ([]plannedEvent, error) {
@@ -411,10 +418,9 @@ func Test_planV2(t *testing.T) {
 		require.Equal(t, expectedDeletedEvent, events[0].Data)
 	})
 
-	t.Run("planning is side-effect free; pre-dispatch drains delete targets", func(t *testing.T) {
+	t.Run("planning is side-effect free", func(t *testing.T) {
 		t.Parallel()
 		lggr := logger.TestLogger(t)
-		ctx := t.Context()
 		workflowDonNotifier := capabilities.NewDonNotifier()
 		er := NewEngineRegistry()
 		wfID := [32]byte{1}
@@ -446,10 +452,6 @@ func Test_planV2(t *testing.T) {
 
 		_, draining := drainingEngine.DrainStartedAt()
 		require.False(t, draining, "plan should not mutate engine state")
-
-		wr.beginDrains(ctx, actions)
-		_, draining = drainingEngine.DrainStartedAt()
-		require.True(t, draining, "pre-dispatch actions should initiate drain for delete events")
 	})
 
 	t.Run("No change", func(t *testing.T) {
@@ -1471,9 +1473,7 @@ func Test_ParallelEventHandling(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, actions, n)
 
-		stats := wr.dispatch(ctx, testSnapshot("TestSource"), wr.newReconcileState().retries, actions)
-		require.Equal(t, n, stats.Dispatched)
-		require.Equal(t, n, stats.EventsByType[string(WorkflowDeleted)])
+		dispatchActions(ctx, wr, actions, "TestSource")
 
 		handled := handler.GetEvents()
 		require.Len(t, handled, n)
@@ -1529,7 +1529,7 @@ func Test_ParallelEventHandling(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, actions, 2) // 1 delete + 1 activate
 
-		wr.dispatch(ctx, testSnapshot("TestSource"), wr.newReconcileState().retries, actions)
+		dispatchActions(ctx, wr, actions, "TestSource")
 
 		handled := handler.GetEvents()
 		require.Len(t, handled, 2)
@@ -1833,61 +1833,6 @@ func newTestRegistryMetrics(t *testing.T) *metrics {
 // WorkflowDeleted event path. Liveness is judged against the union regardless
 // of the row's Source attribution: IDs are content-addressed and may recur
 // across sources, and pre-attribution rows carry no source at all.
-func Test_reconcileOrphanedSpecs(t *testing.T) {
-	t.Parallel()
-
-	liveID := wfTypes.WorkflowID{1}
-	orphanID := wfTypes.WorkflowID{2}
-
-	t.Run("engine-less orphans are released regardless of attribution", func(t *testing.T) {
-		t.Parallel()
-		attributedOrphan := wfTypes.WorkflowID{3}
-		h := &orphanSweepFakeHandler{}
-		w := &workflowRegistry{lggr: logger.TestLogger(t), handler: h, engineRegistry: NewEngineRegistry(), metrics: newTestRegistryMetrics(t)}
-
-		specs := []*job.WorkflowSpec{
-			{WorkflowID: liveID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
-			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd"}, // pre-attribution row
-			{WorkflowID: attributedOrphan.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
-		}
-		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{liveID.Hex(): {}}, nil)
-
-		assert.ElementsMatch(t, []string{orphanID.Hex(), attributedOrphan.Hex()}, h.OrphanDeletes(),
-			"both orphans are released; the live spec is retained")
-	})
-
-	t.Run("row listed by any source is retained even when its attribution differs", func(t *testing.T) {
-		t.Parallel()
-		// Workflow IDs are content-addressed and may recur across sources: a
-		// row written by source-a whose ID is currently listed by source-b is
-		// live and must not be released.
-		h := &orphanSweepFakeHandler{}
-		w := &workflowRegistry{lggr: logger.TestLogger(t), handler: h, engineRegistry: NewEngineRegistry(), metrics: newTestRegistryMetrics(t)}
-
-		specs := []*job.WorkflowSpec{
-			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
-		}
-		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{orphanID.Hex(): {}}, nil)
-
-		assert.Empty(t, h.Handled(), "a row present in the union must never be released")
-	})
-
-	t.Run("engine-owned orphan is left to engine reconciliation", func(t *testing.T) {
-		t.Parallel()
-		er := NewEngineRegistry()
-		require.NoError(t, er.Add(orphanID, "test-source", &mockService{}))
-		h := &orphanSweepFakeHandler{}
-		w := &workflowRegistry{lggr: logger.TestLogger(t), handler: h, engineRegistry: er, metrics: newTestRegistryMetrics(t)}
-
-		specs := []*job.WorkflowSpec{
-			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd"},
-		}
-		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{liveID.Hex(): {}}, nil)
-
-		assert.Empty(t, h.Handled(), "engine-owned orphan must not be released here")
-	})
-}
-
 // fakeMetadataSource is a canned WorkflowMetadataSource for driving the
 // reconciliation loop: it returns fixed metadata or a fixed error.
 type fakeMetadataSource struct {

@@ -30,15 +30,9 @@ type attempt struct {
 	abandoned bool
 }
 
-type abandoned struct {
-	action  *action
-	retries int
-}
-
 type admission struct {
-	Run       []*action
-	Backoff   []*action
-	Exhausted []abandoned
+	Run     []*action
+	Backoff []*action
 }
 
 type outcome struct {
@@ -70,30 +64,36 @@ func newRetryTracker(clock clockwork.Clock, interval, maxInterval time.Duration,
 	}
 }
 
-// Sweep forgets attempts for workflows the plan no longer asks for.
-func (t *retryTracker) Sweep(source string, actions []*action) {
+// Sweep forgets attempts for workflows a planned source no longer asks for. Sources that
+// were not planned this tick keep their state, so a failing source loses nothing.
+func (t *retryTracker) Sweep(planned map[string]struct{}, actions []*action) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	wanted := make(map[string]struct{}, len(actions))
+	wanted := make(map[string]map[string]struct{})
 	for _, a := range actions {
-		wanted[a.key.id] = struct{}{}
+		if wanted[a.source] == nil {
+			wanted[a.source] = make(map[string]struct{})
+		}
+		wanted[a.source][a.key.id] = struct{}{}
 	}
-	for id := range t.attempts[source] {
-		if _, ok := wanted[id]; !ok {
-			delete(t.attempts[source], id)
+	for source := range planned {
+		for id := range t.attempts[source] {
+			if _, ok := wanted[source][id]; !ok {
+				delete(t.attempts[source], id)
+			}
 		}
 	}
 }
 
 // Admit decides which of the planned actions may be dispatched now.
-func (t *retryTracker) Admit(source string, actions []*action) admission {
+func (t *retryTracker) Admit(actions []*action) admission {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var adm admission
 	for _, a := range actions {
-		att := t.attempts[source][a.key.id]
+		att := t.attempts[a.source][a.key.id]
 		if att != nil && att.key != a.key {
-			delete(t.attempts[source], a.key.id)
+			delete(t.attempts[a.source], a.key.id)
 			att = nil
 		}
 		if att == nil {
@@ -106,35 +106,31 @@ func (t *retryTracker) Admit(source string, actions []*action) admission {
 		if a.key.kind != actionDelete {
 			a.event.Cause = att.cause
 		}
-		switch {
-		case a.key.kind == actionActivate && activationRetriesExhausted(att.retries, t.maxActivationRetries):
-			att.abandoned = true
-			adm.Exhausted = append(adm.Exhausted, abandoned{action: a, retries: att.retries})
-		case att.retries > 0 && !t.clock.Now().After(att.nextAt):
+		if att.retries > 0 && !t.clock.Now().After(att.nextAt) {
 			adm.Backoff = append(adm.Backoff, a)
-		default:
-			adm.Run = append(adm.Run, a)
+			continue
 		}
+		adm.Run = append(adm.Run, a)
 	}
 	return adm
 }
 
 // Record updates the attempt for a handled action and reports whether it was abandoned.
-func (t *retryTracker) Record(source string, a *action, err error) outcome {
+func (t *retryTracker) Record(a *action, err error) outcome {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err == nil {
-		delete(t.attempts[source], a.key.id)
+		delete(t.attempts[a.source], a.key.id)
 		return outcome{}
 	}
 
-	att := t.attempts[source][a.key.id]
+	att := t.attempts[a.source][a.key.id]
 	if att == nil {
 		att = &attempt{key: a.key, cause: a.event.Cause}
-		if t.attempts[source] == nil {
-			t.attempts[source] = make(map[string]*attempt)
+		if t.attempts[a.source] == nil {
+			t.attempts[a.source] = make(map[string]*attempt)
 		}
-		t.attempts[source][a.key.id] = att
+		t.attempts[a.source][a.key.id] = att
 	}
 
 	policy := activationRetryPolicyForEvent(a.event.Name, err)

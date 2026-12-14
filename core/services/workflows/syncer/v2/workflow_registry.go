@@ -31,7 +31,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/services/shardorchestrator"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/syncer/versioning"
-	wftypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 const name = "WorkflowRegistrySyncer"
@@ -492,33 +491,6 @@ func (w *workflowRegistry) handleWithMetrics(ctx context.Context, event Event) e
 	return err
 }
 
-// abandonActivation reports a failed activation the tracker has given up on. Abandoned state
-// is in memory only, so a node restart gives the workflow a fresh retry budget.
-func (w *workflowRegistry) abandonActivation(
-	ctx context.Context,
-	sourceName string,
-	a *action,
-	retries int,
-	reason eventsv2.ActivationAbandonReason,
-	activationErr error,
-) {
-	reasonLabel := activationAbandonReasonMetricLabel(reason)
-	w.metrics.incrementActivationDropped(ctx, sourceName, reasonLabel)
-	w.metrics.incrementActivationAbandoned(ctx, sourceName, reasonLabel)
-	w.lggr.Errorw("abandoning workflow activation",
-		"reason", reasonLabel,
-		"retryCount", retries,
-		"maxActivationRetries", w.maxActivationRetries,
-		"type", a.event.Name,
-		"id", a.key.id,
-		"workflowInfo", a.event.Info,
-		"err", activationErr,
-	)
-	if err := w.handler.EmitActivationAbandoned(ctx, a.event, reason, activationErr, activationRetryCountAsInt32(retries)); err != nil {
-		w.lggr.Errorw("failed to emit activation abandoned event", "err", err)
-	}
-}
-
 // toLocalHead converts a chainlink-common Head to our local Head struct
 func toLocalHead(head *types.Head) Head {
 	return Head{
@@ -653,55 +625,6 @@ func countEngines(engines []ServiceWithMetadata) engineCounts {
 		}
 	}
 	return c
-}
-
-// reconcileOrphanedSpecs releases persisted specs whose workflow ID is absent
-// from all sources' metadata, catching workflows deleted while the node was
-// down — no engine exists at the next tick, so engine reconciliation can't
-// generate the delete event. Liveness is checked against the union of all
-// sources (not per-source) because workflow IDs are content-addressed and a row
-// is live if any source lists it. The caller guarantees all sources succeeded;
-// if any source errored, the sweep is skipped entirely. A spec whose workflow a
-// source still lists before the shard filter (unfilteredIDs) was moved to
-// another shard, not deleted, so its event is marked as reassigned. That
-// also holds when the filter dropped the workflow for any other reason.
-func (w *workflowRegistry) reconcileOrphanedSpecs(ctx context.Context, specs []*job.WorkflowSpec, metadataUnion, unfilteredIDs map[string]struct{}) {
-	if len(specs) == 0 {
-		return
-	}
-	for _, spec := range specs {
-		if spec == nil || spec.WorkflowID == "" {
-			continue
-		}
-		if _, live := metadataUnion[spec.WorkflowID]; live {
-			continue
-		}
-		wfIDBytes, derr := hex.DecodeString(spec.WorkflowID)
-		if derr != nil || len(wfIDBytes) != len(wftypes.WorkflowID{}) {
-			w.lggr.Warnw("orphaned-spec reconciliation: skipping unparseable persisted workflow_id", "workflowID", spec.WorkflowID, "err", derr)
-			continue
-		}
-		var wfID wftypes.WorkflowID
-		copy(wfID[:], wfIDBytes)
-		if _, engineFound := w.engineRegistry.Get(wfID); engineFound {
-			// Engine-owned: per-source reconciliation deletes it with drain
-			// machinery; this path only handles engine-less leftovers.
-			continue
-		}
-		w.lggr.Debugw("orphaned workflow spec absent from all sources' metadata; releasing",
-			"workflowID", spec.WorkflowID, "owner", spec.WorkflowOwner)
-		cause := CauseUserChange
-		if _, inRegistry := unfilteredIDs[spec.WorkflowID]; inRegistry {
-			cause = CauseReassigned
-		}
-		if herr := w.handleWithMetrics(ctx, Event{
-			Name:  WorkflowDeleted,
-			Data:  WorkflowDeletedEvent{WorkflowID: wfID},
-			Cause: cause,
-		}); herr != nil {
-			w.lggr.Warnw("failed to release orphaned workflow spec", "workflowID", spec.WorkflowID, "err", herr)
-		}
-	}
 }
 
 // getTicker returns the ticker that the workflowRegistry will use to poll for events.  If the ticker

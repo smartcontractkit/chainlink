@@ -43,8 +43,9 @@ func Test_retryBackoff(t *testing.T) {
 
 func testActivateAction(id string, status uint8, cause EventCause) *action {
 	return &action{
-		key:   attemptKey{kind: actionActivate, id: id, status: status},
-		event: Event{Name: WorkflowActivated, Cause: cause},
+		source: "src",
+		key:    attemptKey{kind: actionActivate, id: id, status: status},
+		event:  Event{Name: WorkflowActivated, Cause: cause},
 	}
 }
 
@@ -63,50 +64,50 @@ func Test_retryTracker(t *testing.T) {
 		rt, clock := newTestTracker(0)
 		a := testActivateAction("a", 0, CauseUserChange)
 
-		require.Len(t, rt.Admit(source, []*action{a}).Run, 1)
-		out := rt.Record(source, a, errBoom)
+		require.Len(t, rt.Admit([]*action{a}).Run, 1)
+		out := rt.Record(a, errBoom)
 		require.Equal(t, 1, out.Retries)
 		require.Equal(t, clock.Now().Add(24*time.Second), out.NextAt)
 		require.False(t, out.Abandoned)
 
-		adm := rt.Admit(source, []*action{a})
+		adm := rt.Admit([]*action{a})
 		require.Empty(t, adm.Run)
 		require.Len(t, adm.Backoff, 1)
 
 		clock.Advance(25 * time.Second)
-		require.Len(t, rt.Admit(source, []*action{a}).Run, 1)
+		require.Len(t, rt.Admit([]*action{a}).Run, 1)
 	})
 
 	t.Run("success clears the attempt", func(t *testing.T) {
 		t.Parallel()
 		rt, _ := newTestTracker(0)
 		a := testActivateAction("a", 0, CauseUserChange)
-		rt.Record(source, a, errBoom)
-		rt.Record(source, a, nil)
-		require.Len(t, rt.Admit(source, []*action{a}).Run, 1)
-		require.Equal(t, 1, rt.Record(source, a, errBoom).Retries)
+		rt.Record(a, errBoom)
+		rt.Record(a, nil)
+		require.Len(t, rt.Admit([]*action{a}).Run, 1)
+		require.Equal(t, 1, rt.Record(a, errBoom).Retries)
 	})
 
 	t.Run("a changed key resets the retry count", func(t *testing.T) {
 		t.Parallel()
 		rt, _ := newTestTracker(0)
-		rt.Record(source, testActivateAction("a", 0, CauseUserChange), errBoom)
-		rt.Record(source, testActivateAction("a", 0, CauseUserChange), errBoom)
+		rt.Record(testActivateAction("a", 0, CauseUserChange), errBoom)
+		rt.Record(testActivateAction("a", 0, CauseUserChange), errBoom)
 
 		changed := testActivateAction("a", 1, CauseUserChange)
-		require.Len(t, rt.Admit(source, []*action{changed}).Run, 1)
-		require.Equal(t, 1, rt.Record(source, changed, errBoom).Retries)
+		require.Len(t, rt.Admit([]*action{changed}).Run, 1)
+		require.Equal(t, 1, rt.Record(changed, errBoom).Retries)
 	})
 
 	t.Run("a retried activation keeps its original cause", func(t *testing.T) {
 		t.Parallel()
 		rt, clock := newTestTracker(0)
 		first := testActivateAction("a", 0, CauseUserChange)
-		rt.Record(source, first, errBoom)
+		rt.Record(first, errBoom)
 		clock.Advance(time.Hour)
 
 		again := testActivateAction("a", 0, CauseReassigned)
-		adm := rt.Admit(source, []*action{again})
+		adm := rt.Admit([]*action{again})
 		require.Len(t, adm.Run, 1)
 		require.Equal(t, CauseUserChange, adm.Run[0].event.Cause)
 	})
@@ -115,12 +116,12 @@ func Test_retryTracker(t *testing.T) {
 		t.Parallel()
 		rt, clock := newTestTracker(0)
 		del := func(c EventCause) *action {
-			return &action{key: attemptKey{kind: actionDelete, id: "a"}, event: Event{Name: WorkflowDeleted, Cause: c}}
+			return &action{source: "src", key: attemptKey{kind: actionDelete, id: "a"}, event: Event{Name: WorkflowDeleted, Cause: c}}
 		}
-		rt.Record(source, del(CauseUserChange), errBoom)
+		rt.Record(del(CauseUserChange), errBoom)
 		clock.Advance(time.Hour)
 
-		adm := rt.Admit(source, []*action{del(CauseReassigned)})
+		adm := rt.Admit([]*action{del(CauseReassigned)})
 		require.Len(t, adm.Run, 1)
 		require.Equal(t, CauseReassigned, adm.Run[0].event.Cause)
 	})
@@ -129,33 +130,32 @@ func Test_retryTracker(t *testing.T) {
 		t.Parallel()
 		rt, _ := newTestTracker(0)
 		a := testActivateAction("a", 0, CauseUserChange)
-		out := rt.Record(source, a, nonRetryable(errBoom))
+		out := rt.Record(a, nonRetryable(errBoom))
 		require.True(t, out.Abandoned)
 		require.Equal(t, eventsv2.ActivationAbandonReason_ACTIVATION_ABANDON_REASON_NON_RETRYABLE, out.Reason)
 
-		adm := rt.Admit(source, []*action{a})
+		adm := rt.Admit([]*action{a})
 		require.Empty(t, adm.Run)
 		require.Empty(t, adm.Backoff)
-		require.Empty(t, adm.Exhausted)
 	})
 
 	t.Run("an activation is abandoned once it exhausts its retries", func(t *testing.T) {
 		t.Parallel()
 		rt, _ := newTestTracker(2)
 		a := testActivateAction("a", 0, CauseUserChange)
-		require.False(t, rt.Record(source, a, errBoom).Abandoned)
-		out := rt.Record(source, a, errBoom)
+		require.False(t, rt.Record(a, errBoom).Abandoned)
+		out := rt.Record(a, errBoom)
 		require.True(t, out.Abandoned)
 		require.Equal(t, eventsv2.ActivationAbandonReason_ACTIVATION_ABANDON_REASON_RETRY_LIMIT_EXCEEDED, out.Reason)
-		require.Empty(t, rt.Admit(source, []*action{a}).Run)
+		require.Empty(t, rt.Admit([]*action{a}).Run)
 	})
 
 	t.Run("deletes and pauses are retried indefinitely", func(t *testing.T) {
 		t.Parallel()
 		rt, _ := newTestTracker(1)
-		del := &action{key: attemptKey{kind: actionDelete, id: "a"}, event: Event{Name: WorkflowDeleted}}
+		del := &action{source: "src", key: attemptKey{kind: actionDelete, id: "a"}, event: Event{Name: WorkflowDeleted}}
 		for range 5 {
-			require.False(t, rt.Record(source, del, errBoom).Abandoned)
+			require.False(t, rt.Record(del, errBoom).Abandoned)
 		}
 	})
 
@@ -164,20 +164,33 @@ func Test_retryTracker(t *testing.T) {
 		rt, _ := newTestTracker(0)
 		a := testActivateAction("a", 0, CauseUserChange)
 		b := testActivateAction("b", 0, CauseUserChange)
-		rt.Record(source, a, nonRetryable(errBoom))
-		rt.Record(source, b, errBoom)
+		rt.Record(a, nonRetryable(errBoom))
+		rt.Record(b, errBoom)
 
-		rt.Sweep(source, []*action{b})
+		rt.Sweep(map[string]struct{}{source: {}}, []*action{b})
 
-		require.Len(t, rt.Admit(source, []*action{a}).Run, 1, "a starts from a clean slate")
-		require.Empty(t, rt.Admit(source, []*action{b}).Run, "b is still in backoff")
+		require.Len(t, rt.Admit([]*action{a}).Run, 1, "a starts from a clean slate")
+		require.Empty(t, rt.Admit([]*action{b}).Run, "b is still in backoff")
 	})
 
 	t.Run("attempts are tracked per source", func(t *testing.T) {
 		t.Parallel()
 		rt, _ := newTestTracker(0)
 		a := testActivateAction("a", 0, CauseUserChange)
-		rt.Record("one", a, nonRetryable(errBoom))
-		require.Len(t, rt.Admit("two", []*action{a}).Run, 1)
+		other := testActivateAction("a", 0, CauseUserChange)
+		other.source = "other"
+		rt.Record(a, nonRetryable(errBoom))
+		require.Len(t, rt.Admit([]*action{other}).Run, 1)
+	})
+
+	t.Run("sweep leaves sources that were not planned this tick untouched", func(t *testing.T) {
+		t.Parallel()
+		rt, _ := newTestTracker(0)
+		a := testActivateAction("a", 0, CauseUserChange)
+		rt.Record(a, nonRetryable(errBoom))
+
+		rt.Sweep(map[string]struct{}{"other": {}}, nil)
+
+		require.Empty(t, rt.Admit([]*action{a}).Run, "the failing source keeps its abandoned state")
 	})
 }

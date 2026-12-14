@@ -2,15 +2,15 @@ package v2
 
 import (
 	"context"
+	"encoding/hex"
 	"runtime"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
-	"github.com/smartcontractkit/chainlink-common/pkg/types"
-	eventsv2 "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
+	wftypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 // reconcileState is everything that survives between ticks.
@@ -27,56 +27,18 @@ func (w *workflowRegistry) newReconcileState() *reconcileState {
 	}
 }
 
-type sourceSnapshot struct {
-	Name       string
-	Identifier string
-	Head       *types.Head
-	// Registry is everything the source listed; Desired is what this node should run after the shard filter.
-	Registry []WorkflowMetadataView
-	Desired  []WorkflowMetadataView
-}
-
 type tickResult struct {
 	Fetched int
-	// Healthy is false when any source failed to fetch or filter, so no orphan sweep may run.
+	// Healthy is false when any source failed to fetch or filter.
 	Healthy bool
 	// Planned is false when any source failed to plan.
 	Planned   bool
 	Cancelled bool
-	// MetadataUnion holds every source's post-shard workflow IDs, UnfilteredIDs the same IDs
-	// before the shard filter, in any status.
-	MetadataUnion map[string]struct{}
-	UnfilteredIDs map[string]struct{}
-}
-
-func newTickResult() tickResult {
-	return tickResult{
-		Healthy:       true,
-		Planned:       true,
-		MetadataUnion: make(map[string]struct{}),
-		UnfilteredIDs: make(map[string]struct{}),
-	}
-}
-
-func (r *tickResult) observe(snap sourceSnapshot) {
-	for _, m := range snap.Registry {
-		r.UnfilteredIDs[m.WorkflowID.Hex()] = struct{}{}
-	}
-	for _, m := range snap.Desired {
-		r.MetadataUnion[m.WorkflowID.Hex()] = struct{}{}
-	}
-}
-
-type dispatchStats struct {
-	Dispatched   int
-	Backoffs     int
-	Failed       int
-	EventsByType map[string]int
 }
 
 // syncUsingReconciliationStrategy syncs workflow registry contract state by polling the workflow metadata state and comparing to local state.
 // NOTE: Paused workflows are retained as tombstones (status=paused, artifact payload cleared).
-// Each source is processed independently so that a failure in one doesn't affect workflows from other sources.
+// A failure in one source never affects the workflows of another.
 func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) {
 	ticker := w.getTicker(w.syncTickInterval)
 	state := w.newReconcileState()
@@ -97,148 +59,167 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 				w.lggr.Debug("readRegistryStateLoop stopped during processing")
 				return
 			}
-			w.finishTick(ctx, state, res)
+			w.recordTickMetrics(ctx, state, res)
 		}
 	}
 }
 
 func (w *workflowRegistry) reconcileTick(ctx context.Context, don capabilities.DON, st *reconcileState) tickResult {
 	w.lggr.Debugw("fetching workflow metadata from all sources", "don", don.Families)
-	res := newTickResult()
+	res := tickResult{Healthy: true, Planned: true}
+
+	views := make([]sourceView, 0, len(w.workflowSources))
 	for _, source := range w.workflowSources {
-		snap, err := w.fetchSource(ctx, source, don)
-		res.Fetched += len(snap.Registry)
-		if err != nil {
-			res.Healthy = false
-			continue
-		}
-		res.observe(snap)
+		view := w.fetchSource(ctx, source, don)
+		res.Fetched += len(view.Registry)
+		res.Healthy = res.Healthy && view.Healthy
+		views = append(views, view)
+	}
 
-		actions, err := plan(planInput{
-			Source:     snap.Identifier,
-			Head:       toLocalHead(snap.Head),
-			Registry:   snap.Registry,
-			Desired:    snap.Desired,
-			Engines:    w.engineRegistry.GetAll(),
-			PrevActive: st.prevActive[snap.Identifier],
-		})
-		if err != nil {
-			res.Planned = false
-			w.lggr.Errorw("Failed to plan reconciliation for source", "source", snap.Name, "error", err)
-			continue
-		}
-		st.prevActive[snap.Identifier], _ = registryStatuses(snap.Registry)
-		w.lggr.Debugw("Planned actions for source", "source", snap.Name, "num", len(actions))
-
-		w.beginDrains(ctx, actions)
-		w.dispatch(ctx, snap, st.retries, actions)
-		if ctx.Err() != nil {
-			res.Cancelled = true
-			return res
+	pr := plan(planInput{
+		Sources:    views,
+		Engines:    w.engineRegistry.GetAll(),
+		Persisted:  w.listPersisted(ctx, views),
+		PrevActive: st.prevActive,
+	})
+	for source, err := range pr.Failed {
+		res.Planned = false
+		w.lggr.Errorw("Failed to plan reconciliation for source", "source", source, "error", err)
+	}
+	for _, view := range views {
+		if _, ok := pr.Planned[view.Identifier]; ok {
+			st.prevActive[view.Identifier], _ = registryStatuses(view.Registry)
 		}
 	}
+	w.lggr.Debugw("Planned actions", "num", len(pr.Actions))
+
+	w.dispatch(ctx, st.retries, views, pr)
+	res.Cancelled = ctx.Err() != nil
 	return res
 }
 
-// fetchSource lists metadata and applies the shard filter. An error means the source
-// is skipped for this tick: no actions are planned, so nothing is deleted.
-func (w *workflowRegistry) fetchSource(ctx context.Context, source WorkflowMetadataSource, don capabilities.DON) (sourceSnapshot, error) {
-	name := source.Name()
+// fetchSource lists metadata and applies the shard filter. A source that is not Healthy
+// plans nothing this tick, so none of its engines are deleted.
+func (w *workflowRegistry) fetchSource(ctx context.Context, source WorkflowMetadataSource, don capabilities.DON) sourceView {
+	view := sourceView{Name: source.Name(), Identifier: source.SourceIdentifier()}
 	start := time.Now()
 	workflows, head, err := source.ListWorkflowMetadata(ctx, don)
 	duration := time.Since(start)
-	w.metrics.recordSourceFetch(ctx, name, len(workflows), duration, err)
+	w.metrics.recordSourceFetch(ctx, view.Name, len(workflows), duration, err)
 	if err != nil {
 		w.lggr.Errorw("Failed to fetch from source, skipping reconciliation for this source",
-			"source", name, "error", err, "durationMs", duration.Milliseconds())
-		return sourceSnapshot{}, err
+			"source", view.Name, "error", err, "durationMs", duration.Milliseconds())
+		return view
 	}
 	w.lggr.Debugw("Fetched workflows from source",
-		"source", name, "count", len(workflows), "durationMs", duration.Milliseconds())
+		"source", view.Name, "count", len(workflows), "durationMs", duration.Milliseconds())
 
-	snap := sourceSnapshot{
-		Name:       name,
-		Identifier: source.SourceIdentifier(),
-		Head:       head,
-		Registry:   workflows,
-		Desired:    workflows,
+	view.Head = toLocalHead(head)
+	view.Registry = workflows
+	view.Desired = workflows
+	if w.shardingEnabled {
+		view.Desired, err = w.filterWorkflowsByShard(ctx, workflows)
+		if err != nil {
+			w.lggr.Errorw("failed to filter workflows by shard, skipping reconciliation for this source",
+				"err", err, "source", view.Name)
+			return view
+		}
+		w.lggr.Debugw("filtered workflows by shard",
+			"total", len(workflows), "filtered", len(view.Desired), "donID", w.myDonID, "source", view.Name)
 	}
-	if !w.shardingEnabled {
-		return snap, nil
+	view.Healthy = true
+	return view
+}
+
+// listPersisted returns the persisted spec IDs, or nil when orphan reconciliation must be
+// skipped this tick: a source is unhealthy, so the live set is incomplete, or listing failed.
+func (w *workflowRegistry) listPersisted(ctx context.Context, views []sourceView) []wftypes.WorkflowID {
+	if len(views) == 0 {
+		return nil
 	}
-	snap.Desired, err = w.filterWorkflowsByShard(ctx, workflows)
+	for _, v := range views {
+		if !v.Healthy {
+			return nil
+		}
+	}
+	specs, err := w.handler.ListWorkflowSpecs(ctx)
 	if err != nil {
-		w.lggr.Errorw("failed to filter workflows by shard, skipping reconciliation for this source",
-			"err", err, "source", name)
-		return snap, err
+		w.lggr.Warnw("failed to list persisted workflow specs; skipping orphaned-spec reconciliation this tick", "err", err)
+		return nil
 	}
-	w.lggr.Debugw("filtered workflows by shard",
-		"total", len(workflows), "filtered", len(snap.Desired), "donID", w.myDonID, "source", name)
-	return snap, nil
+	ids := make([]wftypes.WorkflowID, 0, len(specs))
+	for _, spec := range specs {
+		if spec == nil || spec.WorkflowID == "" {
+			continue
+		}
+		raw, derr := hex.DecodeString(spec.WorkflowID)
+		if derr != nil || len(raw) != len(wftypes.WorkflowID{}) {
+			w.lggr.Warnw("orphaned-spec reconciliation: skipping unparseable persisted workflow_id", "workflowID", spec.WorkflowID, "err", derr)
+			continue
+		}
+		ids = append(ids, wftypes.WorkflowID(raw))
+	}
+	return ids
 }
 
-// beginDrains starts draining the target of every delete before any handler runs,
-// including deletes still in backoff, so executions wind down while a retry waits.
-func (w *workflowRegistry) beginDrains(ctx context.Context, actions []*action) {
-	for _, a := range actions {
-		if a.key.kind != actionDelete {
-			continue
-		}
-		deleted, ok := a.event.Data.(WorkflowDeletedEvent)
-		if !ok {
-			w.lggr.Warnw("skipping pre-dispatch drain due to invalid event payload type", "eventID", a.key.id, "eventType", a.event.Name)
-			continue
-		}
-		engine, exists := w.engineRegistry.Get(deleted.WorkflowID)
-		if !exists {
-			continue
-		}
-		drainable, isDrainable := engine.Service.(DrainableService)
-		if !isDrainable {
-			continue
-		}
-		if started := drainable.Drain(); started {
-			w.metrics.incrementDrainStarted(ctx)
-		}
-	}
+type sourceStats struct {
+	name       string
+	events     map[string]int
+	dispatched int
+	backoffs   int
+	failed     int
+	lastDone   time.Time
 }
 
-func (w *workflowRegistry) dispatch(ctx context.Context, snap sourceSnapshot, rt *retryTracker, actions []*action) dispatchStats {
-	stats := dispatchStats{EventsByType: make(map[string]int)}
-	for _, a := range actions {
-		stats.EventsByType[string(a.event.Name)]++
+func (w *workflowRegistry) dispatch(ctx context.Context, rt *retryTracker, views []sourceView, pr planResult) {
+	stats := make(map[string]*sourceStats, len(pr.Planned))
+	for _, v := range views {
+		if _, ok := pr.Planned[v.Identifier]; ok {
+			stats[v.Identifier] = &sourceStats{name: v.Name, events: make(map[string]int)}
+		}
+	}
+	if _, ok := pr.Planned[orphanSource]; ok {
+		stats[orphanSource] = &sourceStats{name: orphanSource, events: make(map[string]int)}
+	}
+	for _, a := range pr.Actions {
+		stats[a.source].events[string(a.event.Name)]++
 	}
 
-	rt.Sweep(snap.Identifier, actions)
-	adm := rt.Admit(snap.Identifier, actions)
-	for _, ex := range adm.Exhausted {
-		w.abandonActivation(ctx, snap.Name, ex.action, ex.retries,
-			eventsv2.ActivationAbandonReason_ACTIVATION_ABANDON_REASON_RETRY_LIMIT_EXCEEDED, nil)
-	}
+	rt.Sweep(pr.Planned, pr.Actions)
+	adm := rt.Admit(pr.Actions)
 	for _, a := range adm.Backoff {
+		stats[a.source].backoffs++
 		w.lggr.Debugw("skipping event, still in backoff", "event", a.event.Name, "id", a.key.id, "workflowInfo", a.event.Info)
 	}
-	stats.Backoffs = len(adm.Backoff)
 
-	var failed atomic.Int32
-	batchStart := time.Now()
+	var mu sync.Mutex
 	var g errgroup.Group
 	g.SetLimit(w.maxConcurrency)
+	batchStart := time.Now()
+	dispatched := 0
 	for _, a := range adm.Run {
 		if ctx.Err() != nil {
 			break
 		}
-		w.lggr.Debugw("processing event", "source", snap.Name, "event", a.event.Name, "id", a.key.id, "workflowInfo", a.event.Info)
-		stats.Dispatched++
+		w.lggr.Debugw("processing event", "source", a.sourceName, "event", a.event.Name, "id", a.key.id, "workflowInfo", a.event.Info)
+		dispatched++
+		stats[a.source].dispatched++
 		g.Go(func() error {
 			err := w.handleWithMetrics(ctx, a.event)
-			out := rt.Record(snap.Identifier, a, err)
+			out := rt.Record(a, err)
+
+			mu.Lock()
+			stats[a.source].lastDone = time.Now()
+			if err != nil && !out.Abandoned {
+				stats[a.source].failed++
+			}
+			mu.Unlock()
+
 			switch {
 			case err == nil:
 			case out.Abandoned:
-				w.abandonActivation(ctx, snap.Name, a, out.Retries, out.Reason, err)
+				w.reportAbandoned(ctx, a, out, err)
 			default:
-				failed.Add(1)
 				w.lggr.Errorw("failed to handle event, backing off...", "err", err, "type", a.event.Name,
 					"nextRetryAt", out.NextAt, "retryCount", out.Retries, "retryPolicy", out.Policy, "workflowInfo", a.event.Info)
 			}
@@ -246,42 +227,57 @@ func (w *workflowRegistry) dispatch(ctx context.Context, snap sourceSnapshot, rt
 		})
 	}
 	_ = g.Wait()
-	stats.Failed = int(failed.Load())
 
 	// Prompt the GC to reclaim transient allocations from event handling that would otherwise
 	// be delayed because the dominant CGo/wasmtime memory is invisible to the Go GC.
-	if stats.Dispatched > 0 {
+	if dispatched > 0 {
 		runtime.GC()
 	}
 
-	batchDuration := time.Since(batchStart)
-	w.metrics.recordReconcileBatch(ctx, snap.Name, stats.Dispatched, batchDuration)
-	if stats.Backoffs > 0 {
-		w.metrics.recordReconcileBackoff(ctx, snap.Name, stats.Backoffs)
+	for source, s := range stats {
+		var duration time.Duration
+		if s.dispatched > 0 {
+			duration = s.lastDone.Sub(batchStart)
+		}
+		if source != orphanSource {
+			w.metrics.recordReconcileBatch(ctx, s.name, s.dispatched, duration)
+			if s.backoffs > 0 {
+				w.metrics.recordReconcileBackoff(ctx, s.name, s.backoffs)
+			}
+		}
+		w.lggr.Infow("reconciliation tick completed",
+			"source", s.name,
+			"dispatched", s.dispatched,
+			"backoffs", s.backoffs,
+			"failed", s.backoffs+s.failed,
+			"durationMs", duration.Milliseconds(),
+			"eventsByType", s.events,
+		)
 	}
-	w.lggr.Infow("reconciliation tick completed",
-		"source", snap.Name,
-		"dispatched", stats.Dispatched,
-		"backoffs", stats.Backoffs,
-		"failed", stats.Backoffs+stats.Failed,
-		"durationMs", batchDuration.Milliseconds(),
-		"eventsByType", stats.EventsByType,
-	)
-	return stats
 }
 
-func (w *workflowRegistry) finishTick(ctx context.Context, st *reconcileState, res tickResult) {
-	if res.Healthy && len(w.workflowSources) > 0 {
-		// Listed after the engines reconciled, so a spec deleted in this tick is not swept again.
-		// A listing failure skips only orphan reconciliation this tick; engines still reconcile.
-		persistedSpecs, err := w.handler.ListWorkflowSpecs(ctx)
-		if err != nil {
-			persistedSpecs = nil
-			w.lggr.Warnw("failed to list persisted workflow specs; skipping orphaned-spec reconciliation this tick", "err", err)
-		}
-		w.reconcileOrphanedSpecs(ctx, persistedSpecs, res.MetadataUnion, res.UnfilteredIDs)
+// reportAbandoned records a failed activation the tracker has given up on. The tracker keeps
+// the workflow skipped until the plan stops asking for it; a node restart also resets it.
+func (w *workflowRegistry) reportAbandoned(ctx context.Context, a *action, out outcome, activationErr error) {
+	reason := activationAbandonReasonMetricLabel(out.Reason)
+	// TODO: activationDropped duplicates activationAbandoned; drop one once dashboards are checked.
+	w.metrics.incrementActivationDropped(ctx, a.sourceName, reason)
+	w.metrics.incrementActivationAbandoned(ctx, a.sourceName, reason)
+	w.lggr.Errorw("abandoning workflow activation",
+		"reason", reason,
+		"retryCount", out.Retries,
+		"maxActivationRetries", w.maxActivationRetries,
+		"type", a.event.Name,
+		"id", a.key.id,
+		"workflowInfo", a.event.Info,
+		"err", activationErr,
+	)
+	if err := w.handler.EmitActivationAbandoned(ctx, a.event, out.Reason, activationErr, activationRetryCountAsInt32(out.Retries)); err != nil {
+		w.lggr.Errorw("failed to emit activation abandoned event", "err", err)
 	}
+}
 
+func (w *workflowRegistry) recordTickMetrics(ctx context.Context, st *reconcileState, res tickResult) {
 	w.metrics.recordFetchedWorkflows(ctx, res.Fetched)
 
 	running := w.engineRegistry.GetAll()
