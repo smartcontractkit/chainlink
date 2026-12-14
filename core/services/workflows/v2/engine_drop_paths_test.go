@@ -457,6 +457,28 @@ func TestEngine_AdmissionDenial_StaysSilent(t *testing.T) {
 		"an admission-denied event must still be ACKed")
 }
 
+// TestEngine_AdmissionCached_IsACKed: an event the admission layer caches for failover is
+// ACKed so the trigger capability stops resending it; the failover cache keeps it for replay.
+func TestEngine_AdmissionCached_IsACKed(t *testing.T) {
+	t.Parallel()
+
+	harness := newDropPathHarness(t, dropPathLegacy, func(cfg *v2.EngineConfig) {
+		cfg.Hooks.OnTriggerAdmission = func(context.Context, triggers.CoordinatedEvent) error {
+			return v2.ErrAdmissionCache
+		}
+	})
+
+	harness.deliver(capabilities.TriggerResponse{
+		Event: capabilities.TriggerEvent{TriggerType: "basic-trigger@1.0.0", ID: "event_admission_cached"},
+	})
+
+	require.Eventually(t, func() bool { return harness.ackCalls.Load() == 1 }, 2*time.Second, 25*time.Millisecond,
+		"a cached event must be ACKed")
+	require.Never(t, func() bool {
+		return len(harness.rec.Messages(t, "beholder_entity", v2ExecutionStartedEntity)) > 0
+	}, 500*time.Millisecond, 25*time.Millisecond, "a cached event must not execute")
+}
+
 // TestEngine_UserLog_LogLineCheck covers the LogLine Limit()->Check() swap: the bound is
 // now enforced by the limiter (so it records usage/denied), truncation is driven by the
 // bound carried on the returned ErrorBoundLimited, and a settings read failure fails open

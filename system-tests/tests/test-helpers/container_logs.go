@@ -212,6 +212,12 @@ func NodesetContainerNames(t *testing.T, testEnv *ttypes.TestEnvironment, nodese
 	return nodesetContainerNames(t, testEnv, nodesetName)
 }
 
+// ContainerLogLines returns every log line containing needle from the current logs of containerName.
+func ContainerLogLines(t *testing.T, containerName, needle string) []string {
+	t.Helper()
+	return containerLogLines(t, []string{containerName}, needle)
+}
+
 // ContainerLogLineMatchesForNodeset reports whether any single log line of nodesetName's
 // containers satisfies match. Use it when several values must appear on the same line.
 func ContainerLogLineMatchesForNodeset(t *testing.T, testEnv *ttypes.TestEnvironment, nodesetName string, match func(line string) bool) bool {
