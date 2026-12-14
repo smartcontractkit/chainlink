@@ -146,10 +146,14 @@ func (d *Delegate) ServicesForSpec(ctx context.Context, spec job.Job) ([]job.Ser
 	if d.localCfg != nil {
 		capabilityID := conversions.GetCapabilityIDFromCommand(command, configJSON)
 		if capabilityID != "" && d.localCfg.IsAllowlisted(capabilityID) {
+			source := "the on-chain capabilities registry"
+			if d.localCfg.UseOffchainRegistry() {
+				source = "the offchain capabilities registry (spec_config; [Capabilities.Local] UseOffchainRegistry = true)"
+			}
 			return nil, fmt.Errorf(
-				"capability %q is in the RegistryBasedLaunchAllowlist and will be started from the on-chain registry; "+
-					"remove the job spec and let the LocalCapabilityManager handle it via [Capabilities.Local] TOML config",
-				capabilityID,
+				"job spec not started: capability %q is in [Capabilities.Local] RegistryBasedLaunchAllowlist, so the LocalCapabilityManager launches it from %s; "+
+					"this rejection is expected and harmless, and the job spec can be revoked",
+				capabilityID, source,
 			)
 		}
 	}
