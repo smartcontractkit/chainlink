@@ -20,7 +20,7 @@ import (
 	tcLog "github.com/testcontainers/testcontainers-go/log"
 	tcwait "github.com/testcontainers/testcontainers-go/wait"
 
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
 
 	"github.com/smartcontractkit/chainlink-testing-framework/lib/docker"
 	"github.com/smartcontractkit/chainlink-testing-framework/lib/docker/test_env"
@@ -42,7 +42,7 @@ type RageProxy struct {
 
 	// Generated on first time boot.
 	// Needed for RMHHome.
-	PeerID p2ptypes.PeerID
+	PeerID ragetypes.PeerID
 }
 
 func NewRage2ProxyComponent(
@@ -79,22 +79,22 @@ func NewRage2ProxyComponent(
 	return rmn, nil
 }
 
-func extractPeerID(b []byte) (p2ptypes.PeerID, error) {
+func extractPeerID(b []byte) (ragetypes.PeerID, error) {
 	var keystore struct {
 		AdditionalData string `json:"additionalData"`
 	}
 	if err := json.Unmarshal(b, &keystore); err != nil {
-		return p2ptypes.PeerID{}, err
+		return ragetypes.PeerID{}, err
 	}
 	var additionalData struct {
 		PeerID string `json:"PeerID"`
 	}
 	if err := json.Unmarshal([]byte(keystore.AdditionalData), &additionalData); err != nil {
-		return p2ptypes.PeerID{}, err
+		return ragetypes.PeerID{}, err
 	}
-	var peerID p2ptypes.PeerID
+	var peerID ragetypes.PeerID
 	if err := peerID.UnmarshalText([]byte(additionalData.PeerID)); err != nil {
-		return p2ptypes.PeerID{}, err
+		return ragetypes.PeerID{}, err
 	}
 	return peerID, nil
 }
@@ -157,7 +157,7 @@ func GenerateRMNKeyStore(lggr zerolog.Logger, image, version, platform string) (
 	return keys, fileString, passphrase, nil
 }
 
-func GeneratePeerID(lggr zerolog.Logger, image, version, imagePlatform string) (peerID p2ptypes.PeerID, content, passphrase string, err error) {
+func GeneratePeerID(lggr zerolog.Logger, image, version, imagePlatform string) (peerID ragetypes.PeerID, content, passphrase string, err error) {
 	container, err := docker.StartContainerWithRetry(lggr, tc.GenericContainerRequest{
 		AutoRemove: false,
 		Image:      fmt.Sprintf("%s:%s", image, version),
@@ -178,26 +178,26 @@ func GeneratePeerID(lggr zerolog.Logger, image, version, imagePlatform string) (
 	}()
 
 	if err != nil {
-		return p2ptypes.PeerID{}, "", "", err
+		return ragetypes.PeerID{}, "", "", err
 	}
 
 	// Copy the file from container
 	reader, err := container.CopyFileFromContainer(context.Background(), "/app/"+ProxyKeyStore)
 	if err != nil {
-		return p2ptypes.PeerID{}, "", "", err
+		return ragetypes.PeerID{}, "", "", err
 	}
 	defer reader.Close()
 
 	fileContents, err := io.ReadAll(reader)
 	if err != nil {
-		return p2ptypes.PeerID{}, "", "", err
+		return ragetypes.PeerID{}, "", "", err
 	}
 
 	fileString := string(fileContents)
 
 	peerID, err = extractPeerID(fileContents)
 	if err != nil {
-		return p2ptypes.PeerID{}, "", "", err
+		return ragetypes.PeerID{}, "", "", err
 	}
 	return peerID, fileString, DefaultAFNPassphrase, nil
 }
