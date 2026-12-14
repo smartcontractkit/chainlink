@@ -3,7 +3,7 @@ package solana
 import (
 	"errors"
 
-	mcmschangesets "github.com/smartcontractkit/cld-changesets/legacy/mcms/changesets"
+	mcmschangesets "github.com/smartcontractkit/cld-changesets/mcms/changesets/set-config"
 
 	cldfproposalutils "github.com/smartcontractkit/chainlink-deployments-framework/engine/cld/mcms/proposalutils"
 
