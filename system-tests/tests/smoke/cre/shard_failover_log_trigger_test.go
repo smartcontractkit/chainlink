@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,11 @@ import (
 	ttypes "github.com/smartcontractkit/chainlink/system-tests/tests/test-helpers/configuration"
 )
 
-var eventIDLogField = regexp.MustCompile(`"eventID":"([^"]+)"`)
+var (
+	eventIDLogField        = regexp.MustCompile(`"eventID":"([^"]+)"`)
+	triggerEventIDLogField = regexp.MustCompile(`"triggerEventID":"([^"]+)"`)
+	tsLogField             = regexp.MustCompile(`"ts":"([^"]+)"`)
+)
 
 const (
 	// The workflow-side trigger subscriber passes an event to the engine once per
@@ -33,8 +38,8 @@ PropagateOrgIDInRequestMetadata = 'true'`
 	// Resend span + failover window + margin, counted from the deploy.
 	shardLogTriggerObserveWindow = 330 * time.Second
 
-	baseTriggerPersistedLogNeedle     = "base trigger persisted pending event for ACK tracking"
-	primaryProcessingTriggerLogNeedle = "Processing trigger event"
+	baseTriggerPersistedLogNeedle = "base trigger persisted pending event for ACK tracking"
+	statusQuorumReachedLogNeedle  = "ExecutionStatusUpdate quorum reached"
 
 	// Capabilities resend only for events of a known org, so the owner is linked
 	// to one and the org ID is sent with trigger registrations.
@@ -95,29 +100,43 @@ hashed_default_assignment = false
 		t.Fatal("test context done before the observe window ended")
 	}
 
-	// An event only the secondary's capability DON delivered is a legit failover;
-	// a duplicate is one the primary processed and the secondary ran again.
-	processedByPrimary := workflowEventIDs(t_helpers.ContainerLogLinesForNodeset(t, testEnv, topo.shardZeroDON.Name, primaryProcessingTriggerLogNeedle), workflowID)
+	// Auto failover is legit when the primary's status reaches a node after the
+	// window, e.g. while Don2Don peers are still connecting. A duplicate is an
+	// event the node ran after it already had the primary's final status for it.
 	var duplicates []string
-	for eventID := range workflowEventIDs(t_helpers.ContainerLogLinesForNodeset(t, testEnv, topo.shardOneDON.Name, shardAutoFailoverExecutedLogNeedle), workflowID) {
-		if _, ok := processedByPrimary[eventID]; ok {
-			duplicates = append(duplicates, eventID)
+	for _, node := range t_helpers.NodesetContainerNames(t, testEnv, topo.shardOneDON.Name) {
+		statusLines := slices.DeleteFunc(t_helpers.ContainerLogLines(t, node, statusQuorumReachedLogNeedle), func(line string) bool {
+			return strings.Contains(line, "EXECUTION_STATUS_SYSTEM_ERROR")
+		})
+		finishedAt := firstLogTimes(t, statusLines, workflowID, triggerEventIDLogField)
+		for eventID, executedAt := range firstLogTimes(t, t_helpers.ContainerLogLines(t, node, shardAutoFailoverExecutedLogNeedle), workflowID, eventIDLogField) {
+			if doneAt, ok := finishedAt[eventID]; ok && doneAt.Before(executedAt) {
+				duplicates = append(duplicates, node+" "+eventID)
+			}
 		}
 	}
 	require.Emptyf(t, duplicates,
-		"secondary %s auto-executed log trigger events of workflow %s that the primary already processed", topo.shardOneDON.Name, workflowID)
+		"secondary %s auto-executed log trigger events of workflow %s after the primary reported them finished", topo.shardOneDON.Name, workflowID)
 	testLogger.Info().Msg("No auto failover on the secondary while the primary is healthy")
 }
 
-func workflowEventIDs(lines []string, workflowID string) map[string]struct{} {
-	ids := make(map[string]struct{})
+// firstLogTimes maps each event ID found by field to the earliest ts of the lines that mention workflowID.
+func firstLogTimes(t *testing.T, lines []string, workflowID string, field *regexp.Regexp) map[string]time.Time {
+	t.Helper()
+	times := make(map[string]time.Time)
 	for _, line := range lines {
 		if !strings.Contains(line, workflowID) {
 			continue
 		}
-		if m := eventIDLogField.FindStringSubmatch(line); m != nil {
-			ids[m[1]] = struct{}{}
+		id, ts := field.FindStringSubmatch(line), tsLogField.FindStringSubmatch(line)
+		if id == nil || ts == nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, ts[1])
+		require.NoError(t, err)
+		if prev, ok := times[id[1]]; !ok || at.Before(prev) {
+			times[id[1]] = at
 		}
 	}
-	return ids
+	return times
 }
