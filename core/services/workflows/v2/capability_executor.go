@@ -91,13 +91,15 @@ func (c *ExecutionHelper) initLimiters(limiters *EngineLimiters) {
 
 const defaultCapabilityCallLimit = 5
 
-const otherCapabilityMethod = "other"
+const (
+	writeReportMethod     = "WriteReport"
+	otherCapabilityMethod = "other"
+)
 
-// capabilityMethodLabel bounds metric cardinality: the method comes from the workflow guest.
-func (c *ExecutionHelper) capabilityMethodLabel(request *sdkpb.CapabilityRequest) string {
-	capName, _, _ := capabilities.ParseID(request.Id)
-	if _, ok := c.callLimiters[capCall{name: capName, method: request.Method}]; ok {
-		return request.Method
+// capabilityMethodLabel keeps metric cardinality low: only WriteReport is tracked separately.
+func capabilityMethodLabel(method string) string {
+	if method == writeReportMethod {
+		return writeReportMethod
 	}
 	return otherCapabilityMethod
 }
@@ -245,7 +247,7 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 
 	c.base.metrics.With(
 		platform.KeyCapabilityID, request.Id,
-		platform.KeyCapabilityMethod, c.capabilityMethodLabel(request),
+		platform.KeyCapabilityMethod, capabilityMethodLabel(request.Method),
 		platform.KeyCapabilityOutcome, capabilityCallOutcome(err),
 	).UpdateCapabilityExecutionDurationHistogram(ctx, executionDuration.Seconds())
 	if err != nil {

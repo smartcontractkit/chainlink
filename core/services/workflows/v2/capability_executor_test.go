@@ -468,24 +468,8 @@ func TestCapabilityCallOutcome(t *testing.T) {
 func TestCapabilityMethodLabel(t *testing.T) {
 	t.Parallel()
 
-	helper := &ExecutionHelper{}
-	helper.initLimiters(&EngineLimiters{})
-
-	tests := []struct {
-		name   string
-		id     string
-		method string
-		want   string
-	}{
-		{name: "known evm write", id: "evm:ChainSelector:16015286601757825753@1.0.0", method: "WriteReport", want: "WriteReport"},
-		{name: "known evm read", id: "evm:ChainSelector:16015286601757825753@1.0.0", method: "CallContract", want: "CallContract"},
-		{name: "unknown method on known capability", id: "evm:ChainSelector:16015286601757825753@1.0.0", method: "MadeUp", want: otherCapabilityMethod},
-		{name: "unknown capability", id: "custom-cap@1.0.0", method: "Execute", want: otherCapabilityMethod},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, helper.capabilityMethodLabel(&sdk.CapabilityRequest{Id: tt.id, Method: tt.method}))
-		})
-	}
+	assert.Equal(t, writeReportMethod, capabilityMethodLabel("WriteReport"))
+	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel("CallContract"))
+	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel("MadeUp"))
+	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel(""))
 }
