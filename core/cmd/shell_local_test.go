@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.uber.org/zap/zapcore"
 
 	commonkeystore "github.com/smartcontractkit/chainlink-common/keystore"
@@ -84,6 +85,7 @@ func genTestEVMRelayers(t *testing.T, cfg chainlink.GeneralConfig, ds sqlutil.Da
 			FeatureConfig:  cfg.Feature(),
 			MailMon:        &mailbox.Monitor{},
 			DS:             ds,
+			Meter:          noop.NewMeterProvider().Meter("test"),
 		},
 		EthKeystore: ethKeystore,
 		CSAKeystore: csaKeystore,
@@ -745,13 +747,22 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			// Purge fixture users to test assumption of single admin
 			pgtest.MustExec(t, db, "DELETE FROM users;")
 
+			var closeOrder []string
+			var closeOrderMu sync.Mutex
+			recordClose := func(name string) {
+				closeOrderMu.Lock()
+				defer closeOrderMu.Unlock()
+				closeOrder = append(closeOrder, name)
+			}
 			app := mocks.NewApplication(t)
 			app.On("AuthenticationProvider").Return(authProviderORM).Maybe()
 			app.On("BasicAdminUsersORM").Return(authProviderORM).Maybe()
 			app.On("GetKeyStore").Return(keyStore).Maybe()
 			app.On("GetRelayers").Return(testRelayers).Maybe()
 			app.On("Start", mock.Anything).Maybe().Return(nil)
-			app.On("Stop").Maybe().Return(nil)
+			app.On("Stop").Run(func(mock.Arguments) {
+				recordClose("app")
+			}).Maybe().Return(nil)
 			app.On("ID").Maybe().Return(uuid.New())
 
 			ethClient := clienttest.NewClient(t)
@@ -793,6 +804,10 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 				assert.NotNil(t, shell.KeyStore)
 				assert.NotNil(t, shell.DS)
 				assert.NotNil(t, shell.LDB)
+				shell.BeholderClient.OnClose = func() error {
+					recordClose("client")
+					return nil
+				}
 
 				// Now test RunNode with pre-authenticated keystore
 				// Note: RunNode will start the app but we expect it to work since keystore is authenticated
@@ -805,6 +820,11 @@ func TestShell_RunNode_WithBeforeNode(t *testing.T) {
 			}
 			// Clean up database if it was opened
 			cleanupShell(t, &shell, c)
+			closeOrderMu.Lock()
+			gotCloseOrder := append([]string(nil), closeOrder...)
+			closeOrderMu.Unlock()
+			assert.Equal(t, []string{"app", "client"}, gotCloseOrder,
+				"the application must stop before the Beholder client drains and closes")
 		})
 	}
 }

@@ -79,25 +79,8 @@ func (hf *handlerFactory) NewHandler(
 	case VaultHandlerType:
 		return vault.NewHandler(handlerConfig, dons, hf.capabilitiesRegistry, hf.workflowRegistrySyncer, hf.lggr, clockwork.NewRealClock(), hf.lf)
 	case ConfidentialRelayHandlerType:
-		// For backward compatibility, convert sharded config to legacy DONConfig
-		// using the first DON's first shard. TODO(CRE-1640): migrate to full
-		// shardedDONs/shardsConnMgrs support.
-		donConfig := shardedDONsToLegacy(dons.DONs[0])
-		don := dons.ConnMgrs[0][0]
-		return confidentialrelay.NewHandler(handlerConfig, donConfig, don, hf.lggr, clockwork.NewRealClock(), hf.lf)
+		return confidentialrelay.NewHandler(handlerConfig, dons, hf.lggr, clockwork.NewRealClock(), hf.lf)
 	default:
 		return nil, fmt.Errorf("unsupported handler type %s", handlerType)
-	}
-}
-
-func shardedDONsToLegacy(shardedDON config.ShardedDONConfig) *config.DONConfig {
-	var members []config.NodeConfig
-	if len(shardedDON.Shards) > 0 {
-		members = shardedDON.Shards[0].Nodes
-	}
-	return &config.DONConfig{
-		DonID:   shardedDON.DonName,
-		F:       shardedDON.F,
-		Members: members,
 	}
 }

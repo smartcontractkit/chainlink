@@ -182,9 +182,11 @@ func TestCapability_GetSecretsDirect(t *testing.T) {
 		}}}
 		reader := &fakeDirectSecretsReader{resp: want}
 		directReader.Set(reader)
+		received := withReceivedCounterReader(t, capability.lifecycle)
 
 		resp, err := capability.Execute(t.Context(), req)
 		require.NoError(t, err)
+		assert.Equal(t, map[receivedKey]int64{{vaulttypes.MethodSecretsGet, requestPathDirect}: 1}, receivedCounts(t, received))
 
 		got := &vault.GetSecretsResponse{}
 		require.NoError(t, resp.Payload.UnmarshalTo(got))
@@ -197,9 +199,11 @@ func TestCapability_GetSecretsDirect(t *testing.T) {
 		t.Parallel()
 		capability, directReader, _, req, _ := newDirectTestCapability(t)
 		directReader.Set(&fakeDirectSecretsReader{resp: &vault.GetSecretsResponse{}})
+		received := withReceivedCounterReader(t, capability.lifecycle)
 		req.Metadata.WorkflowOwner = "0x2222222222222222222222222222222222222222"
 		_, err := capability.Execute(t.Context(), req)
 		require.ErrorContains(t, err, "does not match workflow owner")
+		assert.Empty(t, receivedCounts(t, received), "requests rejected by validation are not counted")
 	})
 
 	t.Run("state unavailable then becomes available", func(t *testing.T) {

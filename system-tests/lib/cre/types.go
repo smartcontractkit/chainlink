@@ -31,6 +31,7 @@ import (
 	ks_sol "github.com/smartcontractkit/chainlink/deployment/cre/forwarder/solana"
 	ks_stellar "github.com/smartcontractkit/chainlink/deployment/cre/forwarder/stellar"
 	"github.com/smartcontractkit/chainlink/deployment/cre/ocr3"
+	"github.com/smartcontractkit/chainlink/deployment/cre/ocr3/ocr3_1"
 	keystone_changeset "github.com/smartcontractkit/chainlink/deployment/keystone/changeset"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/don/secrets"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/environment/blockchains"
@@ -66,6 +67,7 @@ const (
 	ConfidentialRelayCapability CapabilityFlag = "confidential-relay"
 	// ConfidentialWorkflowsCapability doubles as the enclave application name.
 	ConfidentialWorkflowsCapability CapabilityFlag = "confidential-workflows"
+	ConsensusQueueCapability        CapabilityFlag = "consensus-queue"
 	AptosCapability                 CapabilityFlag = "aptos"
 	StellarCapability               CapabilityFlag = "stellar"
 	// Add more capabilities as needed
@@ -366,6 +368,10 @@ type ConfigureCapabilityRegistryInput struct {
 	// keyed by LabelledName
 	CapabilityToOCR3Config map[string]*ocr3.OracleConfig
 
+	// keyed by LabelledName. For capabilities that run an OCR 3.1 plugin.
+	// An entry here is used instead of CapabilityToOCR3Config.
+	CapabilityToOCR3_1Config map[string]*ocr3_1.V3_1OracleConfig
+
 	// keyed by LabelledName. Non-EVM chain families whose signing keys should be
 	// included in OCR3 config signers for that capability (e.g. ["solana"]).
 	// EVM is always included.
@@ -401,9 +407,11 @@ type GatewayServiceAuth0Config struct {
 }
 
 type GatewayServiceConfig struct {
-	ServiceName string                     `yaml:"servicename"`
-	Handlers    []string                   `yaml:"handlers"`
-	DONs        []string                   `yaml:"dons"`
+	ServiceName string   `yaml:"servicename"`
+	Handlers    []string `yaml:"handlers"`
+	DONs        []string `yaml:"dons"`
+	// ShardedDONs lists sharded DONs as shard DON names ordered by shard index.
+	ShardedDONs [][]string                 `yaml:"shardedDONs,omitempty"`
 	Auth0       *GatewayServiceAuth0Config `yaml:"auth0,omitempty"`
 }
 
@@ -777,7 +785,7 @@ func (m *DonMetadata) StellarChains() []string {
 
 func (m *DonMetadata) RequiresOCR() bool {
 	return slices.Contains(m.Flags, ConsensusCapability) ||
-		slices.Contains(m.Flags, VaultCapability) || slices.Contains(m.Flags, EVMCapability) || slices.Contains(m.Flags, SolanaCapability)
+		slices.Contains(m.Flags, VaultCapability) || slices.Contains(m.Flags, ConsensusQueueCapability) || slices.Contains(m.Flags, EVMCapability) || slices.Contains(m.Flags, SolanaCapability)
 }
 
 func (m *DonMetadata) RequiresGateway() bool {
@@ -813,7 +821,7 @@ func (m *DonMetadata) HasOnlyLocalCapabilities() bool {
 }
 
 // ConfigureForGatewayAccess adds gateway connector configuration to each node;s TOML config. It only adds connectors, if they are not already present.
-func (m *DonMetadata) ConfigureForGatewayAccess(chainID uint64, connectors GatewayConnectors) error {
+func (m *DonMetadata) ConfigureForGatewayAccess(chainID uint64, donID string, connectors GatewayConnectors) error {
 	workers, wErr := m.Workers()
 	if wErr != nil {
 		return wErr
@@ -836,7 +844,7 @@ func (m *DonMetadata) ConfigureForGatewayAccess(chainID uint64, connectors Gatew
 		// if no gateways are configured, then gateway connector config is most probably also not configured
 		if len(typedConfig.Capabilities.GatewayConnector.Gateways) == 0 {
 			typedConfig.Capabilities.GatewayConnector = coretoml.GatewayConnector{
-				DonID:             new(m.Name),
+				DonID:             new(donID),
 				ChainIDForNodeKey: new(strconv.FormatUint(chainID, 10)),
 				NodeAddress:       new(evmKey.PublicAddress.Hex()),
 			}
@@ -1744,6 +1752,8 @@ type PreEnvStartupOutput struct {
 	DONCapabilityWithConfig []keystone_changeset.DONCapabilityWithConfig
 	// keyed by LabelledName
 	CapabilityToOCR3Config map[string]*ocr3.OracleConfig
+	// keyed by LabelledName. For capabilities that run an OCR 3.1 plugin.
+	CapabilityToOCR3_1Config map[string]*ocr3_1.V3_1OracleConfig
 	// keyed by LabelledName. Non-EVM chain families whose signing keys should be
 	// included in OCR3 config signers for that capability (e.g. ["solana"]).
 	// EVM is always included.

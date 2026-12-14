@@ -864,6 +864,42 @@ func TestConfidentialModule_SetRestrictions(t *testing.T) {
 	})
 }
 
+type plainExecutionHelper struct {
+	host.ExecutionHelper
+	executionID string
+}
+
+func (p *plainExecutionHelper) GetWorkflowExecutionID() string { return p.executionID }
+
+func TestConfidentialModule_ExecuteConsumesStateOnError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		gate   limits.GateLimiter
+		helper host.ExecutionHelper
+	}{
+		{"gate closed", limits.NewGateLimiter(false), &stubExecutionHelper{executionID: "exec-1"}},
+		{"helper without raw secrets", limits.NewGateLimiter(true), &plainExecutionHelper{executionID: "exec-1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mod := mustNewConfidentialModule(t, regmocks.NewCapabilitiesRegistry(t), &confidentialrelay.ExecutionHandlers{}, "", nil, "wf", "owner", "name", "tag", tt.gate, logger.Nop())
+			mod.SetRequirements("exec-1", &sdkpb.Requirements{})
+			mod.SetRestrictions("exec-1", &sdkpb.Restrictions{})
+
+			_, err := mod.Execute(context.Background(), &sdkpb.ExecuteRequest{}, tt.helper)
+			require.Error(t, err)
+
+			_, ok := mod.requirements.Load("exec-1")
+			assert.False(t, ok)
+			_, ok = mod.restritions.Load("exec-1")
+			assert.False(t, ok)
+		})
+	}
+}
+
 func TestConfidentialModule_InterfaceMethods(t *testing.T) {
 	t.Parallel()
 	mod := mustNewConfidentialModule(t, regmocks.NewCapabilitiesRegistry(t), &confidentialrelay.ExecutionHandlers{},

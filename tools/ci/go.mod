@@ -1,6 +1,6 @@
 module github.com/smartcontractkit/chainlink/v2/tools/ci
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/sethvargo/go-githubactions v1.4.0

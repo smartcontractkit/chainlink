@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -13,13 +15,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/workflowkey"
+	"github.com/smartcontractkit/chainlink-common/pkg/beholder/beholdertest"
 	commonCap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
-	"github.com/smartcontractkit/chainlink-common/pkg/loop"
+	"github.com/smartcontractkit/chainlink-common/pkg/custmsg"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink-common/pkg/types"
-	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/query/primitives"
 	"github.com/smartcontractkit/chainlink-evm/gethwrappers/workflow/generated/workflow_registry_wrapper_v2"
 	ringpb "github.com/smartcontractkit/chainlink-protos/ring/go"
@@ -28,6 +32,8 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
 	"github.com/smartcontractkit/chainlink/v2/core/services/shardorchestrator"
+	artifacts "github.com/smartcontractkit/chainlink/v2/core/services/workflows/artifacts/v2"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	wfTypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 	v2 "github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2"
@@ -2036,12 +2042,12 @@ func TestWorkflowRegistry_ShardResolverWiring(t *testing.T) {
 
 	t.Run("manual-only: nil client does not auto-wire; explicit resolver used", func(t *testing.T) {
 		t.Parallel()
-		settings := &loop.AtomicSettings{}
-		require.NoError(t, settings.Store(core.SettingsUpdate{
+		shardSettings := &settings.Atomic{}
+		require.NoError(t, shardSettings.Store(settings.Snapshot{
 			Settings: manualConfigTOML,
 			Hash:     "test",
 		}))
-		manual := shardownership.NewManualShardResolver(settings, nil, nil, logger.TestLogger(t))
+		manual := shardownership.NewManualShardResolver(shardSettings, nil, nil, logger.TestLogger(t))
 		wr := newReg(t,
 			WithShardEnabled(true),
 			WithShardOrchestratorClient(nil),
@@ -2058,8 +2064,8 @@ func TestWorkflowRegistry_ShardResolverWiring(t *testing.T) {
 
 	t.Run("ringocr-with-overrides: explicit resolver not overwritten by auto-wire", func(t *testing.T) {
 		t.Parallel()
-		settings := &loop.AtomicSettings{}
-		require.NoError(t, settings.Store(core.SettingsUpdate{
+		shardSettings := &settings.Atomic{}
+		require.NoError(t, shardSettings.Store(settings.Snapshot{
 			Settings: manualConfigTOML,
 			Hash:     "test",
 		}))
@@ -2067,7 +2073,7 @@ func TestWorkflowRegistry_ShardResolverWiring(t *testing.T) {
 			wf1.Hex(): 0,
 			wf2.Hex(): 1,
 		}}
-		override := shardownership.NewOverrideShardResolver(settings, nil, nil,
+		override := shardownership.NewOverrideShardResolver(shardSettings, nil, nil,
 			shardownership.NewRingOCRShardResolver(ringClient, logger.TestLogger(t)),
 			logger.TestLogger(t))
 		wr := newReg(t,
@@ -2087,15 +2093,15 @@ func TestWorkflowRegistry_ShardResolverWiring(t *testing.T) {
 
 	t.Run("explicit resolver before WithShardOrchestratorClient is preserved", func(t *testing.T) {
 		t.Parallel()
-		settings := &loop.AtomicSettings{}
-		require.NoError(t, settings.Store(core.SettingsUpdate{
+		shardSettings := &settings.Atomic{}
+		require.NoError(t, shardSettings.Store(settings.Snapshot{
 			Settings: manualConfigTOML,
 			Hash:     "test",
 		}))
 		ringClient := &mockShardMappingClient{mappings: map[string]uint32{
 			wf1.Hex(): 0,
 		}}
-		override := shardownership.NewOverrideShardResolver(settings, nil, nil,
+		override := shardownership.NewOverrideShardResolver(shardSettings, nil, nil,
 			shardownership.NewRingOCRShardResolver(ringClient, logger.TestLogger(t)),
 			logger.TestLogger(t))
 		wr := newReg(t,
@@ -2186,18 +2192,24 @@ func (h *orphanSweepFakeHandler) Handled() []Event {
 // dispatched to the handler. In these tests the engine registry is empty, so
 // every delete is sweep-generated.
 func (h *orphanSweepFakeHandler) OrphanDeletes() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	var ids []string
-	for _, evt := range h.handled {
-		if evt.Name != WorkflowDeleted {
-			continue
-		}
+	for _, evt := range h.DeleteEvents() {
 		if payload, ok := evt.Data.(WorkflowDeletedEvent); ok {
 			ids = append(ids, payload.WorkflowID.Hex())
 		}
 	}
 	return ids
+}
+
+// DeleteEvents returns every WorkflowDeleted event dispatched to the handler.
+func (h *orphanSweepFakeHandler) DeleteEvents() []Event {
+	var deleted []Event
+	for _, evt := range h.Handled() {
+		if evt.Name == WorkflowDeleted {
+			deleted = append(deleted, evt)
+		}
+	}
+	return deleted
 }
 
 func newTestRegistryMetrics(t *testing.T) *metrics {
@@ -2229,7 +2241,7 @@ func Test_reconcileOrphanedSpecs(t *testing.T) {
 			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd"}, // pre-attribution row
 			{WorkflowID: attributedOrphan.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
 		}
-		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{liveID.Hex(): {}})
+		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{liveID.Hex(): {}}, nil)
 
 		assert.ElementsMatch(t, []string{orphanID.Hex(), attributedOrphan.Hex()}, h.OrphanDeletes(),
 			"both orphans are released; the live spec is retained")
@@ -2246,7 +2258,7 @@ func Test_reconcileOrphanedSpecs(t *testing.T) {
 		specs := []*job.WorkflowSpec{
 			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
 		}
-		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{orphanID.Hex(): {}})
+		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{orphanID.Hex(): {}}, nil)
 
 		assert.Empty(t, h.Handled(), "a row present in the union must never be released")
 	})
@@ -2261,7 +2273,7 @@ func Test_reconcileOrphanedSpecs(t *testing.T) {
 		specs := []*job.WorkflowSpec{
 			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd"},
 		}
-		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{liveID.Hex(): {}})
+		w.reconcileOrphanedSpecs(t.Context(), specs, map[string]struct{}{liveID.Hex(): {}}, nil)
 
 		assert.Empty(t, h.Handled(), "engine-owned orphan must not be released here")
 	})
@@ -2451,6 +2463,361 @@ func Test_syncLoop_OrphanedSpecs(t *testing.T) {
 			assert.Equal(t, movedID.Hex(), id, "only the moved workflow is released")
 		}
 	})
+
+	t.Run("sweep of a shard-moved workflow is marked as reassigned", func(t *testing.T) {
+		t.Parallel()
+		movedID := wfTypes.WorkflowID{4}
+		movedMeta := liveMeta
+		movedMeta.WorkflowID = movedID
+		h := &orphanSweepFakeHandler{specs: []*job.WorkflowSpec{
+			{WorkflowID: movedID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
+		}}
+		wr, tick := newSweepLoopRegistry(t, h, NewEngineRegistry(), []WorkflowMetadataSource{
+			&fakeMetadataSource{name: "source-a", metadata: []WorkflowMetadataView{movedMeta}},
+		},
+			WithShardEnabled(true),
+			WithShardOrchestratorClient(&mockShardMappingClient{mappings: map[string]uint32{
+				movedID.Hex(): 1, // active on-chain, owned by another shard
+			}}),
+		)
+
+		runOneSweepTick(t, wr, tick)
+
+		deleted := h.DeleteEvents()
+		require.NotEmpty(t, deleted, "the shard-moved workflow must be swept")
+		for _, evt := range deleted {
+			assert.Equal(t, CauseReassigned, evt.Cause, "the workflow is still active on-chain, so the user must not see a delete")
+		}
+	})
+
+	t.Run("sweep of a paused shard-moved workflow is marked as reassigned", func(t *testing.T) {
+		t.Parallel()
+		movedID := wfTypes.WorkflowID{4}
+		movedMeta := liveMeta
+		movedMeta.WorkflowID = movedID
+		movedMeta.Status = WorkflowStatusPaused
+		h := &orphanSweepFakeHandler{specs: []*job.WorkflowSpec{
+			{WorkflowID: movedID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a", Status: job.WorkflowSpecStatusPaused},
+		}}
+		wr, tick := newSweepLoopRegistry(t, h, NewEngineRegistry(), []WorkflowMetadataSource{
+			&fakeMetadataSource{name: "source-a", metadata: []WorkflowMetadataView{movedMeta}},
+		},
+			WithShardEnabled(true),
+			WithShardOrchestratorClient(&mockShardMappingClient{mappings: map[string]uint32{
+				movedID.Hex(): 1,
+			}}),
+		)
+
+		runOneSweepTick(t, wr, tick)
+
+		deleted := h.DeleteEvents()
+		require.NotEmpty(t, deleted, "the paused shard-moved workflow must be swept")
+		for _, evt := range deleted {
+			assert.Equal(t, CauseReassigned, evt.Cause, "the workflow is still paused on-chain, so the user must not see a delete")
+		}
+	})
+
+	for _, status := range []uint8{WorkflowStatusActive, WorkflowStatusPaused} {
+		t.Run(fmt.Sprintf("manual resolver sweep of a workflow with status %d is marked as reassigned", status), func(t *testing.T) {
+			t.Parallel()
+			owner := make([]byte, 20)
+			copy(owner, []byte{0xaa, 0xbb, 0xcc, 0xdd})
+			movedID := wfTypes.WorkflowID{4}
+			movedMeta := liveMeta
+			movedMeta.WorkflowID = movedID
+			movedMeta.Owner = owner
+			movedMeta.Status = status
+			h := &orphanSweepFakeHandler{specs: []*job.WorkflowSpec{
+				{WorkflowID: movedID.Hex(), WorkflowOwner: "aabbccdd00000000000000000000000000000000", Source: "source-a"},
+			}}
+			shardSettings := &settings.Atomic{}
+			require.NoError(t, shardSettings.Store(settings.Snapshot{
+				Hash:     "t",
+				Settings: "static_default_assignment = [0]\n\n[per_owner_assignment]\n  \"aabbccdd00000000000000000000000000000000\" = [1]\n",
+			}))
+			manual := shardownership.NewManualShardResolver(shardSettings, nil, nil, logger.TestLogger(t))
+			wr, tick := newSweepLoopRegistry(t, h, NewEngineRegistry(), []WorkflowMetadataSource{
+				&fakeMetadataSource{name: "source-a", metadata: []WorkflowMetadataView{movedMeta}},
+			},
+				WithShardEnabled(true),
+				WithShardOrchestratorClient(nil),
+				WithRegistryShardResolver(manual),
+			)
+
+			runOneSweepTick(t, wr, tick)
+
+			deleted := h.DeleteEvents()
+			require.NotEmpty(t, deleted, "the workflow owned by another shard must be swept")
+			for _, evt := range deleted {
+				assert.Equal(t, CauseReassigned, evt.Cause, "the workflow is still in the registry, so the user must not see a delete")
+			}
+		})
+	}
+
+	t.Run("workflow listed only by an earlier source is marked as reassigned", func(t *testing.T) {
+		t.Parallel()
+		movedID := wfTypes.WorkflowID{4}
+		otherID := wfTypes.WorkflowID{5}
+		movedMeta := liveMeta
+		movedMeta.WorkflowID = movedID
+		otherMeta := liveMeta
+		otherMeta.WorkflowID = otherID
+		otherMeta.Source = "source-b"
+		h := &orphanSweepFakeHandler{specs: []*job.WorkflowSpec{
+			{WorkflowID: movedID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
+		}}
+		wr, tick := newSweepLoopRegistry(t, h, NewEngineRegistry(), []WorkflowMetadataSource{
+			&fakeMetadataSource{name: "source-a", metadata: []WorkflowMetadataView{movedMeta}},
+			&fakeMetadataSource{name: "source-b", metadata: []WorkflowMetadataView{otherMeta}},
+		},
+			WithShardEnabled(true),
+			WithShardOrchestratorClient(&mockShardMappingClient{mappings: map[string]uint32{
+				movedID.Hex(): 1, // owned by another shard
+				otherID.Hex(): 0, // stays on this shard
+			}}),
+		)
+
+		runOneSweepTick(t, wr, tick)
+
+		deleted := h.DeleteEvents()
+		require.NotEmpty(t, deleted, "the shard-moved workflow must be swept")
+		for _, evt := range deleted {
+			assert.Equal(t, CauseReassigned, evt.Cause, "a later source does not list it, but the earlier one does")
+		}
+	})
+
+	t.Run("sweep of a workflow absent from every source is a real delete", func(t *testing.T) {
+		t.Parallel()
+		h := &orphanSweepFakeHandler{specs: []*job.WorkflowSpec{
+			{WorkflowID: liveID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
+			{WorkflowID: orphanID.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"},
+		}}
+		wr, tick := newSweepLoopRegistry(t, h, NewEngineRegistry(), []WorkflowMetadataSource{
+			&fakeMetadataSource{name: "source-a", metadata: []WorkflowMetadataView{liveMeta}},
+		})
+
+		runOneSweepTick(t, wr, tick)
+
+		deleted := h.DeleteEvents()
+		require.NotEmpty(t, deleted, "the orphan must be swept")
+		for _, evt := range deleted {
+			assert.Equal(t, CauseUserChange, evt.Cause, "a real delete must reach the user")
+		}
+	})
+}
+
+func Test_syncLoop_PauseThenMove(t *testing.T) {
+	t.Parallel()
+
+	const source = "source-a"
+	id := wfTypes.WorkflowID{4}
+	paused := WorkflowMetadataView{
+		WorkflowID: id, WorkflowName: "paused-workflow", Owner: []byte{0xaa}, Source: source, Status: WorkflowStatusPaused,
+	}
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			t.Parallel()
+			orm := &singleRowORM{spec: &job.WorkflowSpec{
+				WorkflowID: id.Hex(), WorkflowName: paused.WorkflowName, WorkflowOwner: "aa", Source: source, Status: job.WorkflowSpecStatusActive,
+			}}
+			rec := beholdertest.NewRecorder()
+			newHandler := func() *eventHandler {
+				lggr := logger.TestLogger(t)
+				store, err := artifacts.NewStore(lggr, orm, nil, nil, clockwork.NewFakeClock(), workflowkey.Key{}, custmsg.NewLabeler(), limits.Factory{Logger: lggr})
+				require.NoError(t, err)
+				h := newMeteringTestHandler(t, store, nil)
+				withTestOrgResolver()(h)
+				WithEventEmitter(events.NewEmitter(rec, events.WithNoDurableEmit()))(h)
+				return h
+			}
+			h := newHandler()
+			engine := &mockDrainableEngine{}
+			require.NoError(t, h.engineRegistry.Add(id, source, engine))
+			var afterRestart *eventHandler
+			if restart {
+				afterRestart = newHandler()
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				mapping := &mockShardMappingClient{mappings: map[string]uint32{id.Hex(): 0}}
+				src := &fakeMetadataSource{name: source, metadata: []WorkflowMetadataView{paused}}
+				startLoop := func(h *eventHandler) (chan time.Time, context.CancelFunc) {
+					wr, tick := newSweepLoopRegistry(t, h, h.engineRegistry, []WorkflowMetadataSource{src},
+						WithShardEnabled(true), WithShardOrchestratorClient(mapping))
+					ctx, cancel := context.WithCancel(t.Context())
+					t.Cleanup(cancel)
+					go wr.syncUsingReconciliationStrategy(ctx)
+					return tick, cancel
+				}
+				tick, stop := startLoop(h)
+				tick <- time.Now()
+				synctest.Wait()
+
+				require.EqualValues(t, 1, engine.closeCalls.Load())
+				require.Empty(t, h.engineRegistry.GetAll())
+				spec, err := orm.GetWorkflowSpec(t.Context(), id.Hex())
+				require.NoError(t, err)
+				require.Equal(t, job.WorkflowSpecStatusPaused, spec.Status)
+				require.Equal(t, 1, rec.Len(t, "beholder_entity", "workflows.v2.WorkflowPaused"))
+				require.Equal(t, 1, rec.Len(t))
+
+				if restart {
+					stop()
+					synctest.Wait()
+					tick, _ = startLoop(afterRestart)
+				}
+				mapping.mappings[id.Hex()] = 1
+				tick <- time.Now()
+				synctest.Wait()
+
+				rows, err := orm.ListWorkflowSpecs(t.Context())
+				require.NoError(t, err)
+				require.Empty(t, rows)
+				require.Zero(t, rec.Len(t, "beholder_entity", "workflows.v2.WorkflowDeleted"))
+				require.Equal(t, 1, rec.Len(t))
+			})
+		})
+	}
+}
+
+// specStoreFakeHandler drops the spec of a deleted workflow, as the real store does.
+type specStoreFakeHandler struct {
+	engineTrackingFakeHandler
+}
+
+func (h *specStoreFakeHandler) Handle(ctx context.Context, event Event) error {
+	err := h.engineTrackingFakeHandler.Handle(ctx, event)
+	if payload, ok := event.Data.(WorkflowDeletedEvent); ok && err == nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.specs = slices.DeleteFunc(h.specs, func(spec *job.WorkflowSpec) bool {
+			return spec.WorkflowID == payload.WorkflowID.Hex()
+		})
+	}
+	return err
+}
+
+func (h *specStoreFakeHandler) ListWorkflowSpecs(context.Context) ([]*job.WorkflowSpec, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.specs), nil
+}
+
+// Test_syncLoop_DeleteIsReportedOnce checks that the orphan sweep does not report
+// the delete of a workflow again after the diff deleted its engine and spec in the same tick.
+func Test_syncLoop_DeleteIsReportedOnce(t *testing.T) {
+	t.Parallel()
+
+	newHandler := func(t *testing.T, id wfTypes.WorkflowID) (*specStoreFakeHandler, *EngineRegistry) {
+		t.Helper()
+		er := NewEngineRegistry()
+		require.NoError(t, er.Add(id, "source-a", &mockService{}))
+		h := &specStoreFakeHandler{engineTrackingFakeHandler: engineTrackingFakeHandler{er: er}}
+		h.specs = []*job.WorkflowSpec{{WorkflowID: id.Hex(), WorkflowOwner: "aabbccdd", Source: "source-a"}}
+		return h, er
+	}
+
+	t.Run("workflow deleted from the registry", func(t *testing.T) {
+		t.Parallel()
+		id := wfTypes.WorkflowID{7}
+		h, er := newHandler(t, id)
+		wr, tick := newSweepLoopRegistry(t, h, er, []WorkflowMetadataSource{
+			&fakeMetadataSource{name: "source-a"},
+		})
+
+		runOneSweepTick(t, wr, tick)
+
+		deleted := h.DeleteEvents()
+		require.Len(t, deleted, 1, "the delete is reported once")
+		assert.Equal(t, CauseUserChange, deleted[0].Cause, "a real delete must reach the user")
+	})
+
+	t.Run("workflow moved to another shard", func(t *testing.T) {
+		t.Parallel()
+		id := wfTypes.WorkflowID{8}
+		h, er := newHandler(t, id)
+		wr, tick := newSweepLoopRegistry(t, h, er, []WorkflowMetadataSource{
+			&fakeMetadataSource{name: "source-a", metadata: []WorkflowMetadataView{{
+				WorkflowID:   id,
+				Owner:        []byte{0xaa, 0xbb, 0xcc, 0xdd},
+				Status:       WorkflowStatusActive,
+				WorkflowName: "moved-wf",
+				Source:       "source-a",
+			}}},
+		},
+			WithShardEnabled(true),
+			WithShardOrchestratorClient(&mockShardMappingClient{mappings: map[string]uint32{id.Hex(): 1}}),
+		)
+
+		runOneSweepTick(t, wr, tick)
+
+		deleted := h.DeleteEvents()
+		require.Len(t, deleted, 1, "the delete is reported once")
+		assert.Equal(t, CauseReassigned, deleted[0].Cause, "the workflow is still active on-chain, so the user must not see a delete")
+	})
+}
+
+// clockedPhaseSource advances clock by a second on every fetch, so each tick
+// ends at a distinct time, and serves phases[i] on the i-th fetch (repeating
+// the last).
+type clockedPhaseSource struct {
+	clock  *clockwork.FakeClock
+	phases []*fakeMetadataSource
+	calls  int
+}
+
+func (s *clockedPhaseSource) ListWorkflowMetadata(ctx context.Context, don commonCap.DON) ([]WorkflowMetadataView, *types.Head, error) {
+	s.clock.Advance(time.Second)
+	phase := s.phases[min(s.calls, len(s.phases)-1)]
+	s.calls++
+	return phase.ListWorkflowMetadata(ctx, don)
+}
+func (s *clockedPhaseSource) Name() string             { return "source-a" }
+func (s *clockedPhaseSource) SourceIdentifier() string { return "source-a" }
+func (s *clockedPhaseSource) Ready() error             { return nil }
+
+// Test_syncLoop_InitialSyncDuration covers the boot-time gauge: it is recorded
+// once, at the end of the first tick where every source fetched and generated
+// its events, measured from Start.
+//
+//nolint:paralleltest // asserts on a process-global syncer metric
+func Test_syncLoop_InitialSyncDuration(t *testing.T) {
+	meta := WorkflowMetadataView{
+		WorkflowID:   wfTypes.WorkflowID{1},
+		Owner:        []byte{0xaa, 0xbb, 0xcc, 0xdd},
+		Status:       WorkflowStatusActive,
+		WorkflowName: "wf",
+		Source:       "source-a",
+	}
+	unknownStatus := meta
+	unknownStatus.Status = 99
+
+	clock := clockwork.NewFakeClock()
+	src := &clockedPhaseSource{clock: clock, phases: []*fakeMetadataSource{
+		{err: assert.AnError},                             // tick 1: fetch fails
+		{metadata: []WorkflowMetadataView{unknownStatus}}, // tick 2: event generation fails
+		{metadata: []WorkflowMetadataView{meta}},          // tick 3 onwards: healthy
+	}}
+	wr, tick := newSweepLoopRegistry(t, &orphanSweepFakeHandler{}, NewEngineRegistry(), []WorkflowMetadataSource{src})
+	wr.clock = clock
+	wr.startedAt = clock.Now()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wr.syncUsingReconciliationStrategy(ctx)
+	}()
+	// Ticks 1-4, then a barrier that only lands once tick 4 has finished.
+	for range 5 {
+		tick <- time.Now()
+	}
+	cancel()
+	<-done
+
+	got, ok := failoverGauge(t, "platform_workflow_registry_syncer_initial_sync_duration_ms")
+	require.True(t, ok, "initial sync duration recorded")
+	assert.Equal(t, (3 * time.Second).Milliseconds(), got, "recorded once, at the end of the first healthy tick")
 }
 
 // phasedMetadataSource returns metadata[i] on the i-th fetch (repeating the last
@@ -2508,11 +2875,13 @@ var _ shardorchestrator.ClientInterface = (*phasedShardMappingClient)(nil)
 
 // engineTrackingFakeHandler mirrors the real handler's effect on the engine
 // registry (activate adds, delete pops) and records every handled event.
-// Activations listed in failOnce fail on their first attempt.
+// Activations listed in failOnce and deletions listed in failDeleteOnce fail on
+// their first attempt.
 type engineTrackingFakeHandler struct {
 	orphanSweepFakeHandler
-	er       *EngineRegistry
-	failOnce map[string]bool
+	er             *EngineRegistry
+	failOnce       map[string]bool
+	failDeleteOnce map[string]bool
 }
 
 func (h *engineTrackingFakeHandler) Handle(_ context.Context, event Event) error {
@@ -2527,17 +2896,116 @@ func (h *engineTrackingFakeHandler) Handle(_ context.Context, event Event) error
 		}
 		return h.er.Add(payload.WorkflowID, payload.Source, &mockService{})
 	case WorkflowDeletedEvent:
+		if h.failDeleteOnce[payload.WorkflowID.Hex()] {
+			delete(h.failDeleteOnce, payload.WorkflowID.Hex())
+			return assert.AnError
+		}
 		_, err := h.er.Pop(payload.WorkflowID)
 		return err
 	}
 	return nil
 }
 
-// Test_syncLoop_ShardTransitionSuppressesLifecycleEmit drives the reconciliation
-// loop across a shard reassignment. Engines must follow the shard filter, but
-// events caused only by a workflow moving between shards are marked
-// ShardTransition so the handler does not emit external lifecycle events.
-func Test_syncLoop_ShardTransitionSuppressesLifecycleEmit(t *testing.T) {
+// Test_syncLoop_DeleteRetryRechecksCause checks that a failed deletion is retried
+// with the cause of the registry at the retry: a workflow moved away and then
+// deleted must be reported as deleted.
+func Test_syncLoop_DeleteRetryRechecksCause(t *testing.T) {
+	t.Parallel()
+
+	const source = "source-a"
+	const myShard, otherShard = uint32(0), uint32(1) // myDonID is 0 when the loop is driven directly
+
+	movedThenDeleted := wfTypes.WorkflowID{1}       // moved away at tick 2, deleted on-chain at tick 3
+	movedThenPaused := wfTypes.WorkflowID{2}        // moved away at tick 2, paused on-chain at tick 3
+	pausedMovedThenDeleted := wfTypes.WorkflowID{3} // paused and moved away at tick 2, deleted on-chain at tick 3
+	movedStillActive := wfTypes.WorkflowID{4}       // moved away at tick 2, still active at tick 3
+	all := []wfTypes.WorkflowID{movedThenDeleted, movedThenPaused, pausedMovedThenDeleted, movedStillActive}
+
+	meta := func(id wfTypes.WorkflowID, status uint8) WorkflowMetadataView {
+		return WorkflowMetadataView{
+			WorkflowID:   id,
+			Owner:        []byte{0xaa, 0xbb, 0xcc, 0xdd},
+			Status:       status,
+			WorkflowName: fmt.Sprintf("wf-%x", id[0]),
+			Source:       source,
+		}
+	}
+
+	src := &phasedMetadataSource{name: source, metadata: [][]WorkflowMetadataView{
+		{ // tick 1
+			meta(movedThenDeleted, WorkflowStatusActive),
+			meta(movedThenPaused, WorkflowStatusActive),
+			meta(pausedMovedThenDeleted, WorkflowStatusActive),
+			meta(movedStillActive, WorkflowStatusActive),
+		},
+		{ // tick 2
+			meta(movedThenDeleted, WorkflowStatusActive),
+			meta(movedThenPaused, WorkflowStatusActive),
+			meta(pausedMovedThenDeleted, WorkflowStatusPaused),
+			meta(movedStillActive, WorkflowStatusActive),
+		},
+		{ // tick 3 onwards
+			meta(movedThenPaused, WorkflowStatusPaused),
+			meta(movedStillActive, WorkflowStatusActive),
+		},
+	}}
+	tick1 := make(map[string]uint32)
+	moved := make(map[string]uint32)
+	failDeleteOnce := make(map[string]bool)
+	for _, id := range all {
+		tick1[id.Hex()] = myShard
+		moved[id.Hex()] = otherShard
+		failDeleteOnce[id.Hex()] = true
+	}
+	shardClient := &phasedShardMappingClient{source: src, mappings: []map[string]uint32{tick1, moved}}
+
+	er := NewEngineRegistry()
+	h := &engineTrackingFakeHandler{er: er, failDeleteOnce: failDeleteOnce}
+	wr, tick := newSweepLoopRegistry(t, h, er, []WorkflowMetadataSource{src},
+		WithShardEnabled(true),
+		WithShardOrchestratorClient(shardClient),
+		WithRetryInterval(time.Nanosecond), // the failed deletions are retried on the next tick
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wr.syncUsingReconciliationStrategy(ctx)
+	}()
+	// Tick 1: initial state. Tick 2: reassignment, every deletion fails. Tick 3: registry
+	// change and retry of the deletions. Tick 4 is a barrier that only lands once tick 3 has finished.
+	for range 4 {
+		tick <- time.Now()
+	}
+	cancel()
+	<-done
+
+	got := make(map[string][]EventCause)
+	for _, evt := range h.Handled() {
+		if payload, ok := evt.Data.(WorkflowDeletedEvent); ok {
+			got[payload.WorkflowID.Hex()] = append(got[payload.WorkflowID.Hex()], evt.Cause)
+		}
+	}
+	assert.Equal(t, map[string][]EventCause{
+		movedThenDeleted.Hex():       {CauseReassigned, CauseUserChange},
+		movedThenPaused.Hex():        {CauseReassigned, CauseUserPause},
+		pausedMovedThenDeleted.Hex(): {CauseUserPause, CauseUserChange},
+		movedStillActive.Hex():       {CauseReassigned, CauseReassigned},
+	}, got)
+
+	for _, id := range all {
+		_, ok := er.Get(id)
+		assert.False(t, ok, "engine for %s should be released by the retry", id.Hex())
+	}
+}
+
+// Test_syncLoop_EventCause drives the reconciliation loop across a shard
+// reassignment. Engines must follow the shard filter, and each event carries the
+// cause the handler uses to pick the external lifecycle event: none for a
+// workflow that only moved between shards, a pause for a workflow paused and
+// moved away in one tick.
+func Test_syncLoop_EventCause(t *testing.T) {
 	t.Parallel()
 
 	const source = "source-a"
@@ -2619,7 +3087,7 @@ func Test_syncLoop_ShardTransitionSuppressesLifecycleEmit(t *testing.T) {
 		name WorkflowRegistryEventName
 		id   string
 	}
-	got := make(map[key][]bool)
+	got := make(map[key][]EventCause)
 	for _, evt := range h.Handled() {
 		var id string
 		switch payload := evt.Data.(type) {
@@ -2630,24 +3098,25 @@ func Test_syncLoop_ShardTransitionSuppressesLifecycleEmit(t *testing.T) {
 		case WorkflowPausedEvent:
 			id = payload.WorkflowID.Hex()
 		}
-		got[key{evt.Name, id}] = append(got[key{evt.Name, id}], evt.ShardTransition)
+		got[key{evt.Name, id}] = append(got[key{evt.Name, id}], evt.Cause)
 	}
 
-	assert.Equal(t, map[key][]bool{
+	assert.Equal(t, map[key][]EventCause{
 		// Tick 1: no previous tick to compare against (as after a node restart), so activations emit.
-		{WorkflowActivated, movedOut.Hex()}:       {false},
-		{WorkflowActivated, deleted.Hex()}:        {false},
-		{WorkflowActivated, pausedMovedOut.Hex()}: {false},
+		{WorkflowActivated, movedOut.Hex()}:       {CauseUserChange},
+		{WorkflowActivated, deleted.Hex()}:        {CauseUserChange},
+		{WorkflowActivated, pausedMovedOut.Hex()}: {CauseUserChange},
 		// Tick 2: pure shard moves are suppressed.
-		{WorkflowDeleted, movedOut.Hex()}:  {true},
-		{WorkflowActivated, movedIn.Hex()}: {true},
+		{WorkflowDeleted, movedOut.Hex()}:  {CauseReassigned},
+		{WorkflowActivated, movedIn.Hex()}: {CauseReassigned},
 		// Tick 2: real lifecycle changes still emit.
-		{WorkflowDeleted, deleted.Hex()}:        {false},
-		{WorkflowActivated, unpaused.Hex()}:     {false},
-		{WorkflowDeleted, pausedMovedOut.Hex()}: {false}, // paused on-chain, so not a pure move
-		// Ticks 2 and 3: the failed new registration keeps its flag on retry, even though
+		{WorkflowDeleted, deleted.Hex()}:    {CauseUserChange},
+		{WorkflowActivated, unpaused.Hex()}: {CauseUserChange},
+		// Tick 2: paused on-chain and moved away in one tick, so the engine stops and a pause is reported.
+		{WorkflowDeleted, pausedMovedOut.Hex()}: {CauseUserPause},
+		// Ticks 2 and 3: the failed new registration keeps its cause on retry, even though
 		// it was already active on-chain in the previous tick by then.
-		{WorkflowActivated, registered.Hex()}: {false, false},
+		{WorkflowActivated, registered.Hex()}: {CauseUserChange, CauseUserChange},
 	}, got)
 
 	// Engines follow the shard filter.

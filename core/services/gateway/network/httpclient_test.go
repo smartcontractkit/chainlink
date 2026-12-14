@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -593,11 +594,13 @@ func Test_ConfigApplyDefaults(t *testing.T) {
 	t.Parallel()
 	t.Run("successfully overrides defaults", func(t *testing.T) {
 		config := HTTPClientConfig{
-			MaxResponseBytes: 1024,
-			DefaultTimeout:   5 * time.Second,
+			MaxResponseBytes:       1024,
+			MaxResponseHeaderBytes: 2048,
+			DefaultTimeout:         5 * time.Second,
 		}
 		config.ApplyDefaults()
 		require.Equal(t, uint32(1024), config.MaxResponseBytes)
+		require.Equal(t, uint32(2048), config.MaxResponseHeaderBytes)
 		require.Equal(t, 5*time.Second, config.DefaultTimeout)
 	})
 
@@ -605,6 +608,7 @@ func Test_ConfigApplyDefaults(t *testing.T) {
 		config := HTTPClientConfig{}
 		config.ApplyDefaults()
 		require.Equal(t, defaultMaxResponseBytes, config.MaxResponseBytes) // 30MB
+		require.Equal(t, defaultMaxResponseHeaderBytes, config.MaxResponseHeaderBytes)
 		require.Equal(t, defaultTimeout, config.DefaultTimeout)
 		require.Equal(t, defaultAllowedPorts, config.AllowedPorts)
 		require.Equal(t, defaultAllowedSchemes, config.AllowedSchemes)
@@ -1218,4 +1222,63 @@ func TestHTTPClient_MultiHeaders(t *testing.T) {
 		}
 		require.NotNil(t, resp.Headers, "Headers should not be nil even if empty")
 	})
+}
+
+func TestHTTPClientConfig_MergeMaxResponseHeaderBytes(t *testing.T) {
+	t.Parallel()
+	base := HTTPClientConfig{MaxResponseHeaderBytes: 1000}
+	require.Equal(t, uint32(1000), base.merge(HTTPClientConfig{}).MaxResponseHeaderBytes, "unset override keeps the base")
+	require.Equal(t, uint32(500), base.merge(HTTPClientConfig{MaxResponseHeaderBytes: 500}).MaxResponseHeaderBytes)
+}
+
+// Response headers are read before, and separately from, the body limit, so they need their own
+// cap. Without one, net/http accepts up to 10 MiB of headers per response.
+func TestHTTPClient_MaxResponseHeaderBytes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		limit       uint32 // 0 uses the default
+		headerBytes int
+		wantErr     bool
+	}{
+		{name: "headers under the limit", limit: 4096, headerBytes: 1000},
+		{name: "headers over the limit", limit: 4096, headerBytes: 8000, wantErr: true},
+		{name: "default limit allows ordinary headers", headerBytes: 16_000},
+		{name: "default limit is below net/http's 10 MiB", headerBytes: 2 * int(defaultMaxResponseHeaderBytes), wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Large", strings.Repeat("a", tc.headerBytes))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok"))
+			}))
+			defer server.Close()
+
+			u, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			port, err := strconv.Atoi(u.Port())
+			require.NoError(t, err)
+
+			client, err := NewHTTPClient(HTTPClientConfig{
+				MaxResponseBytes:       1024,
+				MaxResponseHeaderBytes: tc.limit,
+				AllowedIPs:             []string{u.Hostname()},
+				AllowedPorts:           []int{port},
+			}, logger.Test(t))
+			require.NoError(t, err)
+
+			resp, err := client.Send(t.Context(), HTTPRequest{Method: "GET", URL: server.URL, Timeout: 5 * time.Second})
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrHTTPSend)
+				require.ErrorContains(t, err, "headers exceeded")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Len(t, resp.MultiHeaders["X-Large"][0], tc.headerBytes)
+		})
+	}
 }

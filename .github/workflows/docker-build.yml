@@ -14,6 +14,8 @@ on:
         description: "The git ref to check out"
         required: true
 
+permissions: {}
+
 concurrency:
   group: "docker-build-${{ github.event_name }}-${{ github.ref_name }}"
   cancel-in-progress: true
@@ -21,6 +23,9 @@ concurrency:
 jobs:
   init:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       # To get an image from a feature branch, do one of the following:
       # 1. Use a workflow dispatch
@@ -291,6 +296,7 @@ jobs:
       actions: read
       id-token: write
       contents: read
+      pull-requests: read
     with:
       chainlink_core_image_tag: ${{ needs.docker-core.outputs.docker-manifest-tag }}
       chainlink_version: ${{ needs.init.outputs.checked-out-sha }}

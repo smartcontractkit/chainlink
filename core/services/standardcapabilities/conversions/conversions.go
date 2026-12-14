@@ -9,6 +9,15 @@ import (
 	chainselectors "github.com/smartcontractkit/chain-selectors"
 )
 
+const (
+	CronCmd                  = "cron"
+	CronV2Cmd                = "cronv2"
+	ConsensusCmd             = "consensus"
+	ConsensusV2Cmd           = "consensusv2"
+	ConfidentialHTTPCmd      = "confidential-http"
+	ConfidentialWorkflowsCmd = "confidential-workflows"
+)
+
 // WARNING: Hacky and brittle - used during the current std-capability transition to map
 // job commands back to capability IDs. The standard-capability delegate still needs this
 // for registry-based launch allowlisting and OCR config wiring, including remote caps like Aptos.
@@ -66,14 +75,18 @@ func GetCapabilityIDFromCommand(command string, config string) string {
 			return ""
 		}
 		return "stellar:ChainSelector:" + strconv.FormatUint(selector, 10) + "@1.0.0"
-	case "consensus":
+	case ConsensusCmd:
 		return "consensus@1.0.0-alpha"
-	case "cron":
+	case CronCmd:
 		return "cron-trigger@1.0.0"
 	case "http_trigger":
 		return "http-trigger@1.0.0-alpha"
 	case "http_action":
 		return "http-actions@1.0.0-alpha" // plural "actions"
+	case ConfidentialHTTPCmd:
+		return "confidential-http@1.0.0-alpha"
+	case ConfidentialWorkflowsCmd:
+		return "confidential-workflows@1.0.0-alpha"
 	case "mock":
 		return "mock@1.0.0"
 	default:
@@ -94,18 +107,22 @@ func GetCommandFromCapabilityID(capabilityID string) string {
 	case strings.HasPrefix(capabilityID, "stellar:ChainSelector:"):
 		return "stellar"
 	case strings.HasPrefix(capabilityID, "consensus"):
-		return "consensus"
+		return ConsensusCmd
 	case strings.HasPrefix(capabilityID, "dontime"):
 		// dontime is an OCR2 plugin (pluginType = "dontime"), not a standard
 		// capability binary; it runs in-process via the OCR2 delegate. The
 		// mapping exists for completeness of the conversion table.
 		return "dontime"
 	case strings.HasPrefix(capabilityID, "cron-trigger"):
-		return "cron"
+		return CronCmd
 	case strings.HasPrefix(capabilityID, "http-trigger"):
 		return "http_trigger"
 	case strings.HasPrefix(capabilityID, "http-actions"):
 		return "http_action"
+	case strings.HasPrefix(capabilityID, "confidential-http@"):
+		return ConfidentialHTTPCmd
+	case strings.HasPrefix(capabilityID, "confidential-workflows@"):
+		return ConfidentialWorkflowsCmd
 	case strings.HasPrefix(capabilityID, "mock"):
 		return "mock"
 	default:

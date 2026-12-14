@@ -192,8 +192,8 @@ jobs:
         with:
           version: "7.8.0"
 
-      - name: Start observability stack (Beholder suite, shard failover routing)
-        if: contains(matrix.tests.test_name, 'Beholder_Suite') || matrix.tests.test_name == 'Test_CRE_V2_ShardFailoverCentralizedEventRouting'
+      - name: Start observability stack (Beholder suite, shard failover routing, shadow trigger mode)
+        if: contains(matrix.tests.test_name, 'Beholder_Suite') || matrix.tests.test_name == 'Test_CRE_V2_ShardFailoverCentralizedEventRouting' || matrix.tests.test_name == 'Test_CRE_V2_ShadowTriggerMode'
         shell: bash
         working-directory: core/scripts/cre/environment
         env:
@@ -330,8 +330,11 @@ jobs:
             "${{ secrets.AWS_ACCOUNT_ID_PROD }}.dkr.ecr.${{ secrets.QA_AWS_REGION
             }}.amazonaws.com/job-distributor:0.28.0"
           chainlink-image: "${{ env.CHAINLINK_IMAGE_FULL }}"
+          # v1.0.6: PublishBatchNoAck + domain-header propagation (CTF #2890).
+          # Required by Test_CRE_TelemetryManagerDomainEmitters; backward compatible
+          # for all other suites (Publish/PublishBatch behavior unchanged).
           chip-router-image: "${{ secrets.QA_AWS_ACCOUNT_NUMBER }}.dkr.ecr.${{
-            secrets.QA_AWS_REGION }}.amazonaws.com/local-cre-chip-router:v1.0.1"
+            secrets.QA_AWS_REGION }}.amazonaws.com/local-cre-chip-router:v1.0.6"
           ctf-configs: ${{ matrix.tests.configs }}
           # The confidential workflows tests start enclaves on the harness's
           # default ports; the gateway needs them allowlisted to reach them.

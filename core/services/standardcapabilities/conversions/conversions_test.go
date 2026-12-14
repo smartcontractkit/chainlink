@@ -116,6 +116,18 @@ func Test_GetCapabilityIDFromCommand(t *testing.T) {
 			expected: "http-actions@1.0.0-alpha",
 		},
 		{
+			name:     "confidential-http command",
+			command:  "/usr/local/bin/confidential-http",
+			config:   "",
+			expected: "confidential-http@1.0.0-alpha",
+		},
+		{
+			name:     "confidential-workflows command",
+			command:  "confidential-workflows",
+			config:   `{"EncryptedAPIKeys": "abcd"}`,
+			expected: "confidential-workflows@1.0.0-alpha",
+		},
+		{
 			name:     "unknown command",
 			command:  "/usr/local/bin/unknown",
 			config:   "",
@@ -187,6 +199,16 @@ func Test_GetCommandFromCapabilityID(t *testing.T) {
 			name:         "http action capability - singular name",
 			capabilityID: "http-action@1.0.0-alpha",
 			expected:     "",
+		},
+		{
+			name:         "confidential http capability",
+			capabilityID: "confidential-http@1.0.0-alpha",
+			expected:     "confidential-http",
+		},
+		{
+			name:         "confidential workflows capability",
+			capabilityID: "confidential-workflows@1.0.0-alpha",
+			expected:     "confidential-workflows",
 		},
 		{
 			name:         "evm mainnet capability",

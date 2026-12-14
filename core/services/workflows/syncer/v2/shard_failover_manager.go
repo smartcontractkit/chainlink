@@ -74,8 +74,22 @@ type ShardFailoverManager struct {
 
 	autoExecCounter metric.Int64Counter
 
+	// deferred is this manager's share of the node-wide deferred-events total, under
+	// deferredOutcome. Only the timeout-based failover loop and close touch it.
+	deferred        int64
+	deferredOutcome string
+
 	mu    sync.RWMutex
 	cache map[string]cachedEvent
+	// finished holds events the primary reported as done, so a late or repeated
+	// delivery is not cached again.
+	finished map[string]time.Time
+
+	// replayMu orders replay spawns with close, so no replay starts after
+	// close waits for replayWG.
+	replayMu     sync.Mutex
+	replayClosed bool
+	replayWG     sync.WaitGroup
 }
 
 type cachedEvent struct {
@@ -124,14 +138,21 @@ type FailoverConfig struct {
 	// A nil limiter (or closed gate) disables timeout-based failover.
 	TimeoutBasedFailoverWindow limits.TimeLimiter
 	Communicator               *sharding.ShardFailoverCommunicator
+	// ExecutionConcurrency bounds in-flight timeout-based failover executions; due events
+	// over the limit stay cached for a later tick. A nil limiter leaves them unbounded.
+	ExecutionConcurrency limits.ResourcePoolLimiter[int]
 }
 
 // NewShardFailoverManager creates a manager that is not yet wired to an engine.
 // Call WireHooks before engine creation and SetEngine after.
 func NewShardFailoverManager(cfg ShardFailoverManagerConfig) *ShardFailoverManager {
 	m := &ShardFailoverManager{
-		cfg:   cfg,
-		cache: make(map[string]cachedEvent),
+		cfg:      cfg,
+		cache:    make(map[string]cachedEvent),
+		finished: make(map[string]time.Time),
+	}
+	if m.cfg.Failover.ExecutionConcurrency == nil {
+		m.cfg.Failover.ExecutionConcurrency = limits.UnlimitedResourcePoolLimiter[int]()
 	}
 	autoExecCounter, err := beholder.GetMeter().Int64Counter(failoverAutoExecutionTotalMetric)
 	if err != nil {
@@ -181,6 +202,13 @@ func (m *ShardFailoverManager) start(ctx context.Context) error {
 }
 
 func (m *ShardFailoverManager) close() error {
+	// The service stop context is already cancelled, so in-flight replays
+	// return promptly.
+	m.replayMu.Lock()
+	m.replayClosed = true
+	m.replayMu.Unlock()
+	m.replayWG.Wait()
+
 	// Stop admitting first: close the engine and unregister the handler so no
 	// trigger can be cached after the cache is cleared below. A trigger admitted
 	// between clearing and engine stop would increment cachedEvents with nothing
@@ -204,6 +232,7 @@ func (m *ShardFailoverManager) close() error {
 		fm := shardFailoverMetrics()
 		fm.RecordCacheExit(context.Background(), monitoring.ShardFailoverCacheExitClosed, cached)
 	}
+	m.setDeferredEvents(context.Background(), m.deferredOutcome, 0)
 	return err
 }
 
@@ -275,14 +304,24 @@ func (m *ShardFailoverManager) forwardExecutionStatus(workflowID string, executi
 // cached trigger event through the engine. Replay calls the wrapped engine
 // directly, not ExecuteTrigger: this node is still not the owner, so the
 // admission check would only cache the event again.
+//
+// It runs on the dispatcher's shared receive goroutine, so it must not block:
+// the replay runs in the background.
 func (m *ShardFailoverManager) HandleExecutionStatusUpdate(msg *ringpb.ExecutionStatusUpdate) {
 	switch msg.Status {
 	case ringpb.ExecutionStatus_EXECUTION_STATUS_UNSPECIFIED:
 	case ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS,
 		ringpb.ExecutionStatus_EXECUTION_STATUS_USER_ERROR:
+		m.markFinished(msg.TriggerEventId)
 		m.removeCachedEvent(msg.TriggerEventId)
 
 	case ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR:
+		m.replayMu.Lock()
+		defer m.replayMu.Unlock()
+		if m.replayClosed {
+			// close drains the cache as closed exits
+			return
+		}
 		event, ok := m.popCachedEvent(msg.TriggerEventId, monitoring.ShardFailoverCacheExitReplayed)
 		if !ok {
 			m.cfg.Logger.Warnw("failover: no cached event for triggerEventID, cannot replay",
@@ -292,25 +331,33 @@ func (m *ShardFailoverManager) HandleExecutionStatusUpdate(msg *ringpb.Execution
 			shardFailoverMetrics().RecordReplay(context.Background(), monitoring.ShardFailoverReplayMiss)
 			return
 		}
-		m.cfg.Logger.Infow("failover: replaying cached trigger event after system error",
+		m.replayWG.Go(func() {
+			ctx, cancel := m.eng.NewCtx()
+			defer cancel()
+			m.replay(ctx, msg, event)
+		})
+	}
+}
+
+func (m *ShardFailoverManager) replay(ctx context.Context, msg *ringpb.ExecutionStatusUpdate, event triggers.CoordinatedEvent) {
+	m.cfg.Logger.Infow("failover: replaying cached trigger event after system error",
+		"triggerEventID", msg.TriggerEventId,
+		"workflowID", msg.WorkflowId,
+		"executionID", msg.ExecutionId)
+	replayStart := time.Now()
+	err := m.engine.ExecuteTrigger(m.replayExecCtx(ctx), event)
+	outcome := monitoring.ShardFailoverReplaySucceeded
+	if err != nil {
+		outcome = monitoring.ShardFailoverReplayFailed
+		m.cfg.Logger.Errorw("failover: failed to replay cached trigger event",
 			"triggerEventID", msg.TriggerEventId,
 			"workflowID", msg.WorkflowId,
-			"executionID", msg.ExecutionId)
-		replayStart := time.Now()
-		err := m.engine.ExecuteTrigger(m.replayExecCtx(context.Background()), event)
-		outcome := monitoring.ShardFailoverReplaySucceeded
-		if err != nil {
-			outcome = monitoring.ShardFailoverReplayFailed
-			m.cfg.Logger.Errorw("failover: failed to replay cached trigger event",
-				"triggerEventID", msg.TriggerEventId,
-				"workflowID", msg.WorkflowId,
-				"executionID", msg.ExecutionId,
-				"err", err)
-		}
-		fm := shardFailoverMetrics()
-		fm.RecordReplay(context.Background(), outcome)
-		fm.RecordReplayDuration(context.Background(), outcome, time.Since(replayStart))
+			"executionID", msg.ExecutionId,
+			"err", err)
 	}
+	fm := shardFailoverMetrics()
+	fm.RecordReplay(context.Background(), outcome)
+	fm.RecordReplayDuration(context.Background(), outcome, time.Since(replayStart))
 }
 
 // replayExecCtx stamps the workflow's tenant identity onto the replay context,
@@ -382,6 +429,10 @@ func (m *ShardFailoverManager) cacheEvent(ctx context.Context, event triggers.Co
 	eventID := event.Event.Event.ID
 	failoverAt := m.timeoutBasedFailoverDeadline(ctx)
 	m.mu.Lock()
+	if _, done := m.finished[eventID]; done {
+		m.mu.Unlock()
+		return
+	}
 	_, alreadyCached := m.cache[eventID]
 	m.cache[eventID] = cachedEvent{event: event, cachedAt: time.Now(), failoverAt: failoverAt}
 	m.mu.Unlock()
@@ -462,15 +513,30 @@ func (m *ShardFailoverManager) executeDueTimeoutBasedFailovers(ctx context.Conte
 	}
 	m.mu.RUnlock()
 
-	for _, c := range due {
+	deferred, deferredOutcome := int64(0), m.deferredOutcome
+	defer func() { m.setDeferredEvents(ctx, deferredOutcome, deferred) }()
+
+	for i, c := range due {
 		if m.cfg.Failover.TimeoutBasedFailoverGate.AllowErr(ctx) != nil {
 			return
 		}
 
 		switch m.checkShardOwnership(ctx) {
 		case shardownership.DenyNotOwner:
+			execCtx := m.replayExecCtx(ctx)
+			if err := m.cfg.Failover.ExecutionConcurrency.Use(execCtx, 1); err != nil {
+				outcome := monitoring.ShardFailoverAutoDeferredConcurrencyLimit
+				if !errors.Is(err, limits.ErrorResourceLimited[int]{}) {
+					outcome = monitoring.ShardFailoverAutoDeferredLimiterError
+					m.cfg.Logger.Errorw("secondary shard: failed to acquire execution concurrency, due events stay cached",
+						"workflowID", m.cfg.WorkflowID, "err", err)
+				}
+				deferred, deferredOutcome = int64(len(due)-i), outcome
+				return
+			}
 			event, ok := m.popCachedEvent(c.eventID, monitoring.ShardFailoverCacheExitReplayed)
 			if !ok {
+				m.freeExecutionConcurrency(execCtx)
 				continue
 			}
 			m.cfg.Logger.Infow("secondary shard: auto failover executed cached trigger event",
@@ -489,6 +555,7 @@ func (m *ShardFailoverManager) executeDueTimeoutBasedFailovers(ctx context.Conte
 			// serializing due events would prevent concurrent executions of
 			// this workflow.
 			m.eng.GoCtx(ctx, func(ctx context.Context) {
+				defer m.freeExecutionConcurrency(execCtx)
 				if err := m.engine.ExecuteTrigger(m.replayExecCtx(ctx), event); err != nil {
 					m.cfg.Logger.Errorw("secondary shard: auto failover failed to execute cached trigger event",
 						"eventID", c.eventID,
@@ -508,6 +575,29 @@ func (m *ShardFailoverManager) executeDueTimeoutBasedFailovers(ctx context.Conte
 	}
 }
 
+// setDeferredEvents sets this manager's share of the node-wide deferred-events total to n
+// under outcome, moving any previous share off its old outcome.
+func (m *ShardFailoverManager) setDeferredEvents(ctx context.Context, outcome string, n int64) {
+	fm := shardFailoverMetrics()
+	if outcome != m.deferredOutcome {
+		if m.deferred != 0 {
+			fm.AddDeferredEvents(ctx, m.deferredOutcome, -m.deferred)
+		}
+		m.deferred, m.deferredOutcome = 0, outcome
+	}
+	if n != m.deferred {
+		fm.AddDeferredEvents(ctx, outcome, n-m.deferred)
+		m.deferred = n
+	}
+}
+
+// freeExecutionConcurrency expects ctx to carry the workflow's CRE: the limit is keyed on it.
+func (m *ShardFailoverManager) freeExecutionConcurrency(ctx context.Context) {
+	if err := m.cfg.Failover.ExecutionConcurrency.Free(ctx, 1); err != nil {
+		m.cfg.Logger.Errorw("secondary shard: failed to free execution concurrency", "workflowID", m.cfg.WorkflowID, "err", err)
+	}
+}
+
 // popCachedEvent removes eventID from the cache for replay. exit is the
 // ShardFailoverCacheExit* constant describing why the entry left the cache.
 func (m *ShardFailoverManager) popCachedEvent(eventID string, exit string) (triggers.CoordinatedEvent, bool) {
@@ -521,6 +611,12 @@ func (m *ShardFailoverManager) popCachedEvent(eventID string, exit string) (trig
 	fm := shardFailoverMetrics()
 	fm.RecordCacheExit(context.Background(), exit, 1)
 	return ce.event, true
+}
+
+func (m *ShardFailoverManager) markFinished(eventID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.finished[eventID] = time.Now()
 }
 
 func (m *ShardFailoverManager) removeCachedEvent(eventID string) {
@@ -556,6 +652,11 @@ func (m *ShardFailoverManager) pruneExpiredCachedEvents(ctx context.Context) {
 	m.mu.Lock()
 	now := time.Now()
 	expired := 0
+	for id, at := range m.finished {
+		if now.Sub(at) > cachedExpiry {
+			delete(m.finished, id)
+		}
+	}
 	for id, ce := range m.cache {
 		if now.Sub(ce.cachedAt) > cachedExpiry {
 			delete(m.cache, id)

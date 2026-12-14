@@ -449,6 +449,35 @@ func TestVRFV2PlusIntegration_SingleConsumer_HappyPath_BatchFulfillment_BigGasCa
 	})
 }
 
+func TestVRFV2PlusIntegration_SingleConsumer_WorstCaseGasFloor(t *testing.T) {
+	t.Parallel()
+	ownerKey := cltest.MustGenerateRandomKey(t)
+	uni := newVRFCoordinatorV2PlusUniverse(t, ownerKey, 1, false)
+	testSingleConsumerWorstCaseGasFloor(
+		t,
+		ownerKey,
+		uni.coordinatorV2UniverseCommon,
+		uni.batchCoordinatorContractAddress,
+		false,
+		vrfcommon.V2Plus,
+		false,
+	)
+}
+
+func TestVRFV2PlusIntegration_SingleConsumer_WorstCaseGasFloorOverride(t *testing.T) {
+	t.Parallel()
+	ownerKey := cltest.MustGenerateRandomKey(t)
+	uni := newVRFCoordinatorV2PlusUniverse(t, ownerKey, 1, false)
+	testSingleConsumerWorstCaseGasFloorOverride(
+		t,
+		ownerKey,
+		uni.coordinatorV2UniverseCommon,
+		uni.batchCoordinatorContractAddress,
+		vrfcommon.V2Plus,
+		false,
+	)
+}
+
 func TestVRFV2PlusIntegration_SingleConsumer_HappyPath(t *testing.T) {
 	t.Parallel()
 	t.Run("link payment", func(tt *testing.T) {
@@ -800,6 +829,7 @@ func TestVRFV2PlusIntegration_ExternalOwnerConsumerExample(t *testing.T) {
 	require.NoError(t, err)
 	_, err = linkContract.TransferAndCall(owner, coordinatorAddress, big.NewInt(0), b)
 	require.NoError(t, err)
+	backend.Commit()
 	_, err = coordinator.AddConsumer(owner, subID, consumerAddress)
 	require.NoError(t, err)
 	backend.Commit()
@@ -807,6 +837,7 @@ func TestVRFV2PlusIntegration_ExternalOwnerConsumerExample(t *testing.T) {
 	require.Error(t, err)
 	_, err = consumer.RequestRandomWords(owner, subID, 1, 1, 1, [32]byte{}, false)
 	require.NoError(t, err)
+	backend.Commit()
 
 	// Reassign ownership, check that only new owner can request
 	_, err = consumer.TransferOwnership(owner, random.From)

@@ -38,7 +38,7 @@ func CreateJobs(ctx context.Context, creEnv *cre.Environment, dons *cre.Dons, to
 		}
 
 		// Gateway worker job: only register workflow DONs in the same don_family as this gateway nodeset.
-		services := topology.GatewayServiceConfigsForGateway(gatewayNode.DON.Name, gatewayServiceConfigs)
+		services := topology.WithShardedDONs(topology.GatewayServiceConfigsForGateway(gatewayNode.DON.Name, gatewayServiceConfigs))
 
 		workerInput := cre_jobs.ProposeJobSpecInput{
 			Domain:      offchain.ProductLabel,

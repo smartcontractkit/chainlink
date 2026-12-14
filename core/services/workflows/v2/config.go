@@ -28,7 +28,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities"
 	"github.com/smartcontractkit/chainlink/v2/core/services/shardorchestrator"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
-	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/store"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
@@ -70,8 +69,7 @@ type EngineConfig struct {
 	// resolved in Validate.
 	Meter metric.Meter
 
-	Hooks         LifecycleHooks
-	BillingClient metering.BillingClient
+	Hooks LifecycleHooks
 
 	// WorkflowRegistryAddress is the address of the workflow registry contract
 	WorkflowRegistryAddress string
@@ -111,13 +109,14 @@ type EngineLimiters struct {
 	// Settings is the CRE dynamic settings getter from [limits.Factory.Settings] (optional).
 	Settings settings.Getter
 
-	ExecutionResponse        limits.BoundLimiter[commonconfig.Size]
-	TriggerSubscriptionTime  limits.TimeLimiter
-	TriggerRegistrationsTime limits.TimeLimiter
-	TriggerSubscription      limits.BoundLimiter[int]
-	TriggerEventQueue        limits.QueueLimiter[triggers.CoordinatedEvent]
-	TriggerEventQueueTimeout limits.BoundLimiter[time.Duration]
-	ExecutionConcurrency     limits.ResourcePoolLimiter[int]
+	ExecutionResponse             limits.BoundLimiter[commonconfig.Size]
+	ExecutionResponseSizeEnforced limits.GateLimiter
+	TriggerSubscriptionTime       limits.TimeLimiter
+	TriggerRegistrationsTime      limits.TimeLimiter
+	TriggerSubscription           limits.BoundLimiter[int]
+	TriggerEventQueue             limits.QueueLimiter[triggers.CoordinatedEvent]
+	TriggerEventQueueTimeout      limits.BoundLimiter[time.Duration]
+	ExecutionConcurrency          limits.ResourcePoolLimiter[int]
 
 	WASMBinarySize           limits.BoundLimiter[commonconfig.Size]
 	WASMCompressedBinarySize limits.BoundLimiter[commonconfig.Size]
@@ -130,6 +129,16 @@ type EngineLimiters struct {
 	LogEvent              limits.BoundLimiter[int]
 	LogLine               limits.BoundLimiter[commonconfig.Size]
 	ChainAllowed          limits.GateLimiter
+
+	WASMModulePendingCalls     limits.ResourcePoolLimiter[int]
+	WASMAwaitCapabilitiesBatch limits.BoundLimiter[int]
+	WASMAwaitSecretsBatch      limits.BoundLimiter[int]
+
+	// Bound the size of a get_secrets request from a guest; the same Vault limits the Vault DON enforces.
+	WASMSecretsBatch        limits.BoundLimiter[int]
+	WASMSecretKeySize       limits.BoundLimiter[commonconfig.Size]
+	WASMSecretNamespaceSize limits.BoundLimiter[commonconfig.Size]
+	WASMSecretOwnerSize     limits.BoundLimiter[commonconfig.Size]
 
 	ChainWriteTargets     limits.BoundLimiter[int]
 	ChainReadCalls        limits.BoundLimiter[int]
@@ -156,6 +165,14 @@ type EngineLimiters struct {
 	// ShadowTriggerMode is open while a coordinated trigger event's observed time is inside the
 	// FeatureShadowTriggerModeActivePeriod window, resolved per workflow, owner, org or global.
 	ShadowTriggerMode limits.RangeLimiter[commonconfig.Timestamp]
+	// TriggerConsensusMode is open while a coordinated trigger event's observed time is inside the
+	// FeatureTriggerConsensusEnabledActivePeriod window, resolved per workflow, owner, org or global.
+	// Inside it, only the consensus queue plugin starts the event. It takes precedence over ShadowTriggerMode.
+	TriggerConsensusMode limits.RangeLimiter[commonconfig.Timestamp]
+	// ExecutionMetadata is open while an execution's timestamp is inside the
+	// FeatureExecutionMetadataActivePeriod window, resolved per workflow, owner, org or global.
+	// While closed, the engine sends no WorkflowExecutionMetadata in the ExecuteRequest.
+	ExecutionMetadata limits.RangeLimiter[commonconfig.Timestamp]
 	// CentralTriggerEventQueue is the node-wide capacity of the central trigger queue.
 	CentralTriggerEventQueue limits.BoundLimiter[int]
 	// CentralTriggerQueueDrainInterval is how often the central trigger queue is drained.
@@ -181,6 +198,10 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 		cfgFn(&cfg)
 	}
 	l.ExecutionResponse, err = limits.MakeUpperBoundLimiter(lf, cfg.ExecutionResponseLimit)
+	if err != nil {
+		return err
+	}
+	l.ExecutionResponseSizeEnforced, err = limits.MakeGateLimiter(lf, cfg.ExecutionResponseLimitEnforced)
 	if err != nil {
 		return err
 	}
@@ -238,11 +259,46 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 	if err != nil {
 		return err
 	}
+
+	// Capability call concurrency is enforced both in the WASM module and in the Engine.
+	// Each uses its own pool so that a single call takes one slot from each, not two from the same pool.
 	l.CapabilityConcurrency, err = limits.MakeResourcePoolLimiter(lf, cfg.CapabilityConcurrencyLimit)
 	if err != nil {
 		return err
 	}
+
+	// No meter: the same setting key would duplicate CapabilityConcurrency's gauges.
+	lfNoMetrics := lf
+	lfNoMetrics.Meter = nil
+	l.WASMModulePendingCalls, err = limits.MakeResourcePoolLimiter(lfNoMetrics, cfg.CapabilityConcurrencyLimit)
+	if err != nil {
+		return err
+	}
 	l.SecretsConcurrency, err = limits.MakeResourcePoolLimiter(lf, cfg.SecretsConcurrencyLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMAwaitCapabilitiesBatch, err = limits.MakeUpperBoundLimiter(lf, cfg.CapabilityAwaitBatchLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMAwaitSecretsBatch, err = limits.MakeUpperBoundLimiter(lf, cfg.SecretsAwaitBatchLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretsBatch, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultRequestBatchSizeLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretKeySize, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultIdentifierKeySizeLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretNamespaceSize, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultIdentifierNamespaceSizeLimit)
+	if err != nil {
+		return err
+	}
+	l.WASMSecretOwnerSize, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.VaultIdentifierOwnerSizeLimit)
 	if err != nil {
 		return err
 	}
@@ -347,6 +403,14 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 	if err != nil {
 		return err
 	}
+	l.TriggerConsensusMode, err = limits.MakeRangeLimiter[commonconfig.Timestamp](lf, cfg.FeatureTriggerConsensusEnabledActivePeriod)
+	if err != nil {
+		return err
+	}
+	l.ExecutionMetadata, err = limits.MakeRangeLimiter[commonconfig.Timestamp](lf, cfg.FeatureExecutionMetadataActivePeriod)
+	if err != nil {
+		return err
+	}
 	l.CentralTriggerEventQueue, err = limits.MakeUpperBoundLimiter(lf, cresettings.Default.CentralTriggerEventQueueLimit)
 	if err != nil {
 		return err
@@ -365,6 +429,7 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 	evictables := []any{
 		l.ExecutionResponse,
+		l.ExecutionResponseSizeEnforced,
 		l.TriggerSubscriptionTime,
 		l.TriggerRegistrationsTime,
 		l.TriggerSubscription,
@@ -375,6 +440,13 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 		l.WASMMemorySize,
 		l.WASMCompressedBinarySize,
 		l.CapabilityConcurrency,
+		l.WASMModulePendingCalls,
+		l.WASMAwaitCapabilitiesBatch,
+		l.WASMAwaitSecretsBatch,
+		l.WASMSecretsBatch,
+		l.WASMSecretKeySize,
+		l.WASMSecretNamespaceSize,
+		l.WASMSecretOwnerSize,
 		l.SecretsConcurrency,
 		l.ExecutionTime,
 		l.CapabilityCallTime,
@@ -397,6 +469,8 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 		l.CentralizedWorkflowOwnerVerificationEnabled,
 		l.DONTimeRequestTimeout,
 		l.ShadowTriggerMode,
+		l.TriggerConsensusMode,
+		l.ExecutionMetadata,
 	}
 	var errs error
 	for _, e := range evictables {
@@ -410,6 +484,7 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 func (l *EngineLimiters) Close() error {
 	return services.CloseAll(
 		l.ExecutionResponse,
+		l.ExecutionResponseSizeEnforced,
 		l.TriggerSubscriptionTime,
 		l.TriggerRegistrationsTime,
 		l.TriggerSubscription,
@@ -420,6 +495,13 @@ func (l *EngineLimiters) Close() error {
 		l.WASMMemorySize,
 		l.WASMCompressedBinarySize,
 		l.CapabilityConcurrency,
+		l.WASMModulePendingCalls,
+		l.WASMAwaitCapabilitiesBatch,
+		l.WASMAwaitSecretsBatch,
+		l.WASMSecretsBatch,
+		l.WASMSecretKeySize,
+		l.WASMSecretNamespaceSize,
+		l.WASMSecretOwnerSize,
 		l.SecretsConcurrency,
 		l.ExecutionTime,
 		l.CapabilityCallTime,
@@ -442,6 +524,8 @@ func (l *EngineLimiters) Close() error {
 		l.CentralizedWorkflowOwnerVerificationEnabled,
 		l.DONTimeRequestTimeout,
 		l.ShadowTriggerMode,
+		l.TriggerConsensusMode,
+		l.ExecutionMetadata,
 		l.CentralTriggerEventQueue,
 		l.CentralTriggerQueueDrainInterval,
 	)

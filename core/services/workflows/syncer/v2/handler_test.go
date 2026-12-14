@@ -862,9 +862,9 @@ func Test_workflowRegisteredHandler_confidentialRouting(t *testing.T) {
 		)
 		wfOwner := testutils.NewAddress().Bytes()
 
-		giveWFID, err := pkgworkflows.GenerateWorkflowID(wfOwner, workflowName, binary, config, "")
+		generatedWorkflowID, err := pkgworkflows.GenerateWorkflowID(wfOwner, workflowName, binary, config, "")
 		require.NoError(t, err)
-		wfIDString := hex.EncodeToString(giveWFID[:])
+		wfIDString := hex.EncodeToString(generatedWorkflowID[:])
 
 		binaryURL := "http://example.com/" + wfIDString + "/binary"
 		configURL := "http://example.com/" + wfIDString + "/config"
@@ -896,10 +896,22 @@ func Test_workflowRegisteredHandler_confidentialRouting(t *testing.T) {
 		}
 		require.NoError(t, registry.Add(ctx, action))
 
+		// Build the expected request from the deployment and trigger identities.
+		executionID, err := pkgworkflows.GenerateExecutionIDWithTriggerIndex(wfIDString, triggerResponse.Event.ID, 0)
+		require.NoError(t, err)
+		localNode, err := registry.LocalNode(ctx)
+		require.NoError(t, err)
 		executeRequest := &sdk.ExecuteRequest{
 			Config:          config,
 			Request:         &sdk.ExecuteRequest_Trigger{Trigger: &sdk.Trigger{Payload: payload}},
 			MaxResponseSize: 100000,
+			ExecutionMetadata: &sdk.WorkflowExecutionMetadata{
+				WorkflowId:    wfIDString,
+				ExecutionId:   executionID,
+				WorkflowOwner: hex.EncodeToString(wfOwner),
+				DonId:         localNode.WorkflowDON.ID,
+				DonF:          uint32(localNode.WorkflowDON.F),
+			},
 		}
 
 		confidential := &confidentialCap{
@@ -908,6 +920,7 @@ func Test_workflowRegisteredHandler_confidentialRouting(t *testing.T) {
 			expected: &confworkflowtypes.ConfidentialWorkflowRequest{
 				Execution: &confworkflowtypes.WorkflowExecution{
 					WorkflowId:        wfIDString,
+					ExecutionId:       executionID,
 					BinaryHash:        v2.ComputeBinaryHash(binary),
 					SdkExecuteRequest: executeRequest,
 					Owner:             hex.EncodeToString(wfOwner),
@@ -923,6 +936,7 @@ func Test_workflowRegisteredHandler_confidentialRouting(t *testing.T) {
 		// confidential module routes and executes in this test.
 		limiters, err := v2.NewLimiters(lf, func(w *cresettings.Workflows) {
 			w.ConfidentialWorkflows.Enabled.DefaultValue = true
+			w.FeatureExecutionMetadataActivePeriod.DefaultValue = settings.TimeRange(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)).DefaultValue
 		})
 		require.NoError(t, err)
 		rl, err := ratelimiter.NewRateLimiter(rlConfig)
@@ -941,7 +955,7 @@ func Test_workflowRegisteredHandler_confidentialRouting(t *testing.T) {
 
 		event := WorkflowRegisteredEvent{
 			Status:        WorkflowStatusActive,
-			WorkflowID:    giveWFID,
+			WorkflowID:    generatedWorkflowID,
 			WorkflowOwner: wfOwner,
 			WorkflowName:  workflowName,
 			WorkflowTag:   "workflow-tag",
@@ -1176,6 +1190,38 @@ func Test_workflowRegisteredHandler_ModuleEngineVersion(t *testing.T) {
 	require.False(t, ok, "stale cached module must be deleted after a version mismatch")
 }
 
+// Test_buildEngineConfig_RecordsModuleCreateDuration covers the module create
+// histogram: one sample per module built, none when host.NewModule fails.
+//
+//nolint:paralleltest // asserts deltas on a process-global syncer metric
+func Test_buildEngineConfig_RecordsModuleCreateDuration(t *testing.T) {
+	const name = "platform_workflow_registry_syncer_module_create_duration_ms"
+	lggr := logger.TestLogger(t)
+	limiters, err := v2.NewLimiters(limits.Factory{Logger: lggr}, nil)
+	require.NoError(t, err)
+	h := &eventHandler{
+		lggr:              lggr,
+		capRegistry:       capreg.NewRegistry(lggr),
+		executionHandlers: &confidentialrelay.ExecutionHandlers{},
+		engineLimiters:    limiters,
+		emitter:           custmsg.NewLabeler(),
+		metrics:           newTestRegistryMetrics(t),
+	}
+	wfName, err := types.NewWorkflowName("module-create-test")
+	require.NoError(t, err)
+	binary := wasmtest.GetTestBinary(t, noTeeV2Cmd, true)
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Owner: "aabbccdd", Workflow: "wf"})
+	before := syncerHistogramCounts(t, name)
+
+	_, err = h.buildEngineConfig(ctx, "wf", "aabbccdd", wfName, "tag", nil, binary, "url", nil, nil)
+	require.NoError(t, err)
+	_, err = h.buildEngineConfig(ctx, "wf", "aabbccdd", wfName, "tag", nil, []byte("not wasm"), "url", nil, nil)
+	require.Error(t, err)
+
+	after := syncerHistogramCounts(t, name)
+	require.Equal(t, uint64(1), after[""]-before[""], "one sample per module built")
+}
+
 type testCase struct {
 	Name             string
 	BinaryURLFactory func(string) string
@@ -1297,8 +1343,8 @@ type mockArtifactStore struct {
 	deleteWorkflowArtifactsErr error
 }
 
-func (m *mockArtifactStore) FetchWorkflowArtifacts(ctx context.Context, workflowID, binaryURL, configURL string, existingSpec *job.WorkflowSpec) ([]byte, []byte, error) {
-	return m.artifactStore.FetchWorkflowArtifacts(ctx, workflowID, binaryURL, configURL, existingSpec)
+func (m *mockArtifactStore) FetchWorkflowArtifacts(ctx context.Context, workflowID, binaryURL, configURL string) ([]byte, []byte, error) {
+	return m.artifactStore.FetchWorkflowArtifacts(ctx, workflowID, binaryURL, configURL)
 }
 
 func (m *mockArtifactStore) GetWorkflowSpec(ctx context.Context, workflowID string) (*job.WorkflowSpec, error) {
@@ -1617,7 +1663,7 @@ type stubWorkflowArtifactsStore struct {
 	savedSubsPayload []byte
 }
 
-func (s *stubWorkflowArtifactsStore) FetchWorkflowArtifacts(context.Context, string, string, string, *job.WorkflowSpec) ([]byte, []byte, error) {
+func (s *stubWorkflowArtifactsStore) FetchWorkflowArtifacts(context.Context, string, string, string) ([]byte, []byte, error) {
 	s.fetchCalls.Add(1)
 	return []byte("binary"), []byte("config"), nil
 }
@@ -1981,6 +2027,7 @@ func Test_workflowRegisteredEvent_DrainingEngineNotTreatedAsHealthy(t *testing.T
 		spec: &job.WorkflowSpec{
 			WorkflowID: workflowID.Hex(),
 			Status:     job.WorkflowSpecStatusActive,
+			Workflow:   hex.EncodeToString([]byte("binary")),
 		},
 	}
 	h := &eventHandler{
@@ -2123,10 +2170,8 @@ func Test_Handler_OrganizationID(t *testing.T) {
 
 	linkingClient := linkingclient.NewLinkingServiceClient(conn)
 	orgResolverConfig := orgresolver.Config{
-		URL:                           linkingURL,
-		TLSEnabled:                    false,
-		WorkflowRegistryAddress:       "0x1234567890abcdef",
-		WorkflowRegistryChainSelector: 1,
+		URL:        linkingURL,
+		TLSEnabled: false,
 	}
 	orgResolver, err := orgresolver.NewOrgResolverWithClient(orgResolverConfig, linkingClient, lggr)
 	require.NoError(t, err)
@@ -2309,11 +2354,7 @@ type confidentialCap struct {
 }
 
 func (c *confidentialCap) Execute(_ context.Context, _ commoncap.RequestMetadata, input *confworkflowtypes.ConfidentialWorkflowRequest) (*commoncap.ResponseAndMetadata[*confworkflowtypes.ConfidentialWorkflowResponse], caperrors.Error) {
-	// execution ID differs on every run.
-	assert.NotEmpty(c.t, input.Execution.ExecutionId)
-	input.Execution.ExecutionId = ""
-
-	assert.True(c.t, proto.Equal(c.expected, input), "WorkflowExecution mismatch")
+	assert.True(c.t, proto.Equal(c.expected, input), "WorkflowExecution mismatch: want %v, got %v", c.expected, input)
 	c.ran.Store(true)
 
 	triggerPayload, err := anypb.New(&basictrigger.Config{Name: "test", Number: 0})
@@ -2738,11 +2779,11 @@ func Test_handler_SourceParity_PauseActivateCycle(t *testing.T) {
 	}
 }
 
-// Test_Handler_ShardTransitionSkipsStatusEmit checks that lifecycle events marked
-// ShardTransition still run through the handler but send no external lifecycle
-// events or customer messages. Both handler paths fail here, since customer
+// Test_Handler_EventCauseStatusEmit checks that the cause of an event picks the
+// external lifecycle event and the customer messages, while the engine work
+// always follows the event name. Both handler paths fail here, since customer
 // messages are only sent on failure.
-func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
+func Test_Handler_EventCauseStatusEmit(t *testing.T) {
 	t.Parallel()
 
 	wfID := types.WorkflowID{0x42}
@@ -2781,8 +2822,17 @@ func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
 		return h, statusRec, custMsgRec
 	}
 
-	for _, shardTransition := range []bool{false, true} {
-		t.Run(fmt.Sprintf("WorkflowDeleted/ShardTransition=%t", shardTransition), func(t *testing.T) {
+	deletedCases := []struct {
+		name       string
+		cause      EventCause
+		wantEntity string // empty: no lifecycle event and no customer message
+	}{
+		{"WorkflowDeleted/user change", CauseUserChange, "workflows.v2.WorkflowDeleted"},
+		{"WorkflowDeleted/user pause", CauseUserPause, "workflows.v2.WorkflowPaused"},
+		{"WorkflowDeleted/reassigned", CauseReassigned, ""},
+	}
+	for _, tc := range deletedCases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			orm := mocks.NewORM(t)
 			orm.EXPECT().GetWorkflowSpec(mock.Anything, wfID.Hex()).Return(&job.WorkflowSpec{
@@ -2794,22 +2844,25 @@ func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
 			h, statusRec, custMsgRec := newHandler(t, orm)
 
 			require.Error(t, h.Handle(t.Context(), Event{
-				Name:            WorkflowDeleted,
-				Data:            WorkflowDeletedEvent{WorkflowID: wfID},
-				ShardTransition: shardTransition,
+				Name:  WorkflowDeleted,
+				Data:  WorkflowDeletedEvent{WorkflowID: wfID},
+				Cause: tc.cause,
 			}))
 
-			// The spec release is attempted either way (asserted by the ORM mock); only the external signals differ.
-			if shardTransition {
+			// The spec release is attempted for every cause (asserted by the ORM mock); only the external signals differ.
+			if tc.wantEntity == "" {
 				assert.Zero(t, statusRec.Len(t), "shard moves must not emit a lifecycle event")
 				assert.Zero(t, custMsgRec.Len(t), "shard moves must not send customer messages")
-			} else {
-				assert.Positive(t, statusRec.Len(t, "beholder_entity", "workflows.v2.WorkflowDeleted"))
-				assert.Positive(t, custMsgRec.Len(t))
+				return
 			}
+			assert.Equal(t, 1, statusRec.Len(t), "exactly one lifecycle event")
+			assert.Equal(t, 1, statusRec.Len(t, "beholder_entity", tc.wantEntity))
+			assert.Positive(t, custMsgRec.Len(t))
 		})
+	}
 
-		t.Run(fmt.Sprintf("WorkflowActivated/ShardTransition=%t", shardTransition), func(t *testing.T) {
+	for _, cause := range []EventCause{CauseUserChange, CauseReassigned} {
+		t.Run(fmt.Sprintf("WorkflowActivated/reassigned=%t", cause == CauseReassigned), func(t *testing.T) {
 			t.Parallel()
 			orm := mocks.NewORM(t)
 			orm.EXPECT().GetWorkflowSpec(mock.Anything, wfID.Hex()).Return(nil, assert.AnError)
@@ -2823,10 +2876,10 @@ func Test_Handler_ShardTransitionSkipsStatusEmit(t *testing.T) {
 					WorkflowName:  "wf",
 					Status:        WorkflowStatusActive,
 				},
-				ShardTransition: shardTransition,
+				Cause: cause,
 			}))
 
-			if shardTransition {
+			if cause == CauseReassigned {
 				assert.Zero(t, statusRec.Len(t), "shard moves must not emit a lifecycle event")
 				assert.Zero(t, custMsgRec.Len(t), "shard moves must not send customer messages")
 			} else {

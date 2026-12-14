@@ -89,6 +89,27 @@ func (s *ShardedDONs) BuildShardEndpoints() ([]*ShardEndpoint, map[string]*Shard
 	return endpoints, addrToShard, nil
 }
 
+// BuildShardEndpointsByDON is BuildShardEndpoints grouped by DON name: each DON maps to
+// its shards, indexed by shard index. DON names must be unique.
+func (s *ShardedDONs) BuildShardEndpointsByDON() (map[string][]*ShardEndpoint, map[string]*ShardEndpoint, error) {
+	seen := make(map[string]bool, len(s.DONs))
+	for _, sd := range s.DONs {
+		if seen[sd.DonName] {
+			return nil, nil, fmt.Errorf("duplicate DON name %s", sd.DonName)
+		}
+		seen[sd.DonName] = true
+	}
+	endpoints, addrToShard, err := s.BuildShardEndpoints()
+	if err != nil {
+		return nil, nil, err
+	}
+	byDON := make(map[string][]*ShardEndpoint, len(s.DONs))
+	for _, ep := range endpoints {
+		byDON[ep.DonName] = append(byDON[ep.DonName], ep)
+	}
+	return byDON, addrToShard, nil
+}
+
 // AllMembers returns the union of all shard members across the matrix.
 func AllMembers(endpoints []*ShardEndpoint) []config.NodeConfig {
 	var out []config.NodeConfig

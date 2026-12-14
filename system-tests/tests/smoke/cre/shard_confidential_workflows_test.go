@@ -13,6 +13,7 @@ import (
 
 	"github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers"
 	"github.com/smartcontractkit/chainlink-testing-framework/framework"
+	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
 	t_helpers "github.com/smartcontractkit/chainlink/system-tests/tests/test-helpers"
 	ttypes "github.com/smartcontractkit/chainlink/system-tests/tests/test-helpers/configuration"
 )
@@ -30,21 +31,24 @@ const (
 	shardedConfidentialNamespace         = "main"
 	shardedConfidentialExecTimeout       = 5 * time.Minute
 	confidentialWorkflowSuccessLogNeedle = `"msg":"Workflow execution finished successfully"`
+	// Logged by the confidential relay node handler for each request it serves.
+	confidentialRelayServedLogNeedle = `"msg":"sent message to gateway"`
+	// Logged by the confidential-workflows plugin when an enclave's config does
+	// not match the node's own DON.
+	enclaveConfigValidationFailedLogNeedle = "enclave config validation failed"
 
-	shardZeroEnclaveBaseCID = 16
-	shardOneEnclaveBaseCID  = 18
+	sharedEnclaveBaseCID = 16
 )
 
 var (
-	shardZeroEnclaveHTTPPorts   = []string{"8080", "8081"}
-	shardZeroEnclaveConfigPorts = []string{"8082", "8083"}
-	shardOneEnclaveHTTPPorts    = []string{"8084", "8085"}
-	shardOneEnclaveConfigPorts  = []string{"8086", "8087"}
+	sharedEnclaveHTTPPorts   = []string{"8080", "8081"}
+	sharedEnclaveConfigPorts = []string{"8082", "8083"}
 )
 
 // ExecuteShardManualAssignmentConfidentialWorkflowsTest pins the owner to shard 0
-// (the shard the confidential relay serves) with the static default pointing at
-// shard 1, so a silently missed per_owner entry can only fail the test.
+// with the static default pointing at shard 1, so a silently missed per_owner
+// entry can only fail the test. Both shards share one enclave pool; the
+// enclave's relay calls must go to shard 0's relay nodes only.
 func ExecuteShardManualAssignmentConfidentialWorkflowsTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
 	testLogger := framework.L
 	ccRoot := confidentialComputeRoot(t)
@@ -77,12 +81,16 @@ hashed_default_assignment = false
 	waitForConfidentialWorkflowExecution(t, testEnv, testLogger, workflowID, shardedConfidentialExecTimeout, shards.shardZeroDON.Name)
 	assertNoConfidentialExecutionOnNodeset(t, testEnv, workflowID, shards.shardOneDON.Name)
 	t_helpers.AssertContainerLogsAbsentForNodeset(t, testEnv, shards.shardOneDON.Name, sharedVaultTriggerCachedLogNeedle)
+
+	t_helpers.AssertContainerLogsForNodeset(t, testEnv, shards.shardZeroDON.Name, confidentialRelayServedLogNeedle)
+	t_helpers.AssertContainerLogsAbsentForNodeset(t, testEnv, shards.shardOneDON.Name, confidentialRelayServedLogNeedle)
+	assertNoEnclaveConfigValidationFailures(t, testEnv, shards)
 }
 
-// ExecuteShardFailoverConfidentialWorkflowsTest runs [shard 0, shard 1] with the
-// secret leg on shard 0, then swaps to [shard 1, shard 0] with the secret leg
-// dropped: the enclave -> relay secret path is bound to the first shard today,
-// so a shard-1 execution cannot fetch secrets through shard-0's relay nodes.
+// ExecuteShardFailoverConfidentialWorkflowsTest runs [shard 0, shard 1], then
+// swaps to [shard 1, shard 0], fetching a secret on both shards. Both shards
+// share one enclave pool, so the shard-1 execution's secret fetch must go
+// through shard 1's relay nodes.
 func ExecuteShardFailoverConfidentialWorkflowsTest(t *testing.T, testEnv *ttypes.TestEnvironment) {
 	testLogger := framework.L
 	ccRoot := confidentialComputeRoot(t)
@@ -116,7 +124,7 @@ hashed_default_assignment = false
 	t_helpers.RequireContainerLogsForNodesetEventually(t, testEnv, shards.shardOneDON.Name, sharedVaultTriggerCachedLogNeedle, 2*time.Minute, 5*time.Second)
 
 	swapWorkflowID := deployShardedConfidentialWorkflow(t, testEnv, testLogger, hostServices.storageSvc, enclaveHost,
-		"failover-swap-shard1-confidential", "", "")
+		"failover-swap-shard1-confidential", secretKey, secretValue)
 
 	secondaryAssignmentTOML := fmt.Sprintf(`
 static_default_assignment = [%d,%d]
@@ -130,6 +138,16 @@ hashed_default_assignment = false
 	waitForConfidentialWorkflowExecution(t, testEnv, testLogger, swapWorkflowID, shardedConfidentialExecTimeout, shards.shardOneDON.Name)
 	assertNoConfidentialExecutionOnNodeset(t, testEnv, swapWorkflowID, shards.shardZeroDON.Name)
 	t_helpers.RequireContainerLogsForNodesetEventually(t, testEnv, shards.shardZeroDON.Name, sharedVaultTriggerCachedLogNeedle, 2*time.Minute, 5*time.Second)
+
+	t_helpers.AssertContainerLogsForNodeset(t, testEnv, shards.shardOneDON.Name, confidentialRelayServedLogNeedle)
+	assertNoEnclaveConfigValidationFailures(t, testEnv, shards)
+}
+
+func assertNoEnclaveConfigValidationFailures(t *testing.T, testEnv *ttypes.TestEnvironment, shards sharedVaultShardPair) {
+	t.Helper()
+	for _, don := range []*cre.Don{shards.shardZeroDON, shards.shardOneDON} {
+		t_helpers.AssertContainerLogsAbsentForNodeset(t, testEnv, don.Name, enclaveConfigValidationFailedLogNeedle)
+	}
 }
 
 type confidentialHostServices struct {
@@ -181,28 +199,24 @@ func setupShardedConfidentialEnclaves(
 ) {
 	t.Helper()
 
-	startShardEnclaveGroup := func(httpPorts, configPorts []string, baseCID int) *testhelpers.LocalEnclaveResult {
-		return testhelpers.SetupLocalEnclaves(t, testhelpers.LocalEnclaveSetupConfig{
-			RepoRoot: ccRoot,
-			AppName:  confidentialWorkflowsApp,
-			// The enclave URLs are dialed from the node containers, so they need
-			// the Docker-reachable host, not the test host's own address.
-			HostIP:          strings.TrimPrefix(framework.HostDockerInternal(), "http://"),
-			HTTPPorts:       httpPorts,
-			ConfigHTTPPorts: configPorts,
-			BaseCID:         baseCID,
-			Region:          confidentialEnclaveRegion,
-		})
-	}
+	// One enclave pool serves both shards: the enclave picks each batch's DON
+	// config by its signers and routes relay calls to that DON's shard.
+	enclaves := testhelpers.SetupLocalEnclaves(t, testhelpers.LocalEnclaveSetupConfig{
+		RepoRoot: ccRoot,
+		AppName:  confidentialWorkflowsApp,
+		// The enclave URLs are dialed from the node containers, so they need
+		// the Docker-reachable host, not the test host's own address.
+		HostIP:          strings.TrimPrefix(framework.HostDockerInternal(), "http://"),
+		HTTPPorts:       sharedEnclaveHTTPPorts,
+		ConfigHTTPPorts: sharedEnclaveConfigPorts,
+		BaseCID:         sharedEnclaveBaseCID,
+		Region:          confidentialEnclaveRegion,
+	})
 
-	shardZeroGroup := startShardEnclaveGroup(shardZeroEnclaveHTTPPorts, shardZeroEnclaveConfigPorts, shardZeroEnclaveBaseCID)
-	shardOneGroup := startShardEnclaveGroup(shardOneEnclaveHTTPPorts, shardOneEnclaveConfigPorts, shardOneEnclaveBaseCID)
+	configureEnclavesForDONs(t, testLogger, enclaves.ConfigURLs, []*cre.Don{shards.shardZeroDON, shards.shardOneDON}, fixture.vaultPublicKey)
 
-	configureEnclaves(t, testLogger, shardZeroGroup.ConfigURLs, shards.shardZeroDON, fixture.vaultPublicKey)
-	configureEnclaves(t, testLogger, shardOneGroup.ConfigURLs, shards.shardOneDON, fixture.vaultPublicKey)
-
-	publishEnclaves(t, testEnv, testLogger, shards.shardZeroDON.Name, shardZeroGroup.Enclaves)
-	publishEnclaves(t, testEnv, testLogger, shards.shardOneDON.Name, shardOneGroup.Enclaves)
+	publishEnclaves(t, testEnv, testLogger, shards.shardZeroDON.Name, enclaves.Enclaves)
+	publishEnclaves(t, testEnv, testLogger, shards.shardOneDON.Name, enclaves.Enclaves)
 }
 
 func deployShardedConfidentialWorkflow(

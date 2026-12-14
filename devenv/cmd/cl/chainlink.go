@@ -210,7 +210,7 @@ var testCmd = &cobra.Command{
 		if len(args) != 2 {
 			return errors.New("specify the test folder and run filter: $test_folder $go_test_run_filter")
 		}
-		testCmd := exec.Command("go", "test", "-v", "-timeout", "4h", "-run", args[1]) //nolint:gosec //nothing else can run here except tests
+		testCmd := exec.Command("go", "test", "-v", "-count=1", "-timeout", "4h", "-run", args[1]) //nolint:gosec //nothing else can run here except tests
 		testCmd.Dir = filepath.Join("tests", args[0])
 		testCmd.Stdout = os.Stdout
 		testCmd.Stderr = os.Stderr

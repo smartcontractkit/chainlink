@@ -50,6 +50,9 @@ type ActionMetrics struct {
 	cacheHitCount                  metric.Int64Counter
 	cacheCleanUpCount              metric.Int64Counter
 	cacheSize                      metric.Int64Gauge
+	cacheSizeBytes                 metric.Int64Gauge
+	cacheEvictionCount             metric.Int64Counter
+	cacheOversizeCount             metric.Int64Counter
 	capabilityRequestCount         metric.Int64Counter
 	capabilityFailures             metric.Int64Counter
 	blockedRequestCount            metric.Int64Counter
@@ -230,6 +233,31 @@ func newActionMetrics(meter metric.Meter) (*ActionMetrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP action cache size metric: %w", err)
+	}
+
+	m.cacheSizeBytes, err = meter.Int64Gauge(
+		"http_action_cache_size_bytes",
+		metric.WithDescription("Estimated memory in bytes held by entries in HTTP action response cache"),
+		metric.WithUnit("By"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP action cache size bytes metric: %w", err)
+	}
+
+	m.cacheEvictionCount, err = meter.Int64Counter(
+		"http_action_cache_eviction_count",
+		metric.WithDescription("Number of unexpired HTTP action response cache entries evicted to stay within the cache's entry-count or byte bounds"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP action cache eviction count metric: %w", err)
+	}
+
+	m.cacheOversizeCount, err = meter.Int64Counter(
+		"http_action_cache_oversize_count",
+		metric.WithDescription("Number of HTTP action responses not cached because they exceed the cache's per-entry size bound"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP action cache oversize count metric: %w", err)
 	}
 
 	m.capabilityRequestCount, err = meter.Int64Counter(
@@ -519,6 +547,18 @@ func (m *Metrics) IncrementCacheCleanUpCount(ctx context.Context, count int64, l
 
 func (m *Metrics) RecordCacheSize(ctx context.Context, size int64, lggr logger.Logger) {
 	m.action.cacheSize.Record(ctx, size)
+}
+
+func (m *Metrics) RecordCacheSizeBytes(ctx context.Context, sizeBytes int64, lggr logger.Logger) {
+	m.action.cacheSizeBytes.Record(ctx, sizeBytes)
+}
+
+func (m *Metrics) IncrementCacheEvictionCount(ctx context.Context, count int64, lggr logger.Logger) {
+	m.action.cacheEvictionCount.Add(ctx, count)
+}
+
+func (m *Metrics) IncrementCacheOversizeCount(ctx context.Context, lggr logger.Logger) {
+	m.action.cacheOversizeCount.Add(ctx, 1)
 }
 
 func (m *Metrics) IncrementActionCapabilityRequestCount(ctx context.Context, nodeAddress string, lggr logger.Logger) {

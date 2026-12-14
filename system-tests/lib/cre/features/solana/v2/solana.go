@@ -4,19 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
-	"runtime"
 	"strconv"
-	"strings"
 	"text/template"
 	"time"
 
-	"dario.cat/mergo"
-	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
-	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	chainselectors "github.com/smartcontractkit/chain-selectors"
@@ -31,35 +25,19 @@ import (
 	cre_sol_seq "github.com/smartcontractkit/chainlink/deployment/cre/forwarder/solana/sequence"
 	cre_sol_op "github.com/smartcontractkit/chainlink/deployment/cre/forwarder/solana/sequence/operation"
 	cre_jobs "github.com/smartcontractkit/chainlink/deployment/cre/jobs"
-	cre_jobs_ops "github.com/smartcontractkit/chainlink/deployment/cre/jobs/operations"
-	job_types "github.com/smartcontractkit/chainlink/deployment/cre/jobs/types"
 	"github.com/smartcontractkit/chainlink/deployment/cre/ocr3"
-	"github.com/smartcontractkit/chainlink/deployment/cre/pkg/offchain"
 	keystone_changeset "github.com/smartcontractkit/chainlink/deployment/keystone/changeset"
 	"github.com/smartcontractkit/chainlink/deployment/utils/solutils"
 	libc "github.com/smartcontractkit/chainlink/system-tests/lib/conversions"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/contracts"
 	credon "github.com/smartcontractkit/chainlink/system-tests/lib/cre/don"
-	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/don/jobs"
-	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/don/jobs/standardcapability"
 	solchain "github.com/smartcontractkit/chainlink/system-tests/lib/cre/environment/blockchains/solana"
-	"github.com/smartcontractkit/chainlink/system-tests/lib/cre/features/jobhelpers"
 	corechainlink "github.com/smartcontractkit/chainlink/v2/core/services/chainlink"
 )
 
 const (
-	flag           = cre.SolanaCapability
-	configTemplate = `{
-		"creForwarderAddress":"{{.CREForwarderAddress}}",
-		"creForwarderState":"{{.CREForwarderState}}",
-		"transmitter":"{{.NodeAddress}}",
-		"isLocal":{{.IsLocal}},
-		"chainId":"{{.ChainID}}",
-		"network":"{{.Network}}",
-		"deltaStage":{{printf "%d" .DeltaStage}},
-		"readsEnabled":{{.ReadsEnabled}}
-	}`
+	flag                = cre.SolanaCapability
 	deltaStage          = 14*time.Second + 2*time.Second // finalization time + 2 seconds delta
 	requestTimeout      = 30 * time.Second
 	registrationRefresh = 20 * time.Second
@@ -100,6 +78,15 @@ func (s *Solana) PreEnvStartup(
 	if capErr != nil {
 		return nil, errors.Wrap(capErr, "failed to register solana capability")
 	}
+	// The capability is launched by the node from its registry spec_config, not a job spec.
+	specConfig, specErr := solanaSpecConfig(creEnv, solChain.ChainSelector())
+	if specErr != nil {
+		return nil, errors.Wrap(specErr, "failed to build solana spec_config")
+	}
+	for i := range capabilities {
+		capabilities[i].Config.SpecConfig = specConfig.SpecConfig
+	}
+
 	// 4. Register Solana capability & its methods with Keystone
 	capabilityToExtraSignerFamilies := make(map[string][]string, len(capabilities))
 	ocrConfigs := map[string]*ocr3.OracleConfig{}
@@ -122,13 +109,7 @@ func (s *Solana) PostEnvStartup(
 	dons *cre.Dons,
 	creEnv *cre.Environment,
 ) error {
-	// 1. Create & Approve Solana Standard capability jobs for the DON
-	jobErr := createJobs(ctx, don, dons, creEnv)
-	if jobErr != nil {
-		return errors.Wrapf(jobErr, "failed to create job for solana chain standard capability")
-	}
-
-	// 2. Configure Forwarders
+	// Configure Forwarders
 	consensusDons := dons.DonsWithFlags(cre.ConsensusCapability)
 	for _, don := range consensusDons {
 		err := configureForwarders(ctx, testLogger, don, dons, creEnv)
@@ -140,192 +121,34 @@ func (s *Solana) PostEnvStartup(
 	return nil
 }
 
-// post env
-func createJobs(
-	ctx context.Context,
-	don *cre.Don,
-	dons *cre.Dons,
-	creEnv *cre.Environment,
-) error {
-	solChain := extractSolanaFromEnv(creEnv)
-
-	var nodeSet cre.NodeSetWithCapabilityConfigs
-	for _, ns := range dons.AsNodeSetWithChainCapabilities() {
-		if ns.GetName() == don.Name {
-			nodeSet = ns
-			break
-		}
-	}
-	if nodeSet == nil {
-		return fmt.Errorf("could not find node set for Don named '%s'", don.Name)
-	}
-	config, resolveErr := cre.ResolveCapabilityConfig(nodeSet, flag, cre.CapabilityScope{})
-	if resolveErr != nil {
-		return errors.Wrap(resolveErr, "unable to find solana capability config")
-	}
-
-	command, cErr := standardcapability.GetCommand(config.BinaryName)
-	if cErr != nil {
-		return errors.Wrap(cErr, "failed to get command for cron capability")
-	}
-
-	workerNodes, wErr := don.Workers()
-	if wErr != nil {
-		return errors.Wrap(wErr, "failed to find worker nodes")
-	}
-
-	chainID, chErr := chainselectors.SolanaChainIdFromSelector(solChain.ChainSelector())
-	if chErr != nil {
-		return errors.Wrapf(chErr, "failed to get Solana chain ID from selector %d", solChain.ChainSelector())
-	}
-
+// solanaSpecConfig builds the shared spec_config the Solana capability launches from, with the
+// production payload-entry helper. The per-node transmitter is not part of it: the node fills it
+// from its Solana key at launch. The forwarder was deployed earlier in PreEnvStartup.
+func solanaSpecConfig(creEnv *cre.Environment, selector uint64) (*capabilitiespb.CapabilityConfig, error) {
 	version := creEnv.ContractVersions[cre_sol.ForwarderContract.String()]
-	creForwarderKey := datastore.NewAddressRefKey(
-		solChain.ChainSelector(),
-		cre_sol.ForwarderContract,
-		version,
-		cre_sol.DefaultForwarderQualifier,
-	)
-	creForwarderStateKey := datastore.NewAddressRefKey(
-		solChain.ChainSelector(),
-		cre_sol.ForwarderState,
-		version,
-		cre_sol.DefaultForwarderQualifier,
-	)
-	creForwarderAddress, err := creEnv.CldfEnvironment.DataStore.Addresses().Get(creForwarderKey)
+	program, err := creEnv.CldfEnvironment.DataStore.Addresses().Get(datastore.NewAddressRefKey(
+		selector, cre_sol.ForwarderContract, version, cre_sol.DefaultForwarderQualifier))
 	if err != nil {
-		return errors.Wrap(err, "failed to get CRE Forwarder address")
+		return nil, errors.Wrap(err, "failed to get CRE Forwarder address")
 	}
-	creForwarderStateAddress, err := creEnv.CldfEnvironment.DataStore.Addresses().Get(creForwarderStateKey)
+	state, err := creEnv.CldfEnvironment.DataStore.Addresses().Get(datastore.NewAddressRefKey(
+		selector, cre_sol.ForwarderState, version, cre_sol.DefaultForwarderQualifier))
 	if err != nil {
-		return errors.Wrap(err, "failed to get CRE Forwarder State address")
+		return nil, errors.Wrap(err, "failed to get CRE Forwarder State address")
 	}
-	tmpl, err := template.New("solConfig").Parse(configTemplate)
+
+	entry, err := cre_jobs.SolanaCapabilityEntry(cre_jobs.SolanaCapabilityEntryInput{
+		ChainSelector:  selector,
+		ProgramAddress: program.Address,
+		StateAddress:   state.Address,
+		DeltaStage:     deltaStage,
+		ReadsEnabled:   true,
+		Override:       cre_jobs.SolanaOverrideDefaultCfg{IsLocal: true},
+	})
 	if err != nil {
-		return errors.Wrapf(err, "failed to parse %s config template", flag)
+		return nil, err
 	}
-
-	results := make([]map[string][]string, len(workerNodes))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(min(len(workerNodes), runtime.GOMAXPROCS(0)))
-
-	bootstrap, isBootstrap := dons.Bootstrap()
-	if !isBootstrap {
-		return errors.New("could not find bootstrap node in topology, exactly one bootstrap node is required")
-	}
-
-	bootstrapPeers := []string{fmt.Sprintf("%s@%s:%d", strings.TrimPrefix(bootstrap.Keys.PeerID(), "p2p_"), bootstrap.Host, cre.PeeringPort)}
-	capRegVersion, ok := creEnv.ContractVersions[keystone_changeset.CapabilitiesRegistry.String()]
-	if !ok {
-		return errors.New("CapabilitiesRegistry version not found in contract versions")
-	}
-
-	for i, workerNode := range workerNodes {
-		group.Go(func() error {
-			key, ok := workerNode.Keys.Solana[chainID]
-			if !ok {
-				return fmt.Errorf("failed to get solana key (chainID %s, node index %d)", chainID, workerNode.Index)
-			}
-
-			nodeAddress := key.PublicAddress.String()
-			runtimeFallbacks := map[string]any{
-				"CREForwarderAddress": creForwarderAddress.Address,
-				"CREForwarderState":   creForwarderStateAddress.Address,
-				"NodeAddress":         nodeAddress,
-				"IsLocal":             true,
-				"Network":             "solana",
-				"ChainID":             chainID,
-				"DeltaStage":          deltaStage,
-				"ReadsEnabled":        true,
-			}
-
-			templateData, aErr := credon.ApplyRuntimeValues(maps.Clone(config.Values), runtimeFallbacks)
-			if aErr != nil {
-				return errors.Wrap(aErr, "failed to apply runtime values")
-			}
-
-			var configBuffer bytes.Buffer
-			if executeErr := tmpl.Execute(&configBuffer, templateData); executeErr != nil {
-				return errors.Wrapf(executeErr, "failed to execute %s config template", flag)
-			}
-
-			configStr := configBuffer.String()
-			if validateErr := credon.ValidateTemplateSubstitution(configStr, flag); validateErr != nil {
-				return errors.Wrapf(validateErr, "%s template validation failed", flag)
-			}
-
-			workerInput := cre_jobs.ProposeJobSpecInput{
-				Domain:      offchain.ProductLabel,
-				Environment: creEnv.CldfEnvironment.Name,
-				DONName:     don.Name,
-				JobName:     "solana-worker-" + chainID,
-				ExtraLabels: map[string]string{cre.CapabilityLabelKey: flag},
-				DONFilters: []offchain.TargetDONFilter{
-					{Key: offchain.FilterKeyDONName, Value: don.Name},
-					{Key: "p2p_id", Value: workerNode.Keys.PeerID()}, // required since each node requires a different config (it contains its own from address)
-				},
-				Template: job_types.Solana,
-				Inputs: job_types.JobSpecInput{
-					"command":            command,
-					"config":             configStr,
-					"chainSelectorEVM":   creEnv.RegistryChainSelector,
-					"bootstrapPeers":     bootstrapPeers,
-					"useCapRegOCRConfig": true,
-					"capRegVersion":      capRegVersion.String(),
-				},
-			}
-			if creEnv.FreshExternalJobIDs {
-				workerInput.Inputs["externalJobID"] = uuid.NewString()
-			}
-
-			workerVerErr := cre_jobs.ProposeJobSpec{}.VerifyPreconditions(*creEnv.CldfEnvironment, workerInput)
-			if workerVerErr != nil {
-				return fmt.Errorf("precondition verification failed for Solana worker job: %w", workerVerErr)
-			}
-
-			workerReport, workerErr := cre_jobs.ProposeJobSpec{}.Apply(*creEnv.CldfEnvironment, workerInput)
-			if workerErr != nil {
-				return fmt.Errorf("failed to propose Solana worker job spec: %w", workerErr)
-			}
-
-			specs := make(map[string][]string)
-			for _, r := range workerReport.Reports {
-				out, ok := r.Output.(cre_jobs_ops.ProposeStandardCapabilityJobOutput)
-				if !ok {
-					return fmt.Errorf("unable to cast to ProposeStandardCapabilityJobOutput, actual type: %T", r.Output)
-				}
-				mErr := mergo.Merge(&specs, out.Specs, mergo.WithAppendSlice)
-				if mErr != nil {
-					return fmt.Errorf("failed to merge worker job specs: %w", mErr)
-				}
-			}
-
-			select {
-			case <-groupCtx.Done():
-				return groupCtx.Err()
-			default:
-			}
-
-			results[i] = specs
-			return nil
-		})
-	}
-
-	if wErr := group.Wait(); wErr != nil {
-		return wErr
-	}
-
-	specs, mErr := jobhelpers.MergeSpecsByIndex(results)
-	if mErr != nil {
-		return mErr
-	}
-
-	approveErr := jobs.Approve(ctx, creEnv.CldfEnvironment.Offchain, dons, specs)
-	if approveErr != nil {
-		return fmt.Errorf("failed to approve Solana jobs: %w", approveErr)
-	}
-
-	return nil
+	return entry.Config, nil
 }
 
 // pre env

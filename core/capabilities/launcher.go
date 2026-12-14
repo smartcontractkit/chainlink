@@ -98,6 +98,14 @@ type launcher struct {
 
 	stopCh services.StopChan
 	wg     sync.WaitGroup
+
+	// triggerCleanupMu guards pendingTriggerCleanups and triggerCleanupsClosed.
+	triggerCleanupMu sync.Mutex
+	// pendingTriggerCleanups holds, per capability ID, pruned trigger publishers still unregistering
+	// from the underlying. See closeTriggerPublisherAsync.
+	pendingTriggerCleanups map[string]*triggerCleanup
+	triggerCleanupsClosed  bool
+	triggerCleanupWg       sync.WaitGroup
 }
 
 // For V2 capabilities, shims are created once and their config is updated dynamically.
@@ -267,6 +275,7 @@ func (w *launcher) Close() error {
 	return w.StopOnce("CapabilitiesLauncher", func() error {
 		close(w.stopCh)
 		w.wg.Wait()
+		w.closeTriggerCleanups()
 		for _, s := range w.subServices {
 			if err := s.Close(); err != nil {
 				w.lggr.Errorw("failed to close a sub-service", "name", s.Name(), "error", err)
@@ -678,12 +687,17 @@ func signersFor(don registry.DON, localRegistry *registry.RegistryMetadata) ([][
 // consensusSignersFor returns the signers of the OCR3 config of the consensus capability running
 // on the given workflow DON, ordered by oracle index. A workflow DON is expected to run a single
 // consensus capability.
+// The name must match exactly. Other OCR capabilities such as consensus-queue share the prefix
+// but don't sign reports.
 func consensusSignersFor(don registry.DON, localRegistry *registry.RegistryMetadata) ([]ocrtypes.OnchainPublicKey, error) {
 	var signers []ocrtypes.OnchainPublicKey
 	var found []string
 	for capID, capConfig := range don.CapabilityConfigurations {
 		c, ok := localRegistry.IDsToCapabilities[capID]
-		if !ok || !strings.HasPrefix(c.ID, "consensus") {
+		if !ok {
+			continue
+		}
+		if name, _, _ := strings.Cut(c.ID, "@"); name != "consensus" {
 			continue
 		}
 
@@ -857,7 +871,8 @@ func (w *launcher) serveCapabilityV2(ctx context.Context, capID string, methodCo
 				)
 				// add to cachedShims later, only after startNewShim succeeds
 			}
-			if errCfg := publisher.SetConfig(config.RemoteTriggerConfig, underlyingTriggerCapability, myDON.DON, idsToDONs); errCfg != nil {
+			gated := gatedTriggerCapability{TriggerCapability: underlyingTriggerCapability, capID: capID, launcher: w}
+			if errCfg := publisher.SetConfig(config.RemoteTriggerConfig, gated, myDON.DON, idsToDONs); errCfg != nil {
 				return fmt.Errorf("failed to set config for trigger publisher: %w", errCfg)
 			}
 
@@ -1072,11 +1087,15 @@ func (w *launcher) pruneStaleShims(ctx context.Context, wanted wantedShimKeys) {
 }
 
 // closeStaleShim deregisters a pruned shim from the dispatcher and closes it, removing it from
-// w.subServices so the launcher's own Close() doesn't close it a second time.
+// w.subServices so the launcher's own Close() doesn't close it a second time. Trigger publishers
+// are closed asynchronously, together with unregistering their triggers.
 func (w *launcher) closeStaleShim(key shimID, shim any) {
 	w.dispatcher.RemoveReceiverForMethod(key.capID, key.donID, key.method)
-	if c, ok := shim.(interface{ Close() error }); ok {
-		if err := c.Close(); err != nil {
+	switch s := shim.(type) {
+	case remote.TriggerPublisher:
+		w.closeTriggerPublisherAsync(key, s)
+	case interface{ Close() error }:
+		if err := s.Close(); err != nil {
 			w.lggr.Errorw("failed to close stale shim", "capabilityID", key.capID, "donID", key.donID, "method", key.method, "error", err)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +46,9 @@ func TestCapability_CapabilityCall(t *testing.T) {
 	handler := requests.NewHandler[*vaulttypes.Request, *vaulttypes.Response](lggr, store, clock, expiry)
 	reg := registry.NewRegistry(lggr)
 	lf := limits.Factory{Settings: cresettings.DefaultGetter}
-	capability, err := NewCapability(lggr, clock, expiry, handler, reg, nil, NewLazyDirectSecretsReader(), lf, newTestRequestLifecycleTracker(t))
+	tracker := newTestRequestLifecycleTracker(t)
+	received := withReceivedCounterReader(t, tracker)
+	capability, err := NewCapability(lggr, clock, expiry, handler, reg, nil, NewLazyDirectSecretsReader(), lf, tracker)
 	require.NoError(t, err)
 	servicetest.Run(t, capability)
 
@@ -134,6 +137,7 @@ func TestCapability_CapabilityCall(t *testing.T) {
 	err = resp.Payload.UnmarshalTo(typedResponse)
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(expectedResponse, typedResponse))
+	assert.Equal(t, map[receivedKey]int64{{vaulttypes.MethodSecretsGet, requestPathOCR}: 1}, receivedCounts(t, received))
 }
 
 func TestCapability_CapabilityCall_DuringSubscriptionPhase(t *testing.T) {
@@ -1656,8 +1660,20 @@ func TestCapability_CRUD(t *testing.T) {
 		},
 	}
 
+	// Test case names start with the Capability method they call.
+	methodByCall := map[string]string{
+		"CreateSecrets":         vaulttypes.MethodSecretsCreate,
+		"UpdateSecrets":         vaulttypes.MethodSecretsUpdate,
+		"DeleteSecrets":         vaulttypes.MethodSecretsDelete,
+		"ListSecretIdentifiers": vaulttypes.MethodSecretsList,
+	}
+
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			call, _, _ := strings.Cut(tc.name, "_")
+			method, ok := methodByCall[call]
+			require.True(t, ok, "test case name must start with a Capability method: %s", tc.name)
+
 			lggr := logger.TestLogger(t)
 			clock := clockwork.NewFakeClock()
 			expiry := 10 * time.Second
@@ -1665,7 +1681,9 @@ func TestCapability_CRUD(t *testing.T) {
 			handler := requests.NewHandler[*vaulttypes.Request, *vaulttypes.Response](lggr, store, clock, expiry)
 			reg := registry.NewRegistry(lggr)
 			lf := limits.Factory{Settings: cresettings.DefaultGetter}
-			capability, err := NewCapability(lggr, clock, expiry, handler, reg, lpk, NewLazyDirectSecretsReader(), lf, newTestRequestLifecycleTracker(t))
+			tracker := newTestRequestLifecycleTracker(t)
+			received := withReceivedCounterReader(t, tracker)
+			capability, err := NewCapability(lggr, clock, expiry, handler, reg, lpk, NewLazyDirectSecretsReader(), lf, tracker)
 			require.NoError(t, err)
 			servicetest.Run(t, capability)
 
@@ -1694,10 +1712,12 @@ func TestCapability_CRUD(t *testing.T) {
 
 			if tc.error != "" {
 				assert.ErrorContains(t, err, tc.error)
+				assert.Empty(t, receivedCounts(t, received), "requests rejected by validation are not counted")
 			} else {
 				require.NoError(t, err)
 				wait()
 				assert.Equal(t, tc.response, resp)
+				assert.Equal(t, map[receivedKey]int64{{method, requestPathOCR}: 1}, receivedCounts(t, received))
 			}
 		})
 	}

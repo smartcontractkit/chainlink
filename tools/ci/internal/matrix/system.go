@@ -45,6 +45,9 @@ type CRERegressionEntry struct {
 }
 
 var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
+	"Test_CRE_TelemetryManagerDomainEmitters": {
+		{Topology: "workflow-gateway-capabilities", Configs: "configs/workflow-gateway-capabilities-don-telemetry-domains.toml"},
+	},
 	"Test_CRE_V2_Suite_Bucket_B": {
 		{Topology: "workflow-gateway-capabilities", Configs: "configs/workflow-gateway-capabilities-don.toml"},
 		{Topology: "workflow-gateway-capabilities-vault-stall-purge", Configs: "configs/workflow-gateway-capabilities-don-vault-stall-purge.toml"},
@@ -57,6 +60,9 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 	},
 	"Test_CRE_V2_Solana_Write": {
 		{Topology: "workflow", Configs: "configs/workflow-don-solana.toml"},
+	},
+	"Test_CRE_V2_Solana_OffchainRegistry": {
+		{Topology: "workflow", Configs: "configs/workflow-don-solana-offchain-registry.toml"},
 	},
 	"Test_CRE_V2_Solana_LogTrigger": {
 		{Topology: "workflow", Configs: "configs/workflow-don-solana.toml"},
@@ -94,6 +100,9 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 	"Test_CRE_V2_ShardedCapabilitiesDon2DonDiscoveryRouting": {
 		{Topology: "workflow-sharded-capabilities", Configs: "configs/workflow-sharded-capabilities-don.toml"},
 	},
+	"Test_CRE_V2_ShardFailoverLogTriggerRedelivery": {
+		{Topology: "workflow-sharded-capabilities", Configs: "configs/workflow-sharded-capabilities-don.toml"},
+	},
 	"Test_CRE_V2_ShardRingOCROverrides": {
 		{Topology: "workflow-gateway-sharded-ringocr-overrides", Configs: "configs/workflow-gateway-sharded-ringocr-overrides.toml"},
 	},
@@ -118,6 +127,18 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 	"Test_CRE_V2_FailoverManualSwapCoordinated": {
 		{Topology: "workflow-gateway-failover-coordinated", Configs: "configs/workflow-gateway-failover-coordinated-don.toml"},
 	},
+	"Test_CRE_V2_WorkflowLifecycle": {
+		{Topology: "workflow-gateway-sharded-manual", Configs: "configs/workflow-gateway-sharded-manual.toml"},
+	},
+	"Test_CRE_V2_WorkflowLifecycleFailover": {
+		{Topology: "workflow-gateway-failover", Configs: "configs/workflow-gateway-failover-don.toml"},
+	},
+	"Test_CRE_V2_WorkflowLifecycleRingOCR": {
+		{Topology: "workflow-gateway-sharded", Configs: "configs/workflow-gateway-sharded-don.toml"},
+	},
+	"Test_CRE_V2_WorkflowLifecycleRingOCROverrides": {
+		{Topology: "workflow-gateway-sharded-ringocr-overrides", Configs: "configs/workflow-gateway-sharded-ringocr-overrides.toml"},
+	},
 	"Test_CRE_V2_Module_Cache": {
 		{Topology: "workflow-gateway-cache-test", Configs: "configs/workflow-gateway-don-cache-test.toml"},
 	},
@@ -135,6 +156,9 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 	},
 	"Test_CRE_V2_OffchainCapabilitiesRegistry": {
 		{Topology: "workflow-gateway-capabilities-offchain-registry", Configs: "configs/workflow-gateway-capabilities-don-offchain-registry.toml"},
+	},
+	"Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities": {
+		{Topology: "workflow-gateway-capabilities-offchain-registry-evm", Configs: "configs/workflow-gateway-capabilities-don-offchain-registry-evm.toml"},
 	},
 }
 

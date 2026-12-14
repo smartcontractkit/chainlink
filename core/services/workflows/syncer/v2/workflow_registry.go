@@ -53,8 +53,10 @@ var (
 	defaultTickIntervalForAllowlistedRequests = 5 * time.Second
 
 	// MaxResultsPerQuery defines the maximum number of results that can be queried in a single request.
-	// The default value of 1,000 was chosen based on expected system performance and typical use cases.
-	MaxResultsPerQuery = int64(1_000)
+	// getWorkflowListByDON costs roughly 50k gas per returned workflow, so the page size must keep a
+	// single eth_call well under the RPC node's gas cap (commonly 16,777,216). At 1,000 the call needs
+	// >30M gas once ~600 workflows are indexed and is rejected outright; 250 keeps a page around 12.5M.
+	MaxResultsPerQuery = int64(250)
 )
 
 // WorkflowRegistrySyncer is the public interface of the package.
@@ -115,6 +117,7 @@ type workflowRegistry struct {
 	maxActivationRetries int
 	maxConcurrency       int
 	clock                clockwork.Clock
+	startedAt            time.Time
 	droppedActivations   *droppedActivations
 	syncTickInterval     time.Duration
 
@@ -399,6 +402,7 @@ func NewWorkflowRegistry(
 // Start begins the workflowRegistry service.
 func (w *workflowRegistry) Start(_ context.Context) error {
 	return w.StartOnce(w.Name(), func() error {
+		w.startedAt = w.clock.Now()
 		ctx, cancel := w.stopCh.NewCtx()
 		initDoneCh := make(chan struct{})
 
@@ -870,6 +874,7 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 	pendingEventsBySource := make(map[string]map[string]*reconciliationEvent)
 	// prevActiveIDsBySource holds each source's unfiltered active workflow IDs from the last successful tick.
 	prevActiveIDsBySource := make(map[string]map[string]struct{})
+	initialSyncRecorded := false
 	w.lggr.Debug("running readRegistryStateLoop")
 	for {
 		select {
@@ -888,22 +893,15 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 			totalWorkflowsFetched := 0
 			reconcileReport := newReconcileReport()
 
-			// Persisted specs are listed once per tick and reconciled against
-			// the union of every source's metadata after the loop (see
-			// reconcileOrphanedSpecs); a listing failure skips only orphan
-			// reconciliation this tick — engines still reconcile.
-			persistedSpecs, specsErr := w.handler.ListWorkflowSpecs(ctx)
-			if specsErr != nil {
-				persistedSpecs = nil
-				w.lggr.Warnw("failed to list persisted workflow specs; skipping orphaned-spec reconciliation this tick", "err", specsErr)
-			}
-
-			// metadataUnion collects every source's (post-shard) workflow IDs;
+			// metadataUnion collects every source's (post-shard) workflow IDs and
+			// unfilteredIDs the same IDs before the shard filter, in any status;
 			// allSourcesHealthy stays true only when every source fetched and
 			// filtered successfully, so orphan reconciliation never judges
 			// rows against incomplete metadata.
 			metadataUnion := make(map[string]struct{})
+			unfilteredIDs := make(map[string]struct{})
 			allSourcesHealthy := true
+			allEventsGenerated := true
 
 			for _, source := range w.workflowSources {
 				sourceName := source.Name()
@@ -955,6 +953,9 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 					)
 				}
 
+				for _, wfMeta := range workflows {
+					unfilteredIDs[wfMeta.WorkflowID.Hex()] = struct{}{}
+				}
 				for _, wfMeta := range filteredWorkflowsMetadata {
 					metadataUnion[wfMeta.WorkflowID.Hex()] = struct{}{}
 				}
@@ -962,29 +963,43 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 				// Generate events only for this source's engines (using sourceIdentifier for engine registry lookups)
 				events, genErr := w.generateReconciliationEvents(ctx, pendingEvents, filteredWorkflowsMetadata, head, sourceIdentifier)
 				if genErr != nil {
+					allEventsGenerated = false
 					w.lggr.Errorw("Failed to generate reconciliation events for source",
 						"source", sourceName, "error", genErr)
 					continue
 				}
 
-				// Mark events caused only by a shard move so the handler skips the external lifecycle emit:
-				// a deletion of a workflow still active on-chain (moved away), or a fresh activation of a
-				// workflow already active on-chain last tick (moved in). Retries keep their original flag.
+				// Mark events caused by a shard move so the handler reports the right lifecycle event:
+				// nothing for a deletion of a workflow still active on-chain (moved away) or a fresh
+				// activation of a workflow already active on-chain last tick (moved in), a pause for a
+				// deletion of a workflow paused on-chain (paused and moved away in one tick).
+				// Retries keep their cause, except a deletion, which is checked against this tick's list.
 				activeIDs := make(map[string]struct{}, len(workflows))
+				pausedIDs := make(map[string]struct{})
 				for _, wfMeta := range workflows {
-					if wfMeta.Status == WorkflowStatusActive {
+					switch wfMeta.Status {
+					case WorkflowStatusActive:
 						activeIDs[wfMeta.WorkflowID.Hex()] = struct{}{}
+					case WorkflowStatusPaused:
+						pausedIDs[wfMeta.WorkflowID.Hex()] = struct{}{}
 					}
 				}
 				for _, evt := range events {
-					if evt.retryCount > 0 {
+					if evt.retryCount > 0 && evt.Name != WorkflowDeleted {
 						continue
 					}
 					switch evt.Name {
 					case WorkflowDeleted:
-						_, evt.ShardTransition = activeIDs[evt.id]
+						evt.Cause = CauseUserChange
+						if _, ok := activeIDs[evt.id]; ok {
+							evt.Cause = CauseReassigned
+						} else if _, ok := pausedIDs[evt.id]; ok {
+							evt.Cause = CauseUserPause
+						}
 					case WorkflowActivated:
-						_, evt.ShardTransition = prevActiveIDsBySource[sourceIdentifier][evt.id]
+						if _, ok := prevActiveIDsBySource[sourceIdentifier][evt.id]; ok {
+							evt.Cause = CauseReassigned
+						}
 					}
 				}
 				prevActiveIDsBySource[sourceIdentifier] = activeIDs
@@ -1092,7 +1107,17 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 			}
 
 			if allSourcesHealthy && len(w.workflowSources) > 0 {
-				w.reconcileOrphanedSpecs(ctx, persistedSpecs, metadataUnion)
+				// Persisted specs are reconciled against the union of every source's
+				// metadata (see reconcileOrphanedSpecs). They are listed here, after
+				// the engines reconciled, so a spec deleted in this tick is not swept
+				// again. A listing failure skips only orphan reconciliation this
+				// tick — engines still reconcile.
+				persistedSpecs, specsErr := w.handler.ListWorkflowSpecs(ctx)
+				if specsErr != nil {
+					persistedSpecs = nil
+					w.lggr.Warnw("failed to list persisted workflow specs; skipping orphaned-spec reconciliation this tick", "err", specsErr)
+				}
+				w.reconcileOrphanedSpecs(ctx, persistedSpecs, metadataUnion, unfilteredIDs)
 			}
 
 			w.metrics.recordFetchedWorkflows(ctx, totalWorkflowsFetched)
@@ -1104,6 +1129,10 @@ func (w *workflowRegistry) syncUsingReconciliationStrategy(ctx context.Context) 
 			w.metrics.recordDrainingWorkflows(ctx, counts.draining)
 			w.metrics.recordRunningEngines(ctx, counts.coordinated, counts.legacy)
 			w.metrics.incrementCompletedSyncs(ctx)
+			if !initialSyncRecorded && allSourcesHealthy && allEventsGenerated {
+				w.metrics.recordInitialSync(ctx, w.clock.Since(w.startedAt))
+				initialSyncRecorded = true
+			}
 		}
 	}
 }
@@ -1142,8 +1171,11 @@ func countEngines(engines []ServiceWithMetadata) engineCounts {
 // generate the delete event. Liveness is checked against the union of all
 // sources (not per-source) because workflow IDs are content-addressed and a row
 // is live if any source lists it. The caller guarantees all sources succeeded;
-// if any source errored, the sweep is skipped entirely.
-func (w *workflowRegistry) reconcileOrphanedSpecs(ctx context.Context, specs []*job.WorkflowSpec, metadataUnion map[string]struct{}) {
+// if any source errored, the sweep is skipped entirely. A spec whose workflow a
+// source still lists before the shard filter (unfilteredIDs) was moved to
+// another shard, not deleted, so its event is marked as reassigned. That
+// also holds when the filter dropped the workflow for any other reason.
+func (w *workflowRegistry) reconcileOrphanedSpecs(ctx context.Context, specs []*job.WorkflowSpec, metadataUnion, unfilteredIDs map[string]struct{}) {
 	if len(specs) == 0 {
 		return
 	}
@@ -1168,9 +1200,14 @@ func (w *workflowRegistry) reconcileOrphanedSpecs(ctx context.Context, specs []*
 		}
 		w.lggr.Debugw("orphaned workflow spec absent from all sources' metadata; releasing",
 			"workflowID", spec.WorkflowID, "owner", spec.WorkflowOwner)
+		cause := CauseUserChange
+		if _, inRegistry := unfilteredIDs[spec.WorkflowID]; inRegistry {
+			cause = CauseReassigned
+		}
 		if herr := w.handleWithMetrics(ctx, Event{
-			Name: WorkflowDeleted,
-			Data: WorkflowDeletedEvent{WorkflowID: wfID},
+			Name:  WorkflowDeleted,
+			Data:  WorkflowDeletedEvent{WorkflowID: wfID},
+			Cause: cause,
 		}); herr != nil {
 			w.lggr.Warnw("failed to release orphaned workflow spec", "workflowID", spec.WorkflowID, "err", herr)
 		}

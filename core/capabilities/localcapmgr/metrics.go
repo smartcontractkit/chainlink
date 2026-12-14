@@ -2,6 +2,8 @@ package localcapmgr
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -13,6 +15,11 @@ import (
 const (
 	keyCapabilityID   = "capability_id"
 	keyDivergenceKind = "kind"
+	keyConfigSource   = "config_source"
+	keyChainFamily    = "chain_family"
+
+	configSourceOnchain  = "onchain"
+	configSourceOffchain = "offchain"
 )
 
 type metrics struct {
@@ -24,6 +31,10 @@ type metrics struct {
 
 	// The applied version is emitted by the cresettings delegate.
 	offchainDivergences metric.Int64Gauge
+
+	gateEnabled      metric.Int64Gauge
+	runningBySource  metric.Int64Gauge
+	reconcileSkipped metric.Int64Counter
 }
 
 func newMetrics() (*metrics, error) {
@@ -54,13 +65,31 @@ func newMetrics() (*metrics, error) {
 	}
 
 	runningGauge, err := meter.Int64Gauge("platform_capability_running",
-		metric.WithDescription("Currently running capabilities"))
+		metric.WithDescription("Currently running capabilities by family: evm, aptos, stellar, solana, or other. Chain families are always reported, 0 when none run"))
 	if err != nil {
 		return nil, err
 	}
 
 	offchainDivergences, err := meter.Int64Gauge("platform_offchain_registry_divergences",
 		metric.WithDescription("Allowlisted capabilities whose offchain config is missing or differs from on-chain, by kind"))
+	if err != nil {
+		return nil, err
+	}
+
+	gateEnabled, err := meter.Int64Gauge("platform_offchain_registry_gate_enabled",
+		metric.WithDescription("1 when [Capabilities.Local] UseOffchainRegistry is enabled on this node, else 0"))
+	if err != nil {
+		return nil, err
+	}
+
+	runningBySource, err := meter.Int64Gauge("platform_capability_running_by_source",
+		metric.WithDescription("Currently running capabilities by spec config source (onchain or offchain)"))
+	if err != nil {
+		return nil, err
+	}
+
+	reconcileSkipped, err := meter.Int64Counter("platform_offchain_registry_reconcile_skipped_total",
+		metric.WithDescription("Reconciles skipped because the offchain cutover is enabled but no payload is applied"))
 	if err != nil {
 		return nil, err
 	}
@@ -72,6 +101,9 @@ func newMetrics() (*metrics, error) {
 		launchDuration:      launchDuration,
 		runningGauge:        runningGauge,
 		offchainDivergences: offchainDivergences,
+		gateEnabled:         gateEnabled,
+		runningBySource:     runningBySource,
+		reconcileSkipped:    reconcileSkipped,
 	}, nil
 }
 
@@ -91,8 +123,53 @@ func (m *metrics) recordConfigUpdate(ctx context.Context, capID string) {
 	m.configUpdates.Add(ctx, 1, attrs)
 }
 
-func (m *metrics) recordRunning(ctx context.Context, count int64) {
-	m.runningGauge.Record(ctx, count)
+// recordRunning records how many running capabilities belong to each family (see countRunningByFamily).
+func (m *metrics) recordRunning(ctx context.Context, countByFamily map[string]int64) {
+	for family, count := range countByFamily {
+		m.runningGauge.Record(ctx, count, metric.WithAttributes(attribute.String(keyChainFamily, family)))
+	}
+}
+
+func (m *metrics) recordGate(ctx context.Context, enabled bool) {
+	var v int64
+	if enabled {
+		v = 1
+	}
+	m.gateEnabled.Record(ctx, v)
+}
+
+func (m *metrics) recordReconcileSkipped(ctx context.Context) {
+	m.reconcileSkipped.Add(ctx, 1)
+}
+
+// recordRunningBySource records how many running capabilities were launched from each source.
+func (m *metrics) recordRunningBySource(ctx context.Context, onchain, offchain int64) {
+	m.runningBySource.Record(ctx, onchain, metric.WithAttributes(attribute.String(keyConfigSource, configSourceOnchain)))
+	m.runningBySource.Record(ctx, offchain, metric.WithAttributes(attribute.String(keyConfigSource, configSourceOffchain)))
+}
+
+// chainFamilies are the capability ID families reported individually by recordRunningByFamily.
+var chainFamilies = []string{"evm", "aptos", "stellar", "solana"}
+
+// familyNotApplicable is the chain_family of capabilities that are not chain capabilities.
+const familyNotApplicable = ""
+
+// countRunningByFamily counts running capabilities per family, for the "chain_family" label of platform_capability_running. A chain capability ID is
+// "<family>:ChainSelector:<n>@<version>"; everything else has no chain family (the empty label). Every chain family is
+// present, with 0 when none runs, so an alert can tell "none running" from "no data".
+func countRunningByFamily(running map[string]*runningCapability) map[string]int64 {
+	counts := map[string]int64{familyNotApplicable: 0}
+	for _, family := range chainFamilies {
+		counts[family] = 0
+	}
+	for _, rc := range running {
+		family := familyNotApplicable
+		if prefix, _, ok := strings.Cut(rc.capID, ":"); ok && slices.Contains(chainFamilies, prefix) {
+			family = prefix
+		}
+		counts[family]++
+	}
+	return counts
 }
 
 // recordOffchainDivergences records the current divergence count per kind.

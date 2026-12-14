@@ -264,6 +264,27 @@ func Test_tryEngineCreate_routing(t *testing.T) {
 	})
 }
 
+// Test_startEngine_RecordsInitDuration covers the engine init histogram: one
+// sample per startEngine call, labeled by whether the engine initialized.
+//
+//nolint:paralleltest // asserts deltas on a process-global syncer metric
+func Test_startEngine_RecordsInitDuration(t *testing.T) {
+	const name = "platform_workflow_registry_syncer_engine_init_duration_ms"
+	h := &eventHandler{lggr: logger.Test(t), metrics: newTestRegistryMetrics(t)}
+	initDone := make(chan error, 1)
+	before := syncerHistogramCounts(t, name)
+
+	initDone <- nil
+	require.NoError(t, h.startEngine(t.Context(), "wf", &mockEngine{}, initDone))
+	initDone <- errors.New("boom")
+	require.ErrorContains(t, h.startEngine(t.Context(), "wf", &mockEngine{}, initDone), "engine initialization failed")
+	require.ErrorContains(t, h.startEngine(t.Context(), "wf", &mockEngine{StartErr: errors.New("boom")}, initDone), "failed to start workflow engine")
+
+	after := syncerHistogramCounts(t, name)
+	require.Equal(t, uint64(1), after["true"]-before["true"], "initialized engines")
+	require.Equal(t, uint64(2), after["false"]-before["false"], "failed engines")
+}
+
 // Test_useCoordinatedEngine covers the routing policy the engine factory reads.
 func Test_useCoordinatedEngine(t *testing.T) {
 	t.Parallel()

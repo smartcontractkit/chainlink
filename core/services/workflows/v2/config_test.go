@@ -3,6 +3,7 @@ package v2_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -24,7 +25,6 @@ import (
 	modulemocks "github.com/smartcontractkit/chainlink-common/pkg/workflows/wasm/host/mocks"
 	capmocks "github.com/smartcontractkit/chainlink/v2/core/capabilities/mocks"
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
-	metmocks "github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering/mocks"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/store"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/syncerlimiter"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
@@ -123,6 +123,134 @@ func TestNewLimiters_CentralTriggerQueue(t *testing.T) {
 	})
 }
 
+// TestNewLimiters_TriggerConsensusMode asserts consensus mode is off by default and that its window resolves from the
+// most specific of the workflow, owner, org and global scopes.
+func TestNewLimiters_TriggerConsensusMode(t *testing.T) {
+	t.Parallel()
+	const (
+		orgOn = "org-on"
+		wfOn  = "1111111111111111111111111111111111111111111111111111111111111111"
+		wfOff = "2222222222222222222222222222222222222222222222222222222222222222"
+	)
+	now := time.Now()
+	open := fmt.Sprintf("[%s,%s]", commonconfig.NewTimestamp(now.Add(-time.Hour)), commonconfig.NewTimestamp(now.Add(time.Hour)))
+	closed := fmt.Sprintf("[%s,%s]", commonconfig.NewTimestamp(now.Add(time.Hour)), commonconfig.NewTimestamp(now.Add(2*time.Hour)))
+	perWorkflow := func(window string) string {
+		return `{"PerWorkflow":{"FeatureTriggerConsensusEnabledActivePeriod":"` + window + `"}}`
+	}
+	settingsJSON := `{
+		"org":{"` + orgOn + `":` + perWorkflow(open) + `},
+		"owner":{"` + testWorkflowOwnerA + `":` + perWorkflow(open) + `},
+		"workflow":{"` + wfOn + `":` + perWorkflow(open) + `,"` + wfOff + `":` + perWorkflow(closed) + `}
+	}`
+	getter, err := settings.NewJSONGetter([]byte(settingsJSON))
+	require.NoError(t, err)
+	l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t), Settings: getter}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, l.Close()) })
+	require.NotNil(t, l.TriggerConsensusMode)
+
+	for _, tc := range []struct {
+		name string
+		cre  contexts.CRE
+		want bool
+	}{
+		{name: "off by default", cre: contexts.CRE{Org: "org-other", Owner: testWorkflowOwnerB, Workflow: testWorkflowID}},
+		{name: "workflow override", cre: contexts.CRE{Org: "org-other", Owner: testWorkflowOwnerB, Workflow: wfOn}, want: true},
+		{name: "owner override", cre: contexts.CRE{Org: "org-other", Owner: testWorkflowOwnerA, Workflow: testWorkflowID}, want: true},
+		{name: "org override", cre: contexts.CRE{Org: orgOn, Owner: testWorkflowOwnerB, Workflow: testWorkflowID}, want: true},
+		{name: "closed workflow window beats open org and owner", cre: contexts.CRE{Org: orgOn, Owner: testWorkflowOwnerA, Workflow: wfOff}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := l.TriggerConsensusMode.Check(contexts.WithCRE(t.Context(), tc.cre), commonconfig.NewTimestamp(now))
+			if tc.want {
+				assert.NoError(t, err)
+				return
+			}
+			_, outside := errors.AsType[limits.ErrorRangeLimited[commonconfig.Timestamp]](err)
+			assert.True(t, outside, "TriggerConsensusMode.Check() = %v, want ErrorRangeLimited", err)
+		})
+	}
+}
+
+// TestNewLimiters_ExecutionResponseSizeEnforced asserts response size enforcement is off by default and follows its setting.
+func TestNewLimiters_ExecutionResponseSizeEnforced(t *testing.T) {
+	t.Parallel()
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Org: "org-1", Owner: testWorkflowOwnerA, Workflow: testWorkflowID})
+	for _, enforced := range []bool{false, true} {
+		l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, func(w *cresettings.Workflows) {
+			if enforced {
+				w.ExecutionResponseLimitEnforced.DefaultValue = true
+			}
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, l.Close()) })
+		require.NotNil(t, l.ExecutionResponseSizeEnforced)
+		open, err := l.ExecutionResponseSizeEnforced.IsOpen(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, enforced, open)
+	}
+}
+
+// TestNewLimiters_WASMAwaitBatch asserts the await batch limiters have their defaults and follow their settings.
+func TestNewLimiters_WASMAwaitBatch(t *testing.T) {
+	t.Parallel()
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Org: "org-1", Owner: testWorkflowOwnerA, Workflow: testWorkflowID})
+	for _, tc := range []struct {
+		name                          string
+		cfgFn                         func(*cresettings.Workflows)
+		wantCapabilities, wantSecrets int
+	}{
+		{name: "defaults", wantCapabilities: 100, wantSecrets: 10},
+		{name: "overridden", cfgFn: func(w *cresettings.Workflows) {
+			w.CapabilityAwaitBatchLimit.DefaultValue = 7
+			w.SecretsAwaitBatchLimit.DefaultValue = 3
+		}, wantCapabilities: 7, wantSecrets: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, tc.cfgFn)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, l.Close()) })
+
+			got, err := l.WASMAwaitCapabilitiesBatch.Limit(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCapabilities, got)
+
+			got, err = l.WASMAwaitSecretsBatch.Limit(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSecrets, got)
+		})
+	}
+}
+
+// TestNewLimiters_WASMSecretsRequest asserts the get_secrets limiters default to the Vault DON's limits.
+func TestNewLimiters_WASMSecretsRequest(t *testing.T) {
+	t.Parallel()
+	ctx := contexts.WithCRE(t.Context(), contexts.CRE{Org: "org-1", Owner: testWorkflowOwnerA, Workflow: testWorkflowID})
+	l, err := v2.NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, l.Close()) })
+
+	batch, err := l.WASMSecretsBatch.Limit(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, cresettings.Default.VaultRequestBatchSizeLimit.DefaultValue, batch)
+
+	for name, tc := range map[string]struct {
+		limiter limits.BoundLimiter[commonconfig.Size]
+		want    commonconfig.Size
+	}{
+		"key":       {l.WASMSecretKeySize, cresettings.Default.VaultIdentifierKeySizeLimit.DefaultValue},
+		"namespace": {l.WASMSecretNamespaceSize, cresettings.Default.VaultIdentifierNamespaceSizeLimit.DefaultValue},
+		"owner":     {l.WASMSecretOwnerSize, cresettings.Default.VaultIdentifierOwnerSizeLimit.DefaultValue},
+	} {
+		got, err := tc.limiter.Limit(ctx)
+		require.NoError(t, err, name)
+		assert.Equal(t, tc.want, got, name)
+	}
+}
+
 // defaultTestConfig returns a default v2.EngineConfig. CRE settings can optionally be configured by cfgFn.
 func defaultTestConfig(t *testing.T, cfgFn func(*cresettings.Workflows)) *v2.EngineConfig {
 	lf := limits.Factory{Logger: logger.TestLogger(t)}
@@ -159,7 +287,6 @@ func defaultTestConfig(t *testing.T, cfgFn func(*cresettings.Workflows)) *v2.Eng
 		FeatureFlags:                  featureFlags,
 		GlobalWorkflowLimit:           sLimiter,
 		BeholderEmitter:               &noopBeholderEmitter{},
-		BillingClient:                 metmocks.NewBillingClient(t),
 		WorkflowRegistryAddress:       "0x123",
 		WorkflowRegistryChainSelector: "11155111", // Sepolia chain ID
 	}

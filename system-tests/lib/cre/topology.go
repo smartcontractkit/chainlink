@@ -10,6 +10,7 @@ import (
 	"github.com/smartcontractkit/chainlink/deployment/cre/jobs/pkg"
 	libc "github.com/smartcontractkit/chainlink/system-tests/lib/conversions"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/infra"
+	gwconfig "github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
 )
 
 const PeeringPort = 5001
@@ -177,6 +178,53 @@ func (t *Topology) AddGatewayHandlers(donMetadata DonMetadata, handlers []string
 	}
 
 	return nil
+}
+
+// shardGroup returns the names of the shard DONs ordered by shard index, or nil when
+// sharding is disabled.
+func (t *Topology) shardGroup() []string {
+	if t.DonsMetadata == nil || !t.DonsMetadata.ShardingEnabled() {
+		return nil
+	}
+	shardDONs, _ := t.DonsMetadata.ShardingDONs()
+	shardDONs = slices.Clone(shardDONs)
+	slices.SortFunc(shardDONs, func(a, b *DonMetadata) int { return int(a.ShardIndex) - int(b.ShardIndex) })
+	names := make([]string, len(shardDONs))
+	for i, d := range shardDONs {
+		names[i] = d.Name
+	}
+	return names
+}
+
+// WithShardedDONs registers the shard DONs referenced by each service as a single sharded
+// DON, mirroring production gateway configs: shard 0's name is the gateway DON name and
+// shard N is served under GatewayDONIDForShard(shard 0's name, N). The whole shard group
+// is registered so every service references the DON with the same shards.
+func (t *Topology) WithShardedDONs(services []GatewayServiceConfig) []GatewayServiceConfig {
+	group := t.shardGroup()
+	if len(group) == 0 {
+		return services
+	}
+	out := make([]GatewayServiceConfig, len(services))
+	for i, svc := range services {
+		out[i] = svc
+		dons := slices.DeleteFunc(slices.Clone(svc.DONs), func(name string) bool { return slices.Contains(group, name) })
+		if len(dons) == len(svc.DONs) {
+			continue
+		}
+		out[i].DONs = dons
+		out[i].ShardedDONs = append(slices.Clone(svc.ShardedDONs), group)
+	}
+	return out
+}
+
+// GatewayConnectorDonID returns the DON ID the DON's nodes use to connect to the gateway.
+func (t *Topology) GatewayConnectorDonID(don *DonMetadata) string {
+	group := t.shardGroup()
+	if don.ShardIndex == 0 || !slices.Contains(group, don.Name) {
+		return don.Name
+	}
+	return gwconfig.GatewayDONIDForShard(group[0], int(don.ShardIndex))
 }
 
 type PeeringNode interface {

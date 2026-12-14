@@ -23,7 +23,6 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/api"
-	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/config"
 	gwhandlers "github.com/smartcontractkit/chainlink/v2/core/services/gateway/handlers"
 )
 
@@ -78,12 +77,15 @@ func newMetrics() (*metrics, error) {
 }
 
 // requestLabels are the identifiers the gateway pulls out of a relay request's
-// params purely for logging, so a gateway line can be correlated with the
-// relay-DON's and the enclave's lines for the same workflow execution. The
+// params: the workflow/execution identity, purely for logging, so a gateway line
+// can be correlated with the relay-DON's and the enclave's lines for the same
+// workflow execution; and the workflow DON shard the request is routed to. The
 // gateway stays a dumb relay: it does not otherwise interpret params.
 type requestLabels struct {
-	WorkflowID  string `json:"workflow_id"`
-	ExecutionID string `json:"execution_id"`
+	WorkflowID            string `json:"workflow_id"`
+	ExecutionID           string `json:"execution_id"`
+	WorkflowDonName       string `json:"workflow_don_name"`
+	WorkflowDONShardIndex int    `json:"workflow_don_shard_index"`
 }
 
 // extractRequestLabels best-effort decodes the logging identifiers from a
@@ -107,9 +109,31 @@ func (h *handler) extractRequestLabels(req jsonrpc.Request[json.RawMessage]) req
 	return labels
 }
 
+// resolveShard picks the shard named by the request's workflow DON name and shard index.
+// The shard index defaults to 0; the DON name may be omitted only when the handler serves one DON.
+func (h *handler) resolveShard(labels requestLabels) (*gwhandlers.ShardEndpoint, error) {
+	donName := labels.WorkflowDonName
+	if donName == "" {
+		if h.defaultDONName == "" {
+			return nil, fmt.Errorf("workflow_don_name is required: handler serves %d DONs", len(h.shardsByDON))
+		}
+		donName = h.defaultDONName
+	}
+	shards, ok := h.shardsByDON[donName]
+	if !ok {
+		return nil, fmt.Errorf("unknown DON %q", donName)
+	}
+	idx := labels.WorkflowDONShardIndex
+	if idx < 0 || idx >= len(shards) {
+		return nil, fmt.Errorf("shard index %d out of range: DON %q has %d shard(s)", idx, donName, len(shards))
+	}
+	return shards[idx], nil
+}
+
 type activeRequest struct {
 	req       jsonrpc.Request[json.RawMessage]
 	labels    requestLabels
+	shard     *gwhandlers.ShardEndpoint
 	responses map[string]*jsonrpc.Response[json.RawMessage]
 	mu        sync.Mutex
 	completed atomic.Bool
@@ -204,12 +228,15 @@ type Config struct {
 
 type handler struct {
 	services.StateMachine
-	donConfig *config.DONConfig
-	don       gwhandlers.DON
-	codec     api.JSONRPCCodec
-	lggr      logger.Logger
-	mu        sync.RWMutex
-	stopCh    services.StopChan
+	shardsByDON map[string][]*gwhandlers.ShardEndpoint
+	// nodeShards maps each node address to the shard it belongs to.
+	nodeShards map[string]*gwhandlers.ShardEndpoint
+	// defaultDONName serves requests without workflow_don_name; set only with a single DON.
+	defaultDONName string
+	codec          api.JSONRPCCodec
+	lggr           logger.Logger
+	mu             sync.RWMutex
+	stopCh         services.StopChan
 
 	globalNodeRateLimiter limits.RateLimiter
 	perNodeRateLimiters   map[string]limits.RateLimiter
@@ -233,7 +260,7 @@ func (h *handler) Name() string {
 	return h.lggr.Name()
 }
 
-func NewHandler(methodConfig json.RawMessage, donConfig *config.DONConfig, don gwhandlers.DON, lggr logger.Logger, clock clockwork.Clock, limitsFactory limits.Factory) (*handler, error) {
+func NewHandler(methodConfig json.RawMessage, dons *gwhandlers.ShardedDONs, lggr logger.Logger, clock clockwork.Clock, limitsFactory limits.Factory) (*handler, error) {
 	var cfg Config
 	if err := json.Unmarshal(methodConfig, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal method config: %w", err)
@@ -260,18 +287,32 @@ func NewHandler(methodConfig json.RawMessage, donConfig *config.DONConfig, don g
 		cfg.QuorumGraceMillis = maxGraceMillis
 	}
 
+	shardsByDON, nodeShards, err := dons.BuildShardEndpointsByDON()
+	if err != nil {
+		return nil, err
+	}
+	if len(nodeShards) == 0 {
+		return nil, errors.New("confidential relay handler requires at least one node")
+	}
+	var defaultDONName string
+	if len(shardsByDON) == 1 {
+		for name := range shardsByDON {
+			defaultDONName = name
+		}
+	}
+
 	globalNodeRateLimiter, err := limitsFactory.MakeRateLimiter(cresettings.Default.GatewayConfidentialRelayGlobalRate)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create global node rate limiter: %w", err)
 	}
 
-	perNodeRateLimiters := make(map[string]limits.RateLimiter, len(donConfig.Members))
-	for _, member := range donConfig.Members {
+	perNodeRateLimiters := make(map[string]limits.RateLimiter, len(nodeShards))
+	for addr := range nodeShards {
 		rl, makeErr := limitsFactory.MakeRateLimiter(cresettings.Default.GatewayConfidentialRelayPerNodeRate)
 		if makeErr != nil {
-			return nil, fmt.Errorf("failed to create per-node rate limiter for %s: %w", member.Address, makeErr)
+			return nil, fmt.Errorf("failed to create per-node rate limiter for %s: %w", addr, makeErr)
 		}
-		perNodeRateLimiters[member.Address] = rl
+		perNodeRateLimiters[addr] = rl
 	}
 
 	metrics, err := newMetrics()
@@ -280,9 +321,10 @@ func NewHandler(methodConfig json.RawMessage, donConfig *config.DONConfig, don g
 	}
 
 	return &handler{
-		donConfig:             donConfig,
-		don:                   don,
-		lggr:                  logger.Named(lggr, "ConfidentialRelayHandler:"+donConfig.DonID),
+		shardsByDON:           shardsByDON,
+		nodeShards:            nodeShards,
+		defaultDONName:        defaultDONName,
+		lggr:                  logger.Named(lggr, "ConfidentialRelayHandler"),
 		requestTimeout:        time.Duration(cfg.RequestTimeoutSec) * time.Second,
 		nodeSendTimeout:       time.Duration(cfg.NodeSendTimeoutSec) * time.Second,
 		quorumGrace:           time.Duration(cfg.QuorumGraceMillis) * time.Millisecond,
@@ -347,11 +389,11 @@ func (h *handler) removeExpiredRequests(ctx context.Context) {
 
 	for _, er := range expiredRequests {
 		responses := er.copiedResponses()
-		l := h.requestLogger(er.req, er.labels)
+		l := h.requestLogger(er.req, er.labels, er.shard)
 		l.Debugw("request expired, evaluating collected relay responses",
 			"collected", len(responses),
-			"nodes", len(h.donConfig.Members),
-			"unanswered", len(h.donConfig.Members)-len(responses),
+			"nodes", len(er.shard.Members),
+			"unanswered", len(er.shard.Members)-len(responses),
 		)
 		summary, err := h.bundler.Bundle(er.req, responses, l)
 		if err != nil {
@@ -382,8 +424,9 @@ func (h *handler) HandleLegacyUserMessage(_ context.Context, _ *api.Message, _ g
 // correlated with the relay DON's and the enclave's logs for the same
 // execution. The request id changes per enclave retry; the execution identity
 // does not.
-func (h *handler) requestLogger(req jsonrpc.Request[json.RawMessage], labels requestLabels) logger.Logger {
+func (h *handler) requestLogger(req jsonrpc.Request[json.RawMessage], labels requestLabels, shard *gwhandlers.ShardEndpoint) logger.Logger {
 	return logger.With(h.lggr,
+		"shard", shard.DonID,
 		"method", req.Method,
 		"requestID", req.ID,
 		"workflowID", labels.WorkflowID,
@@ -400,10 +443,14 @@ func (h *handler) HandleJSONRPCUserMessage(ctx context.Context, req jsonrpc.Requ
 	}
 
 	labels := h.extractRequestLabels(req)
-	l := h.requestLogger(req, labels)
-	l.Debugw("handling confidential relay request", "nodes", len(h.donConfig.Members), "f", h.donConfig.F)
+	shard, err := h.resolveShard(labels)
+	if err != nil {
+		return err
+	}
+	l := h.requestLogger(req, labels, shard)
+	l.Debugw("handling confidential relay request", "nodes", len(shard.Members), "f", shard.F)
 
-	ar, err := h.newActiveRequest(req, labels, callback)
+	ar, err := h.newActiveRequest(req, labels, shard, callback)
 	if err != nil {
 		return err
 	}
@@ -411,7 +458,7 @@ func (h *handler) HandleJSONRPCUserMessage(ctx context.Context, req jsonrpc.Requ
 	return h.fanOutToNodes(ctx, l, ar)
 }
 
-func (h *handler) newActiveRequest(req jsonrpc.Request[json.RawMessage], labels requestLabels, callback gwhandlers.Callback) (*activeRequest, error) {
+func (h *handler) newActiveRequest(req jsonrpc.Request[json.RawMessage], labels requestLabels, shard *gwhandlers.ShardEndpoint, callback gwhandlers.Callback) (*activeRequest, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.activeRequests[req.ID] != nil {
@@ -422,6 +469,7 @@ func (h *handler) newActiveRequest(req jsonrpc.Request[json.RawMessage], labels 
 		Callback:  callback,
 		req:       req,
 		labels:    labels,
+		shard:     shard,
 		createdAt: h.clock.Now(),
 		responses: map[string]*jsonrpc.Response[json.RawMessage]{},
 	}
@@ -461,6 +509,11 @@ func (h *handler) HandleNodeMessage(ctx context.Context, resp *jsonrpc.Response[
 	// the request it answers.
 	l = logger.With(l, "workflowID", ar.labels.WorkflowID, "executionID", ar.labels.ExecutionID)
 
+	if h.nodeShards[nodeAddr] != ar.shard {
+		l.Warnw("response from node outside the request's shard, ignoring", "requestShard", ar.shard.DonID)
+		return nil
+	}
+
 	added := ar.addResponseForNode(nodeAddr, resp)
 	if !added {
 		l.Errorw("duplicate response from node, ignoring", "nodeAddr", nodeAddr)
@@ -476,16 +529,16 @@ func (h *handler) HandleNodeMessage(ctx context.Context, resp *jsonrpc.Response[
 		l.Errorw("failed to build relay response bundle", "error", err)
 		return h.sendResponseAndClearRequest(ctx, ar, h.constructErrorResponse(ar.req, api.FatalError, err))
 	}
-	return h.forwardBundleOrTerminateIfReady(ctx, l, ar, summary, len(h.donConfig.Members)-summary.Total(), false)
+	return h.forwardBundleOrTerminateIfReady(ctx, l, ar, summary, len(ar.shard.Members)-summary.Total(), false)
 }
 
 // forwardBundleOrTerminateIfReady applies the same completion rules to live and
 // expired requests. Remaining counts responses that can still arrive; expiry
 // passes zero because waiting can no longer improve the bundle.
 func (h *handler) forwardBundleOrTerminateIfReady(ctx context.Context, l logger.Logger, ar *activeRequest, summary *BundleSummary, remaining int, expired bool) error {
-	earlyNeed := 2*h.donConfig.F + 1
-	minQuorum := h.donConfig.F + 1
-	nodes := len(h.donConfig.Members)
+	earlyNeed := 2*ar.shard.F + 1
+	minQuorum := ar.shard.F + 1
+	nodes := len(ar.shard.Members)
 	unanswered := nodes - summary.Total()
 	maxPossibleSigned := summary.Signed() + remaining
 	if summary.Signed() >= earlyNeed {
@@ -591,10 +644,10 @@ func (h *handler) startQuorumGrace(l logger.Logger, ar *activeRequest, summary *
 	}
 	l.Infow("relay quorum reached below earlyNeed; starting grace window",
 		"signed", summary.Signed(),
-		"minQuorum", h.donConfig.F+1,
-		"earlyNeed", 2*h.donConfig.F+1,
+		"minQuorum", ar.shard.F+1,
+		"earlyNeed", 2*ar.shard.F+1,
 		"collected", summary.Total(),
-		"nodes", len(h.donConfig.Members),
+		"nodes", len(ar.shard.Members),
 		"grace", h.quorumGrace,
 	)
 }
@@ -619,7 +672,7 @@ func (h *handler) forwardGracedRequests(ctx context.Context) {
 }
 
 func (h *handler) forwardAfterGrace(ctx context.Context, ar *activeRequest) {
-	l := h.requestLogger(ar.req, ar.labels)
+	l := h.requestLogger(ar.req, ar.labels, ar.shard)
 	summary, err := h.bundler.Bundle(ar.req, ar.copiedResponses(), l)
 	if err != nil {
 		l.Errorw("failed to build relay response bundle after quorum grace", "error", err)
@@ -629,8 +682,8 @@ func (h *handler) forwardAfterGrace(ctx context.Context, ar *activeRequest) {
 		return
 	}
 
-	minQuorum := h.donConfig.F + 1
-	nodes := len(h.donConfig.Members)
+	minQuorum := ar.shard.F + 1
+	nodes := len(ar.shard.Members)
 	if summary.Signed() < minQuorum {
 		l.Warnw("quorum grace elapsed below quorum; leaving request to expiry",
 			"signed", summary.Signed(),
@@ -644,7 +697,7 @@ func (h *handler) forwardAfterGrace(ctx context.Context, ar *activeRequest) {
 	l.Infow("quorum grace elapsed; forwarding partial signed bundle",
 		"signed", summary.Signed(),
 		"minQuorum", minQuorum,
-		"earlyNeed", 2*h.donConfig.F+1,
+		"earlyNeed", 2*ar.shard.F+1,
 		"collected", summary.Total(),
 		"nodes", nodes,
 		"unanswered", nodes-summary.Total(),
@@ -661,7 +714,7 @@ func (h *handler) forwardAfterGrace(ctx context.Context, ar *activeRequest) {
 // forwardBundle sends a previously-built bundle to the enclave. The gateway makes
 // no trust decision; the enclave verifies signatures and reaches quorum.
 func (h *handler) forwardBundle(ctx context.Context, l logger.Logger, ar *activeRequest, summary *BundleSummary) error {
-	nodes := len(h.donConfig.Members)
+	nodes := len(ar.shard.Members)
 	rawResponse, err := jsonrpc.EncodeResponse(summary.Response())
 	if err != nil {
 		l.Errorw("failed to encode response", "error", err)
@@ -669,7 +722,7 @@ func (h *handler) forwardBundle(ctx context.Context, l logger.Logger, ar *active
 	}
 	l.Infow("forwarding relay response bundle to enclave",
 		"signedResponses", summary.Signed(),
-		"earlyNeed", 2*h.donConfig.F+1,
+		"earlyNeed", 2*ar.shard.F+1,
 		"collected", summary.Total(),
 		"nodes", nodes,
 		"remaining", nodes-summary.Total(),
@@ -696,9 +749,9 @@ func (h *handler) fanOutToNodes(ctx context.Context, l logger.Logger, ar *active
 	sendCtx, cancel := context.WithTimeout(ctx, h.nodeSendTimeout)
 	defer cancel()
 
-	for _, node := range h.donConfig.Members {
+	for _, node := range ar.shard.Members {
 		group.Go(func() error {
-			err := h.don.SendToNode(sendCtx, node.Address, &ar.req)
+			err := ar.shard.ConnMgr.SendToNode(sendCtx, node.Address, &ar.req)
 			if err != nil {
 				nodeErrors.Add(1)
 				l.Errorw("error sending request to node", "node", node.Address, "error", err)
@@ -710,15 +763,15 @@ func (h *handler) fanOutToNodes(ctx context.Context, l logger.Logger, ar *active
 	_ = group.Wait()
 
 	numNodeErrors := nodeErrors.Load()
-	remainingPossibleResponses := len(h.donConfig.Members) - int(numNodeErrors)
-	if remainingPossibleResponses < h.donConfig.F+1 && numNodeErrors > 0 {
+	remainingPossibleResponses := len(ar.shard.Members) - int(numNodeErrors)
+	if remainingPossibleResponses < ar.shard.F+1 && numNodeErrors > 0 {
 		// The individual send failures are logged above; this is the aggregate
 		// decision that ends the request, so it gets its own line.
 		l.Errorw("too few relay nodes reachable to reach quorum; failing request",
 			"nodeErrors", numNodeErrors,
 			"reachable", remainingPossibleResponses,
-			"minQuorum", h.donConfig.F+1,
-			"nodes", len(h.donConfig.Members),
+			"minQuorum", ar.shard.F+1,
+			"nodes", len(ar.shard.Members),
 		)
 		return h.sendResponseAndClearRequest(ctx, ar, h.constructErrorResponse(ar.req, api.FatalError, errors.New("failed to forward user request to nodes")))
 	}
@@ -749,26 +802,26 @@ func (h *handler) sendResponseAndClearRequest(ctx context.Context, ar *activeReq
 		return sendErr
 	}
 
-	h.recordMetrics(ctx, payload.ErrorCode)
+	h.recordMetrics(ctx, ar.shard.DonID, payload.ErrorCode)
 	h.lggr.Debugw("response sent to user", "requestID", ar.req.ID, "executionID", ar.labels.ExecutionID, "errorCode", payload.ErrorCode)
 	return nil
 }
 
-func (h *handler) recordMetrics(ctx context.Context, errorCode api.ErrorCode) {
+func (h *handler) recordMetrics(ctx context.Context, donID string, errorCode api.ErrorCode) {
 	//nolint:exhaustive // do not record other errors
 	switch errorCode {
 	case api.HandlerError:
 		h.metrics.requestInternalError.Add(ctx, 1, metric.WithAttributes(
-			attribute.String("don_id", h.donConfig.DonID),
+			attribute.String("don_id", donID),
 			attribute.String("error", errorCode.String()),
 		))
 	case api.UnsupportedDONIdError:
 		h.metrics.requestUserError.Add(ctx, 1, metric.WithAttributes(
-			attribute.String("don_id", h.donConfig.DonID),
+			attribute.String("don_id", donID),
 		))
 	case api.NoError:
 		h.metrics.requestSuccess.Add(ctx, 1, metric.WithAttributes(
-			attribute.String("don_id", h.donConfig.DonID),
+			attribute.String("don_id", donID),
 		))
 	}
 }

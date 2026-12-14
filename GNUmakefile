@@ -234,7 +234,7 @@ testdb-user-only: ## Prepares the test database with user only.
 
 .PHONY: gomods
 gomods: ## Install gomods
-	$(call ensure_go_tool,gomods,github.com/jmank88/gomods,v0.1.7)
+	$(call ensure_go_tool,gomods,github.com/jmank88/gomods,v0.1.8)
 
 .PHONY: gomodslocalupdate
 gomodslocalupdate: gomods ## Run gomod-local-update
@@ -281,7 +281,7 @@ lint-fix: gomods ## Run golangci-lint with --fix for all modules
 
 .PHONY: modgraph
 modgraph:
-	$(call ensure_go_tool,modgraph,github.com/jmank88/modgraph,v0.1.4)
+	$(call ensure_go_tool,modgraph,github.com/jmank88/modgraph,v0.1.5)
 	./tools/bin/modgraph > go.md
 
 .PHONY: test-short

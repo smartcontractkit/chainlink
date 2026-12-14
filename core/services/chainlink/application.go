@@ -39,6 +39,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/services/beholderhealth"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/otelhealth"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/promhealth"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	commoncresettings "github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
@@ -87,7 +88,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/services/shardorchestrator"
 	"github.com/smartcontractkit/chainlink/v2/core/services/standardcapabilities"
 	"github.com/smartcontractkit/chainlink/v2/core/services/streams"
-	"github.com/smartcontractkit/chainlink/v2/core/services/telemetry"
 	"github.com/smartcontractkit/chainlink/v2/core/services/vrf"
 	workflowstore "github.com/smartcontractkit/chainlink/v2/core/services/workflows/store"
 	"github.com/smartcontractkit/chainlink/v2/core/sessions"
@@ -213,6 +213,8 @@ type ApplicationOpts struct {
 	NewOracleFactoryFn     standardcapabilities.NewOracleFactoryFn
 	EVMFactoryConfigFn     func(*EVMFactoryConfig)
 	DonTimeStore           *dontime.Store
+	// BeholderClient is the node's Beholder client. Required when TelemetryIngress.BeholderEnabled is set.
+	BeholderClient *beholder.Client
 	// LLOKeyValueDatabaseFactory replaces the on-disk store LLO v31 jobs use.
 	// Tests only.
 	LLOKeyValueDatabaseFactory ocr3_1types.KeyValueDatabaseFactory
@@ -326,9 +328,9 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 		return nil, fmt.Errorf("failed to marshal cre settings TOML: %w", err)
 	}
 	globalLogger.Debugf("# CRESettings defaults: \n%s", creSettingsTOML)
-	atomicSettings := &loop.AtomicSettings{}
+	atomicSettings := &settings.Atomic{}
 	atomicSettings.SetGetter(commoncresettings.DefaultGetter)
-	shardAssignmentSettings := &loop.AtomicSettings{}
+	shardAssignmentSettings := &settings.Atomic{}
 	offchainCapRegistry := globalconfig.New()
 	limitsFactory := limits.Factory{
 		Meter:    meter,
@@ -509,7 +511,6 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 			CapabilitiesDispatcher:       opts.CapabilitiesDispatcher,
 			CapabilitiesSharedPeer:       opts.CapabilitiesSharedPeer,
 			FetcherFunc:                  opts.FetcherFunc,
-			BillingClient:                opts.BillingClient,
 			LinkingClient:                opts.LinkingClient,
 			Meter:                        meter,
 			DurableEmit:                  durableEmit,
@@ -566,7 +567,10 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 		globalLogger.Info("Nurse service (automatic pprof profiling) is disabled")
 	}
 
-	telemetryManager := telemetry.NewManager(cfg.TelemetryIngress(), csaKeystore, globalLogger)
+	telemetryManager, err := newTelemetryManager(cfg.TelemetryIngress(), opts.BeholderClient, csaKeystore, csaPubKeyHex, globalLogger)
+	if err != nil {
+		return nil, err
+	}
 	srvcs = append(srvcs, telemetryManager)
 
 	backupCfg := cfg.Database().Backup()
@@ -776,6 +780,7 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 		safeExternalRegistryAddress(cfg),
 		safeExternalRegistryChainID(cfg),
 		localShardIndex(cfg.Sharding()),
+		limitsFactory,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create standard capabilities delegate: %w", err)
@@ -827,6 +832,7 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 				Lggr:                           globalLogger,
 				Ks:                             keyStore.OCR2(),
 				EthKs:                          keyStore.Eth(),
+				CSAPublicKey:                   csaPubKeyHex,
 				WorkflowKs:                     keyStore.Workflow(),
 				DKGRecipientKs:                 keyStore.DKGRecipient(),
 				Relayers:                       relayChainInterops,
@@ -839,6 +845,9 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 				OrgResolver:                    creServices.OrgResolver,
 				LimitsFactory:                  limitsFactory,
 				OCRConfigService:               creServices.OCRConfigService,
+				TriggerCoordinator:             creServices.TriggerCoordinator,
+				TriggerQueue:                   creServices.TriggerQueue,
+				Meter:                          meter,
 				DefaultBootstrappers:           safeDefaultBootstrappers(cfg),
 				CapRegistryAddress:             safeExternalRegistryAddress(cfg),
 				CapRegistryChainID:             safeExternalRegistryChainID(cfg),

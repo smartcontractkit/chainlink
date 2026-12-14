@@ -1,6 +1,6 @@
 module github.com/smartcontractkit/chainlink/system-tests/tests/regression/cre/solana/sollogtrigger-negative
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/gagliardetto/solana-go v1.24.0

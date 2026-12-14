@@ -21,6 +21,7 @@ import (
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
 	evmcappb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/chain-capabilities/evm"
 	evmserver "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/chain-capabilities/evm/server"
+	capmon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/monitoring"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
@@ -728,6 +729,12 @@ func (fc *FakeEVMChain) Description() string {
 
 func (fc *FakeEVMChain) ChainSelector() uint64 {
 	return fc.chainSelector
+}
+
+// MonitoringContext gives the generated capability server the logger for its lifecycle
+// log lines. The fake has no capability-scoped metric labels.
+func (fc *FakeEVMChain) MonitoringContext() capmon.MonitoringContext {
+	return capmon.MonitoringContext{Logger: fc.lggr}
 }
 
 // dryRunWriteReport simulates the report transaction using eth_call without broadcasting.

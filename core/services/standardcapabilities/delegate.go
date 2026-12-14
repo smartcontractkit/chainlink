@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto"
 	"fmt"
+	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml"
 	"github.com/pkg/errors"
 
+	capkeystore "github.com/smartcontractkit/capabilities/libs/capability/keystore"
 	ocrcommontypes "github.com/smartcontractkit/libocr/commontypes"
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
@@ -18,9 +21,13 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
+	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/loop"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/orgresolver"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
 	"github.com/smartcontractkit/chainlink-common/pkg/types"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core"
@@ -56,13 +63,14 @@ type Delegate struct {
 	ocrPeerWrapper          *ocrcommon.SingletonPeerWrapper
 	newOracleFactoryFn      NewOracleFactoryFn
 	orgResolver             orgresolver.OrgResolver
-	creSettings             core.SettingsBroadcaster
+	creSettings             settings.Broadcaster
 	ocrConfigService        capregconfig.OCRConfigService
 	localCfg                coreconfig.LocalCapabilities
 	defaultBootstrappers    []ocrcommontypes.BootstrapperLocator
 	capRegistryAddress      string
 	capRegistryChainID      string
 	shardIndex              uint32
+	limitsFactory           limits.Factory
 
 	isNewlyCreatedJob bool
 }
@@ -82,13 +90,14 @@ func NewDelegate(
 	ocrPeerWrapper *ocrcommon.SingletonPeerWrapper,
 	newOracleFactoryFn NewOracleFactoryFn,
 	orgResolver orgresolver.OrgResolver,
-	creSettings core.SettingsBroadcaster,
+	creSettings settings.Broadcaster,
 	ocrConfigService capregconfig.OCRConfigService,
 	localCfg coreconfig.LocalCapabilities,
 	defaultBootstrappers []ocrcommontypes.BootstrapperLocator,
 	capRegistryAddress string,
 	capRegistryChainID string,
 	shardIndex uint32,
+	limitsFactory limits.Factory,
 ) (*Delegate, error) {
 	if registry == nil {
 		return nil, errors.New("capabilities registry must not be nil")
@@ -117,6 +126,7 @@ func NewDelegate(
 		capRegistryAddress:      capRegistryAddress,
 		capRegistryChainID:      capRegistryChainID,
 		shardIndex:              shardIndex,
+		limitsFactory:           limitsFactory,
 	}, nil
 }
 
@@ -136,10 +146,14 @@ func (d *Delegate) ServicesForSpec(ctx context.Context, spec job.Job) ([]job.Ser
 	if d.localCfg != nil {
 		capabilityID := conversions.GetCapabilityIDFromCommand(command, configJSON)
 		if capabilityID != "" && d.localCfg.IsAllowlisted(capabilityID) {
+			source := "the on-chain capabilities registry"
+			if d.localCfg.UseOffchainRegistry() {
+				source = "the offchain capabilities registry (spec_config; [Capabilities.Local] UseOffchainRegistry = true)"
+			}
 			return nil, fmt.Errorf(
-				"capability %q is in the RegistryBasedLaunchAllowlist and will be started from the on-chain registry; "+
-					"remove the job spec and let the LocalCapabilityManager handle it via [Capabilities.Local] TOML config",
-				capabilityID,
+				"job spec not started: capability %q is in [Capabilities.Local] RegistryBasedLaunchAllowlist, so the LocalCapabilityManager launches it from %s; "+
+					"this rejection is expected and harmless, and the job spec can be revoked",
+				capabilityID, source,
 			)
 		}
 	}
@@ -176,6 +190,10 @@ func (d *Delegate) NewServices(
 	registryOCRConfig *ocrtypes.ContractConfig,
 ) ([]job.ServiceCtx, error) {
 	log := logger.Sugared(logger.Named(d.logger, "StandardCapabilities")).Named(strconv.Itoa(int(jobID))).Named(jobName)
+
+	if v2Cmd, ok := d.v2Command(ctx, command); ok {
+		return d.newServicesV2(ctx, log, v2Cmd, filepath.Base(command), configJSON, capabilityDonID)
+	}
 
 	// Warn when neither the job spec nor the TOML config provide bootstrap peers.
 	// The oracle factory will fail at startup if it can't find peers, so the error
@@ -296,6 +314,12 @@ func (d *Delegate) NewServices(
 		}
 	}
 
+	// Registry-launched chain capabilities share one spec_config across the DON; fill the per-node values.
+	configJSON, err = d.withChainNodeFills(configJSON, capabilityID, transmitter)
+	if err != nil {
+		return nil, err
+	}
+
 	// Always resolve the oracle factory config to fill in any missing fields
 	// (contract address, chain ID, key bundle, transmitter, signing strategy).
 	// Job spec values take precedence; empty fields are resolved from the
@@ -398,6 +422,90 @@ func (d *Delegate) NewServices(
 	return []job.ServiceCtx{standardCapability}, nil
 }
 
+// v2Command is the v2 binary to run command's capability with, if its v2 is active.
+func (d *Delegate) v2Command(ctx context.Context, command string) (string, bool) {
+	var v2Cmd string
+	var active bool
+	switch filepath.Base(command) {
+	case conversions.CronCmd:
+		v2Cmd = conversions.CronV2Cmd
+		active = d.cronV2Active(ctx)
+	case conversions.ConsensusCmd:
+		v2Cmd = conversions.ConsensusV2Cmd
+		active = d.consensusV2Active(ctx)
+	default:
+		return "", false
+	}
+
+	return filepath.Join(filepath.Dir(command), v2Cmd), active
+}
+
+// ocrForV2 is the node's OCR networking as every v2 process is lent it. A process finds its keys and transmitter in
+// its capability's OCR config itself, and one that runs no oracle ignores it.
+func (d *Delegate) ocrForV2() (*OCR, error) {
+	peerID, err := d.getPeerID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the node's peer ID: %w", err)
+	}
+
+	return &OCR{
+		Network:       generic.NewOCRNetwork(d.ocrPeerWrapper),
+		PeerID:        peerID.String(),
+		Bootstrappers: d.defaultBootstrappers,
+	}, nil
+}
+
+func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command, app, configJSON string,
+	capabilityDonID uint32) ([]job.ServiceCtx, error) {
+	var ocr *OCR
+	if d.ocrPeerWrapper != nil {
+		var err error
+		if ocr, err = d.ocrForV2(); err != nil {
+			return nil, err
+		}
+	}
+
+	// The capability ID depends on the capability, not on how it runs, so look it up by app name.
+	capabilityID := conversions.GetCapabilityIDFromCommand(app, configJSON)
+
+	idResolver := d.newCapDonIDResolver(log, capabilityID, capabilityDonID)
+
+	s, err := NewV2(V2Params{
+		Log:              log,
+		Command:          command,
+		App:              app,
+		ConfigJSON:       configJSON,
+		CapDonIDResolver: idResolver,
+		PluginRegistrar:  d.cfg,
+		Registry:         d.registryForV2(),
+		CRESettings:      d.creSettings,
+		Keystores:        d.keystoresForV2(),
+		OCR:              ocr,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []job.ServiceCtx{s}, nil
+}
+
+func (d *Delegate) keystoresForV2() capkeystore.Keystores {
+	if d.ks == nil {
+		return capkeystore.Keystores{}
+	}
+
+	return capkeystore.Keystores{OCR: ocrKeystore{ks: d.ks.OCR2()}}
+}
+
+// registryForV2 is the registry a v2 process is served: OCR3 configs come as the node's oracles run them, digest
+// included, since only the node knows the registry's chain and address the digest is computed from.
+func (d *Delegate) registryForV2() registry.CapabilitiesRegistry {
+	if d.registry == nil || d.ocrConfigService == nil {
+		return d.registry
+	}
+
+	return ocrConfigRegistry{CapabilitiesRegistry: d.registry, ocrConfigs: d.ocrConfigService}
+}
+
 // newCapDonIDResolver picks how the capability DON ID is obtained. On the job-spec
 // boot path it is resolved at Start rather than here, since the registry may not
 // have synced yet right after node start. Resolution is skipped without an
@@ -408,6 +516,24 @@ func (d *Delegate) newCapDonIDResolver(log logger.Logger, capabilityID string, c
 		return &staticCapDonIDResolver{donID: capabilityDonID}
 	}
 	return newDynamicCapDonIDResolver(capabilityID, d.registry, d.getPeerID, log)
+}
+
+func (d *Delegate) cronV2Active(ctx context.Context) bool {
+	return d.v2Active(ctx, "cron", cresettings.Default.CRONV2ActivePeriod)
+}
+
+func (d *Delegate) consensusV2Active(ctx context.Context) bool {
+	return d.v2Active(ctx, "consensus", cresettings.Default.ConsensusV2ActivePeriod)
+}
+
+func (d *Delegate) v2Active(ctx context.Context, name string, period settings.IsSetting[settings.Range[commonconfig.Timestamp]]) bool {
+	flag, err := limits.MakeRangeLimiter(d.limitsFactory, period)
+	if err != nil {
+		d.logger.Errorw("Failed to create "+name+" v2 flag; using "+name+" v1", "err", err)
+		return false
+	}
+	defer flag.Close()
+	return flag.Check(ctx, commonconfig.Timestamp(time.Now().Unix())) == nil
 }
 
 func (d *Delegate) AfterJobCreated(job job.Job) {}

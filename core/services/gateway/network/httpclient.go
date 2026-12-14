@@ -31,7 +31,10 @@ type HTTPClient interface {
 
 type HTTPClientConfig struct {
 	MaxResponseBytes uint32
-	DefaultTimeout   time.Duration
+	// MaxResponseHeaderBytes caps the size of the status line and headers read from a response.
+	// MaxResponseBytes only bounds the body, and the remote endpoint controls the headers too.
+	MaxResponseHeaderBytes uint32
+	DefaultTimeout         time.Duration
 
 	// An HTTPRequest may override the DefaultTimeout, but is capped by
 	// maxRequestDuration.
@@ -66,6 +69,9 @@ func (c *HTTPClientConfig) merge(override HTTPClientConfig) HTTPClientConfig {
 	merged := *c
 	if override.MaxResponseBytes != 0 {
 		merged.MaxResponseBytes = override.MaxResponseBytes
+	}
+	if override.MaxResponseHeaderBytes != 0 {
+		merged.MaxResponseHeaderBytes = override.MaxResponseHeaderBytes
 	}
 	if override.DefaultTimeout != 0 {
 		merged.DefaultTimeout = override.DefaultTimeout
@@ -129,12 +135,15 @@ var (
 		"x-forwarded-proto", // prevents protocol spoofing
 		"x-real-ip",         // prevents IP address spoofing
 	}
-	defaultMaxResponseBytes   = uint32(26.4 * utils.KB)
-	defaultMaxRequestDuration = 60 * time.Second
-	defaultTimeout            = 5 * time.Second
-	ErrBlockedRequest         = errors.New("blocked request")
-	ErrHTTPSend               = errors.New("failed to send HTTP request")
-	ErrHTTPRead               = errors.New("failed to read HTTP response body")
+	defaultMaxResponseBytes = uint32(26.4 * utils.KB)
+	// defaultMaxResponseHeaderBytes replaces net/http's 10 MiB default, which would let an endpoint
+	// hold far more memory per request than the body limit allows.
+	defaultMaxResponseHeaderBytes = uint32(1 * utils.MB)
+	defaultMaxRequestDuration     = 60 * time.Second
+	defaultTimeout                = 5 * time.Second
+	ErrBlockedRequest             = errors.New("blocked request")
+	ErrHTTPSend                   = errors.New("failed to send HTTP request")
+	ErrHTTPRead                   = errors.New("failed to read HTTP response body")
 )
 
 // expandPortRanges parses all port range strings and returns the combined list of individual ports.
@@ -171,6 +180,9 @@ func (c *HTTPClientConfig) ApplyDefaults() {
 	}
 	if c.MaxResponseBytes == 0 {
 		c.MaxResponseBytes = defaultMaxResponseBytes
+	}
+	if c.MaxResponseHeaderBytes == 0 {
+		c.MaxResponseHeaderBytes = defaultMaxResponseHeaderBytes
 	}
 	if c.DefaultTimeout == 0 {
 		c.DefaultTimeout = defaultTimeout
@@ -281,6 +293,7 @@ func NewHTTPClient(config HTTPClientConfig, lggr logger.Logger) (HTTPClient, err
 		return nil, errors.New("could not coerce http.DefaultTransport to *http.Transport")
 	}
 	defaultTransport := dt.Clone()
+	defaultTransport.MaxResponseHeaderBytes = int64(config.MaxResponseHeaderBytes)
 
 	safeConfigBuilder := safeurl.
 		GetConfigBuilder().

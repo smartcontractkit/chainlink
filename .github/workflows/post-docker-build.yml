@@ -24,6 +24,7 @@ jobs:
             contents: read
             id-token: write
             actions: read
+            pull-requests: read
         uses: ./.github/workflows/cre-local-env-tests.yaml
         with:
             chainlink_image_tag: ${{ inputs.chainlink_core_image_tag }}

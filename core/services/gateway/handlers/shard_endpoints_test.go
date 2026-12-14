@@ -153,3 +153,52 @@ func TestShardedDONs_BuildShardEndpoints(t *testing.T) {
 		require.Len(t, handlers.AllMembers(eps), 3)
 	})
 }
+
+func TestShardedDONs_BuildShardEndpointsByDON(t *testing.T) {
+	t.Parallel()
+
+	t.Run("groups shards by DON in shard order", func(t *testing.T) {
+		t.Parallel()
+
+		connMgrs := [][]handlers.DON{
+			{handlermocks.NewDON(t), handlermocks.NewDON(t)},
+			{handlermocks.NewDON(t)},
+		}
+		shardedDONs := []config.ShardedDONConfig{
+			{DonName: "donA", F: 1, Shards: []config.Shard{
+				{Nodes: []config.NodeConfig{node("a0")}},
+				{Nodes: []config.NodeConfig{node("a1")}},
+			}},
+			{DonName: "donB", F: 2, Shards: []config.Shard{
+				{Nodes: []config.NodeConfig{node("b0")}},
+			}},
+		}
+		dons, err := handlers.NewShardedDONs(shardedDONs, connMgrs)
+		require.NoError(t, err)
+
+		byDON, addrMap, err := dons.BuildShardEndpointsByDON()
+		require.NoError(t, err)
+		require.Len(t, byDON, 2)
+		require.Len(t, byDON["donA"], 2)
+		require.Equal(t, "donA_shard-1", byDON["donA"][1].DonID)
+		require.Equal(t, 1, byDON["donA"][1].ShardIdx)
+		require.Len(t, byDON["donB"], 1)
+		require.Equal(t, 2, byDON["donB"][0].F)
+		require.Same(t, byDON["donA"][1], addrMap["a1"])
+	})
+
+	t.Run("rejects duplicate DON names", func(t *testing.T) {
+		t.Parallel()
+
+		connMgrs := [][]handlers.DON{{handlermocks.NewDON(t)}, {handlermocks.NewDON(t)}}
+		shardedDONs := []config.ShardedDONConfig{
+			{DonName: "donA", Shards: []config.Shard{{Nodes: []config.NodeConfig{node("a0")}}}},
+			{DonName: "donA", Shards: []config.Shard{{Nodes: []config.NodeConfig{node("a1")}}}},
+		}
+		dons, err := handlers.NewShardedDONs(shardedDONs, connMgrs)
+		require.NoError(t, err)
+
+		_, _, err = dons.BuildShardEndpointsByDON()
+		require.ErrorContains(t, err, "duplicate DON name donA")
+	})
+}

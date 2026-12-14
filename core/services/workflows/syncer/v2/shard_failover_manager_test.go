@@ -742,6 +742,7 @@ func TestShardFailoverManager_CachedEventOnStatusUpdate(t *testing.T) {
 				TriggerEventId: "evt-1",
 				Status:         tc.status,
 			})
+			m.replayWG.Wait()
 
 			assert.Equal(t, tc.wantExecuted, engine.executedIDs(), "events delivered to the engine")
 			_, gotCached := m.cache["evt-1"]
@@ -873,7 +874,8 @@ func TestShardFailoverManager_TimeoutBasedFailover_ExecutesCachedEventAfterWindo
 
 	eng := &recordingEngine{}
 	gate := &fakeGateLimiter{open: true}
-	window := &fakeWindowLimiter{window: 50 * time.Millisecond}
+	// Wide enough that a slow runner cannot reach the deadline before the first pass.
+	window := &fakeWindowLimiter{window: 2 * time.Second}
 	resolver := &switchableShardResolver{ownerDON: 1, found: true}
 	m := newTimeoutBasedFailoverManager(t, eng, gate, window, resolver)
 
@@ -883,19 +885,17 @@ func TestShardFailoverManager_TimeoutBasedFailover_ExecutesCachedEventAfterWindo
 	m.executeDueTimeoutBasedFailovers(t.Context())
 	assert.Empty(t, eng.executedIDs(), "cached event executed before the failover window elapsed")
 
-	time.Sleep(60 * time.Millisecond)
-	m.executeDueTimeoutBasedFailovers(t.Context())
-
-	// The pass spawns the execution asynchronously, so wait for it to land.
+	// Run a pass per tick until the window elapses; execution is async.
 	wantTenant := contexts.CREValue(contexts.WithCRE(context.Background(), eng.Tenant()))
-	assert.Eventually(t, func() bool {
+	require.Eventually(t, func() bool {
+		m.executeDueTimeoutBasedFailovers(t.Context())
 		ids := eng.executedIDs()
 		if len(ids) != 1 || ids[0] != "evt-1" {
 			return false
 		}
 		tenants := eng.executionTenants()
 		return len(tenants) == 1 && tenants[0] == wantTenant
-	}, 5*time.Second, 10*time.Millisecond, "cached event was not auto-executed with the workflow tenant after the failover window elapsed")
+	}, 10*time.Second, 50*time.Millisecond, "cached event was not auto-executed with the workflow tenant after the failover window elapsed")
 
 	m.executeDueTimeoutBasedFailovers(t.Context())
 	assert.Equal(t, []string{"evt-1"}, eng.executedIDs(), "auto-executed event was executed twice")
@@ -923,6 +923,7 @@ func TestShardFailoverManager_SystemErrorReplay_ExecutesWithTenantContext(t *tes
 		ExecutionId:    "exec-1",
 		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR,
 	})
+	m.replayWG.Wait()
 
 	assert.Equal(t, []string{"evt-1"}, eng.executedIDs(), "the SYSTEM_ERROR replay did not execute the cached event")
 
@@ -931,6 +932,55 @@ func TestShardFailoverManager_SystemErrorReplay_ExecutesWithTenantContext(t *tes
 	wantTenant := contexts.CREValue(contexts.WithCRE(context.Background(), eng.Tenant()))
 	assert.Equal(t, wantTenant, tenants[0],
 		"replayed event ran without the workflow tenant on the context")
+}
+
+// blockingEngine blocks ExecuteTrigger until ctx is done.
+type blockingEngine struct {
+	recordingEngine
+	started chan struct{}
+}
+
+func (e *blockingEngine) ExecuteTrigger(ctx context.Context, event triggers.CoordinatedEvent) error {
+	_ = e.recordingEngine.ExecuteTrigger(ctx, event)
+	close(e.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestShardFailoverManager_SystemErrorReplay_DoesNotBlockHandler covers the
+// handler running on the dispatcher's shared receive goroutine: it must return
+// while the replay is still executing, and Close must cancel the replay.
+func TestShardFailoverManager_SystemErrorReplay_DoesNotBlockHandler(t *testing.T) {
+	t.Parallel()
+
+	eng := &blockingEngine{started: make(chan struct{})}
+	m := newFailoverTestManager(t, &eng.recordingEngine)
+	m.SetEngine(eng)
+	require.NoError(t, m.Start(t.Context()))
+	require.ErrorIs(t, m.Admit(t.Context(), testCoordinatedEvent("evt-1")), triggers.ErrAdmissionCached)
+
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR,
+	})
+
+	select {
+	case <-eng.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replay never started")
+	}
+	assert.Equal(t, []string{"evt-1"}, eng.executedIDs())
+
+	require.NoError(t, m.Close())
+
+	// a SYSTEM_ERROR after close does not start a replay
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR,
+	})
+	assert.Equal(t, []string{"evt-1"}, eng.executedIDs())
 }
 
 func TestShardFailoverManager_TimeoutBasedFailover_DropsCachedEventWhenOwnerAgain(t *testing.T) {
@@ -1011,6 +1061,164 @@ func TestShardFailoverManager_TimeoutBasedFailover_CompletionDrainsCache(t *test
 	assert.Empty(t, eng.executedIDs(), "cached event was auto-executed although the primary reported success")
 }
 
+// releasableEngine holds each execution until release receives a value.
+type releasableEngine struct {
+	recordingEngine
+	release chan struct{}
+}
+
+func (e *releasableEngine) ExecuteTrigger(ctx context.Context, event triggers.CoordinatedEvent) error {
+	err := e.recordingEngine.ExecuteTrigger(ctx, event)
+	select {
+	case <-e.release:
+	case <-ctx.Done():
+	}
+	return err
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_ExecutionConcurrencyBound(t *testing.T) {
+	t.Parallel()
+
+	eng := &releasableEngine{release: make(chan struct{})}
+	t.Cleanup(func() { close(eng.release) })
+	gate := &fakeGateLimiter{open: true}
+	window := &fakeWindowLimiter{window: 10 * time.Millisecond}
+	m := newTimeoutBasedFailoverManager(t, &eng.recordingEngine, gate, window, &switchableShardResolver{ownerDON: 1, found: true})
+	m.SetEngine(eng)
+	m.cfg.Failover.ExecutionConcurrency = limits.GlobalResourcePoolLimiter(3)
+
+	for i := range 10 {
+		err := m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent(fmt.Sprintf("evt-%d", i)))
+		require.ErrorIs(t, err, v2.ErrAdmissionCache)
+	}
+
+	require.Eventually(t, func() bool {
+		m.executeDueTimeoutBasedFailovers(t.Context())
+		return len(eng.executedIDs()) == 3
+	}, 10*time.Second, 10*time.Millisecond, "auto failover did not start executions up to the concurrency limit")
+	assert.Len(t, m.cacheIDs(), 7, "events over the concurrency limit were not kept in the cache")
+
+	eng.release <- struct{}{}
+	require.Eventually(t, func() bool {
+		m.executeDueTimeoutBasedFailovers(t.Context())
+		return len(eng.executedIDs()) == 4
+	}, 10*time.Second, 10*time.Millisecond, "a later tick did not execute a cached event after a slot was freed")
+	assert.Len(t, m.cacheIDs(), 6, "a later tick executed more cached events than the freed slots")
+}
+
+// countingLimiter records Use and Free calls. useErr, when set, fails every Use; onUse runs
+// after a successful Use.
+type countingLimiter struct {
+	limits.ResourcePoolLimiter[int]
+	useErr error
+	onUse  func()
+
+	mu    sync.Mutex
+	used  int
+	freed int
+}
+
+func (l *countingLimiter) Use(context.Context, int) error {
+	if l.useErr != nil {
+		return l.useErr
+	}
+	l.mu.Lock()
+	l.used++
+	l.mu.Unlock()
+	if l.onUse != nil {
+		l.onUse()
+	}
+	return nil
+}
+
+func (l *countingLimiter) Free(context.Context, int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.freed++
+	return nil
+}
+
+func (l *countingLimiter) counts() (used, freed int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.used, l.freed
+}
+
+func newConcurrencyTestManager(t *testing.T, eng *recordingEngine, limiter limits.ResourcePoolLimiter[int], eventIDs ...string) *ShardFailoverManager {
+	t.Helper()
+	window := &fakeWindowLimiter{window: 10 * time.Millisecond}
+	m := newTimeoutBasedFailoverManager(t, eng, &fakeGateLimiter{open: true}, window, &switchableShardResolver{ownerDON: 1, found: true})
+	m.cfg.Failover.ExecutionConcurrency = limiter
+	for _, id := range eventIDs {
+		require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent(id)), v2.ErrAdmissionCache)
+	}
+	time.Sleep(15 * time.Millisecond)
+	return m
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_LimiterErrorKeepsEventsCached(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	m := newConcurrencyTestManager(t, eng, &countingLimiter{useErr: errors.New("limiter stopped")}, "evt-1", "evt-2", "evt-3")
+
+	m.executeDueTimeoutBasedFailovers(t.Context())
+
+	assert.Empty(t, eng.executedIDs(), "events were executed although the limiter failed")
+	assert.Len(t, m.cacheIDs(), 3, "events were not kept in the cache after a limiter error")
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_FreesSlotWhenExecuteTriggerFails(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{execErr: errors.New("execution failed")}
+	limiter := &countingLimiter{}
+	m := newConcurrencyTestManager(t, eng, limiter, "evt-1")
+
+	m.executeDueTimeoutBasedFailovers(t.Context())
+
+	require.Eventually(t, func() bool {
+		used, freed := limiter.counts()
+		return used == 1 && freed == 1
+	}, 10*time.Second, 10*time.Millisecond, "slot was not freed after ExecuteTrigger failed")
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_FreesSlotWhenEventLeftCache(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	limiter := &countingLimiter{}
+	m := newConcurrencyTestManager(t, eng, limiter, "evt-1")
+	limiter.onUse = func() { m.removeCachedEvent("evt-1") }
+
+	m.executeDueTimeoutBasedFailovers(t.Context())
+
+	used, freed := limiter.counts()
+	assert.Equal(t, 1, used)
+	assert.Equal(t, 1, freed, "slot leaked when the event left the cache before it was popped")
+	assert.Empty(t, eng.executedIDs())
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_FreesSlotWhenContextCancelled(t *testing.T) {
+	t.Parallel()
+
+	eng := &releasableEngine{release: make(chan struct{})}
+	t.Cleanup(func() { close(eng.release) })
+	limiter := &countingLimiter{}
+	m := newConcurrencyTestManager(t, &eng.recordingEngine, limiter, "evt-1")
+	m.SetEngine(eng)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	m.executeDueTimeoutBasedFailovers(ctx)
+	require.Eventually(t, func() bool { return len(eng.executedIDs()) == 1 }, 10*time.Second, 10*time.Millisecond)
+	cancel()
+
+	require.Eventually(t, func() bool {
+		_, freed := limiter.counts()
+		return freed == 1
+	}, 10*time.Second, 10*time.Millisecond, "slot was not freed after the context was cancelled")
+}
+
 func TestShardFailoverManager_TimeoutBasedFailover_DisabledByDefault(t *testing.T) {
 	t.Parallel()
 
@@ -1038,4 +1246,49 @@ func (m *ShardFailoverManager) cacheIDs() []string {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_RedeliveryAfterCompletion(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	gate := &fakeGateLimiter{open: true}
+	window := &fakeWindowLimiter{window: 10 * time.Millisecond}
+	m := newTimeoutBasedFailoverManager(t, eng, gate, window, &switchableShardResolver{ownerDON: 1, found: true})
+
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS,
+	})
+	// the capability retransmits the event the secondary never ACKed
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+
+	time.Sleep(15 * time.Millisecond)
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Never(t, func() bool { return len(eng.executedIDs()) > 0 }, 500*time.Millisecond, 20*time.Millisecond,
+		"event re-run after the primary reported success")
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_StatusBeforeCache(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	gate := &fakeGateLimiter{open: true}
+	window := &fakeWindowLimiter{window: 10 * time.Millisecond}
+	m := newTimeoutBasedFailoverManager(t, eng, gate, window, &switchableShardResolver{ownerDON: 1, found: true})
+
+	// the primary's status arrives before the secondary's capability DON delivers the event
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS,
+	})
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+
+	time.Sleep(15 * time.Millisecond)
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Never(t, func() bool { return len(eng.executedIDs()) > 0 }, 500*time.Millisecond, 20*time.Millisecond,
+		"event run although the primary reported success before it was cached")
 }

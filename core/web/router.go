@@ -581,20 +581,53 @@ func readSanitizedJSON(buf *bytes.Buffer) (string, error) {
 		return "", err
 	}
 
-	cleaned := map[string]any{}
-	for k, v := range dst {
-		if isBlacklisted(k) {
-			cleaned[k] = "*REDACTED*"
-			continue
-		}
-		cleaned[k] = v
-	}
-
-	b, err := json.Marshal(cleaned)
+	b, err := json.Marshal(redactValue(dst))
 	if err != nil {
 		return "", err
 	}
 	return string(b), err
+}
+
+const redactedValue = "*REDACTED*"
+
+// redactValue walks decoded JSON recursively (maps and slices) and replaces the
+// value of any blacklisted key, so nested GraphQL "variables" are covered too.
+func redactValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			switch {
+			case isBlacklisted(k):
+				out[k] = redactedValue
+			case k == "query":
+				if q, ok := val.(string); ok {
+					out[k] = redactGraphQLLiterals(q)
+				} else {
+					out[k] = redactValue(val)
+				}
+			default:
+				out[k] = redactValue(val)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = redactValue(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// graphQLSecretLiteral matches inline string arguments such as
+// `password: "hunter2"` inside a GraphQL query document.
+var graphQLSecretLiteral = regexp.MustCompile(`(?i)(\w*(?:password|token|secret|apikey|privatekey|mnemonic)\w*\s*:\s*)"(?:[^"\\]|\\.)*"`)
+
+func redactGraphQLLiterals(q string) string {
+	return graphQLSecretLiteral.ReplaceAllString(q, `$1"`+redactedValue+`"`)
 }
 
 func redact(values url.Values) string {
@@ -618,10 +651,18 @@ var blacklist = map[string]struct{}{
 	"new_account_password": {},
 }
 
+// blacklistSubstrings redact any key containing one of these (lowercase) fragments.
+var blacklistSubstrings = []string{"password", "token", "secret", "apikey", "api_key", "privatekey", "private_key", "mnemonic"}
+
 func isBlacklisted(k string) bool {
 	lk := strings.ToLower(k)
-	if _, ok := blacklist[lk]; ok || strings.Contains(lk, "password") {
+	if _, ok := blacklist[lk]; ok {
 		return true
+	}
+	for _, sub := range blacklistSubstrings {
+		if strings.Contains(lk, sub) {
+			return true
+		}
 	}
 	return false
 }

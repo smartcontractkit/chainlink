@@ -46,7 +46,7 @@ The HTTP Handlers V2 is responsible for:
 #### 2.1.4 Response Cache (`responseCache`)
 - **Purpose**: Caches HTTP responses to avoid redundant outbound requests
 - **Functions**: TTL-based caching that optionally returns cached values based on max age parameter
-- **Key Features**: Workflow-scoped caching
+- **Key Features**: Workflow-scoped caching, bounded in entry count, per-entry size and total size
 
 ---
 
@@ -58,7 +58,7 @@ The HTTP Handlers V2 is responsible for:
 2. **Rate Limiting**: Validates node rate limits
 3. **Request Parsing**: Extracts `OutboundHTTPRequest` from the JSON-RPC message
 4. **Cache Check**: Determines if request should use cached response or fetch fresh data
-5. **HTTP Execution**: Makes actual HTTP request to external endpoint
+5. **HTTP Execution**: Makes actual HTTP request to external endpoint, reading at most the node's `maxBytes` capped at `GatewayHTTPActionResponseSizeLimit`
 6. **Response Caching**: Stores cacheable responses (2xx, 4xx status codes) only if `CacheSettings.Store` is `true`
 7. **Node Response**: Sends HTTP response back to requesting node
 
@@ -68,6 +68,7 @@ The HTTP Handlers V2 is responsible for:
 - **Cache TTL**: Configurable, default 10 minutes
 - **Cache Key**: Generated from workflow ID and request hash
 - **Cache Invalidation**: Time-based expiration with periodic cleanup
+- **Cache Bounds**: Nodes are not trusted to respect workflow quotas, so the cache is bounded independently of them (see 6.6). A response larger than `GatewayHTTPActionCacheEntrySizeLimit` is returned but not cached. Storing a response that would exceed `GatewayHTTPActionCacheSizeLimit` or `GatewayHTTPActionCacheEntryLimit` evicts the oldest entries first, and periodic cleanup trims the cache if a limit has been lowered
 - **Cache Strategy**: All cacheable responses are cached; Non-zero `CacheSettings.MaxAgeMs` determines whether to return a cached value or make a fresh request
 - **Workflow Isolation**: Cache entries are scoped by workflow ID to prevent cross-workflow data leakage
 ---
@@ -309,3 +310,16 @@ GORACE="log_path=$PWD/race"  go test -race ./...
 ```
 
 ---
+
+### 6.6 CRE Settings
+
+These limits are CRE settings (`cresettings`), not handler config, so they can be overridden without changing the gateway job. All are global and read on use.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `GatewayHTTPActionResponseSizeLimit` | 5mb | Largest response body read for one HTTP action, whatever `maxBytes` the node asks for. Must be at least the largest `PerWorkflow.HTTPAction.ResponseSizeLimit` granted to any workflow |
+| `GatewayHTTPActionCacheSizeLimit` | 256mb | Total estimated size of cached HTTP responses; oldest entries are evicted beyond it |
+| `GatewayHTTPActionCacheEntrySizeLimit` | 7mb | Largest single cached response (body, headers and overhead); larger responses are returned but not cached |
+| `GatewayHTTPActionCacheEntryLimit` | 100000 | Number of cached HTTP responses; oldest entries are evicted beyond it |
+
+Setting any of the cache limits to 0 disables caching.

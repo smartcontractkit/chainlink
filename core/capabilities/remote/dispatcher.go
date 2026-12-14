@@ -263,7 +263,11 @@ func (d *dispatcher) Send(peerID p2ptypes.PeerID, msgBody *types.MessageBody) er
 
 	ctx, cancel := d.stopCh.NewCtx()
 	defer cancel()
-	methodAttr := attribute.String("method", msgBody.Method)
+	method := msgBody.Method
+	if msgBody.Error != types.Error_OK {
+		method = "error"
+	}
+	methodAttr := attribute.String("method", SanitizeLogString(method))
 	if sendErr != nil {
 		d.metrics.sendErrorsCounter.Add(ctx, 1, metric.WithAttributes(methodAttr))
 		return sendErr
@@ -302,6 +306,10 @@ func (d *dispatcher) handleMessage(ctx context.Context, msg *p2ptypes.Message) {
 		return
 	}
 	body, err := ValidateMessage(msg, d.peerID)
+	if body != nil && hasOversizedCapabilityIdentifiers(body) {
+		d.metrics.invalidMsgsCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("sender", sender)))
+		return
+	}
 	if err != nil {
 		d.metrics.invalidMsgsCounter.Add(ctx, 1, metric.WithAttributes(
 			attribute.String("sender", sender),
@@ -316,12 +324,8 @@ func (d *dispatcher) handleMessage(ctx context.Context, msg *p2ptypes.Message) {
 	receiver, ok := d.receivers[k]
 	d.mu.RUnlock()
 	if !ok {
-		d.metrics.unknownCapMsgsCounter.Add(ctx, 1, metric.WithAttributes(
-			attribute.String("capabilityId", k.capID),
-			attribute.String("donId", strconv.FormatUint(uint64(k.donID), 10)),
-			attribute.String("method", k.methodName),
-		))
-		d.lggr.Debugw("received message for unknown capability or method", "capabilityId", SanitizeLogString(k.capID), "donId", k.donID, "method", k.methodName)
+		d.metrics.unknownCapMsgsCounter.Add(ctx, 1)
+		d.lggr.Debugw("received message for unknown capability or method", "capabilityId", SanitizeLogString(k.capID), "donId", k.donID, "method", SanitizeLogString(k.methodName))
 		d.tryRespondWithError(msg.Sender, body, types.Error_CAPABILITY_NOT_FOUND)
 		return
 	}

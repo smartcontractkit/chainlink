@@ -11,9 +11,13 @@ on:
     branches:
       - release/*
 
+permissions: {}
+
 jobs:
   verify-version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v7

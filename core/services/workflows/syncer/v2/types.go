@@ -123,14 +123,26 @@ var (
 	WorkflowDeleted WorkflowRegistryEventName = "WorkflowDeleted"
 )
 
+// EventCause says why the syncer generated an event. Name still drives the engine, the cause
+// decides which lifecycle event is reported.
+type EventCause int
+
+const (
+	// CauseUserChange is a registry change: report Name.
+	CauseUserChange EventCause = iota
+	// CauseUserPause is a workflow paused in the registry while it leaves this shard: report WorkflowPaused.
+	CauseUserPause
+	// CauseReassigned is a shard assignment change with no registry change: report nothing.
+	CauseReassigned
+)
+
 type Event struct {
 	Name WorkflowRegistryEventName
 	Data any
 	Head Head
 	Info string // additional human-readable metadata
-	// ShardTransition marks an engine start/stop caused only by the workflow moving between shards.
-	// The engine is still managed, but no external lifecycle event is emitted.
-	ShardTransition bool
+	// Cause picks the reported lifecycle event, see reported in handler.go.
+	Cause EventCause
 }
 
 // NOTE: The following types differ from gethwrappers in that they are chain agnostic definitions (owners are represented as bytes / workflow IDs might be more than bytes32)
