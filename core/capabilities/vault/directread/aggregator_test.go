@@ -8,6 +8,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	vaultcommon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
@@ -16,7 +18,6 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 const n, f = 4, 1 // quorum 3
@@ -85,11 +86,11 @@ func TestAggregator_SucceedsAtQuorumAndMergesShares(t *testing.T) {
 	a := newAggregator(newReq(idA, idB), n, f)
 
 	for node := range byte(2) {
-		resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node), itemErr(idB, "key does not exist")))
+		resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node), itemErr(idB, "key does not exist")))
 		require.NoError(t, err)
 		require.Nil(t, resp, "undecided before 2F+1 matching responses")
 	}
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", 2), itemErr(idB, "key does not exist")))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", 2), itemErr(idB, "key does not exist")))
 	require.NoError(t, err)
 
 	out := decode(t, resp)
@@ -107,11 +108,11 @@ func TestAggregator_ToleratesFFaultyResponses(t *testing.T) {
 	t.Parallel()
 	a := newAggregator(newReq(idA), n, f)
 
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "forged", 9)))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "forged", 9)))
 	require.NoError(t, err)
 	require.Nil(t, resp)
 	for node := range byte(3) {
-		resp, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+		resp, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 		require.NoError(t, err)
 	}
 	out := decode(t, resp)
@@ -123,16 +124,16 @@ func TestAggregator_SplitVersionsIsSkew(t *testing.T) {
 	t.Parallel()
 	a := newAggregator(newReq(idA), n, f)
 
-	_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "v1", 0)))
+	_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "v1", 0)))
 	require.NoError(t, err)
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "v2", 1)))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "v2", 1)))
 	require.NoError(t, err)
 	require.Nil(t, resp, "2 pending replies could still make either version reach 3")
 
-	_, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "v2", 2)))
+	_, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "v2", 2)))
 	require.NoError(t, err, "v2 can still reach quorum")
 
-	_, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "v1", 3)))
+	_, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "v1", 3)))
 	require.ErrorIs(t, err, vaultcommon.ErrSecretVersionSkew)
 }
 
@@ -143,7 +144,7 @@ func TestAggregator_ReturnsVaultPublicKey(t *testing.T) {
 	var resp *commoncap.CapabilityResponse
 	for node := range byte(3) {
 		var err error
-		resp, err = a.OnResponse(p2ptypes.PeerID{}, capRespWithKey(t, "pk1", data(idA, "ctA", node)))
+		resp, err = a.OnResponse(ragetypes.PeerID{}, capRespWithKey(t, "pk1", data(idA, "ctA", node)))
 		require.NoError(t, err)
 	}
 	assert.Equal(t, "pk1", decode(t, resp).RawVaultPublicKey)
@@ -154,11 +155,11 @@ func TestAggregator_DifferentVaultPublicKeysAreSkew(t *testing.T) {
 	a := newAggregator(newReq(idA), n, f)
 
 	for node, pk := range []string{"old", "old", "new"} {
-		resp, err := a.OnResponse(p2ptypes.PeerID{}, capRespWithKey(t, pk, data(idA, "ctA", byte(node))))
+		resp, err := a.OnResponse(ragetypes.PeerID{}, capRespWithKey(t, pk, data(idA, "ctA", byte(node))))
 		require.NoError(t, err)
 		require.Nil(t, resp)
 	}
-	_, err := a.OnResponse(p2ptypes.PeerID{}, capRespWithKey(t, "new", data(idA, "ctA", 3)))
+	_, err := a.OnResponse(ragetypes.PeerID{}, capRespWithKey(t, "new", data(idA, "ctA", 3)))
 	require.ErrorIs(t, err, vaultcommon.ErrSecretVersionSkew, "same ciphertext from different DKG instances must not combine")
 }
 
@@ -169,7 +170,7 @@ func TestAggregator_ItemErrorsIgnoreVaultPublicKey(t *testing.T) {
 	var resp *commoncap.CapabilityResponse
 	for _, pk := range []string{"old", "new", "new"} {
 		var err error
-		resp, err = a.OnResponse(p2ptypes.PeerID{}, capRespWithKey(t, pk, itemErr(idA, "key does not exist")))
+		resp, err = a.OnResponse(ragetypes.PeerID{}, capRespWithKey(t, pk, itemErr(idA, "key does not exist")))
 		require.NoError(t, err)
 	}
 	out := decode(t, resp)
@@ -182,13 +183,13 @@ func TestAggregator_SkewFailsEarly(t *testing.T) {
 	a := newAggregator(newReq(idA), 7, 2) // quorum 5
 
 	for i, ct := range []string{"v1", "v2", "v1"} {
-		_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, ct, byte(i))))
+		_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, ct, byte(i))))
 		require.NoError(t, err)
 	}
-	_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "v2", 3)))
+	_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "v2", 3)))
 	require.NoError(t, err)
 	// Best is now 2 + 2 pending < 5.
-	_, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "v3", 4)))
+	_, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "v3", 4)))
 	require.ErrorIs(t, err, vaultcommon.ErrSecretVersionSkew)
 }
 
@@ -197,14 +198,14 @@ func TestAggregator_IdentifierIsPartOfTheVote(t *testing.T) {
 	a := newAggregator(newReq(idA), n, f)
 	other := &vaultcommon.SecretIdentifier{Owner: "0xowner", Namespace: "main", Key: "other"}
 
-	_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(other, "ctA", 0)))
+	_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(other, "ctA", 0)))
 	require.NoError(t, err)
-	_, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", 1)))
+	_, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", 1)))
 	require.NoError(t, err)
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", 2)))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", 2)))
 	require.NoError(t, err)
 	require.Nil(t, resp)
-	resp, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", 3)))
+	resp, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", 3)))
 	require.NoError(t, err)
 	assert.Equal(t, idA.Key, decode(t, resp).Responses[0].GetId().GetKey())
 }
@@ -216,12 +217,12 @@ func TestAggregator_MergedResponseIsLabelledWithRequestedIdentifier(t *testing.T
 	// A faulty node answers first with a blank namespace. KeyFor normalizes it to
 	// "main", so its answer joins the honest vote bucket and counts toward quorum.
 	blankNS := &vaultcommon.SecretIdentifier{Owner: "0xowner", Namespace: "", Key: "a"}
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(blankNS, "ctA", 9)))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(blankNS, "ctA", 9)))
 	require.NoError(t, err)
 	require.Nil(t, resp)
 
 	for node := range byte(3) {
-		resp, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+		resp, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 		require.NoError(t, err)
 	}
 
@@ -235,13 +236,13 @@ func TestAggregator_RejectsResponseWithDifferentIdentifier(t *testing.T) {
 	a := newAggregator(newReq(idA), n, f)
 
 	otherNS := &vaultcommon.SecretIdentifier{Owner: "0xowner", Namespace: "other", Key: "a"}
-	_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(otherNS, "ctA", 0)))
+	_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(otherNS, "ctA", 0)))
 	require.NoError(t, err)
 
 	var resp *commoncap.CapabilityResponse
 	for node := range byte(3) {
 		var err2 error
-		resp, err2 = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+		resp, err2 = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 		require.NoError(t, err2)
 	}
 
@@ -258,9 +259,9 @@ func TestAggregator_PeerErrors(t *testing.T) {
 		a := newAggregator(newReq(idA), n, f)
 		msg := caperrors.NewPublicUserError(assert.AnError, caperrors.InvalidArgument).SerializeToString()
 
-		_, err := a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, msg)
+		_, err := a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, msg)
 		require.NoError(t, err)
-		_, err = a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, msg)
+		_, err = a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, msg)
 		require.Error(t, err, "success is no longer possible")
 		var capErr caperrors.Error
 		require.ErrorAs(t, err, &capErr)
@@ -271,11 +272,11 @@ func TestAggregator_PeerErrors(t *testing.T) {
 		t.Parallel()
 		a := newAggregator(newReq(idA), n, f)
 
-		_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", 0)))
+		_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", 0)))
 		require.NoError(t, err)
-		_, err = a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, "vault direct read path is not ready")
+		_, err = a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, "vault direct read path is not ready")
 		require.NoError(t, err)
-		_, err = a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, "some other error")
+		_, err = a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, "some other error")
 		require.ErrorIs(t, err, ErrNotEnoughMatchingResponses)
 		assert.NotErrorIs(t, err, vaultcommon.ErrSecretVersionSkew)
 	})
@@ -284,9 +285,9 @@ func TestAggregator_PeerErrors(t *testing.T) {
 		t.Parallel()
 		a := newAggregator(newReq(idA, idB), n, f)
 
-		_, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", 0))) // missing idB
+		_, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", 0))) // missing idB
 		require.NoError(t, err)
-		_, err = a.OnResponse(p2ptypes.PeerID{}, commoncap.CapabilityResponse{})
+		_, err = a.OnResponse(ragetypes.PeerID{}, commoncap.CapabilityResponse{})
 		require.ErrorIs(t, err, ErrNotEnoughMatchingResponses)
 	})
 }
@@ -294,7 +295,7 @@ func TestAggregator_PeerErrors(t *testing.T) {
 func TestAggregatorFactory(t *testing.T) {
 	t.Parallel()
 	factory := NewAggregatorFactory(shareSizeLimit)
-	don := commoncap.DON{Members: make([]p2ptypes.PeerID, n), F: f}
+	don := commoncap.DON{Members: make([]ragetypes.PeerID, n), F: f}
 
 	direct, err := anypb.New(newReq(idA))
 	require.NoError(t, err)
@@ -333,14 +334,14 @@ func TestAggregator_RejectsPaddedShareEntries(t *testing.T) {
 			t.Parallel()
 			a := newAggregator(newReq(idA), n, f)
 
-			resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, padded(idA, "ctA", entry)))
+			resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, padded(idA, "ctA", entry)))
 			require.NoError(t, err, "the padded response counts as an error reply, not a failure")
 			require.Nil(t, resp, "the padded response joins no vote bucket")
 
 			// The honest nodes still reach quorum without the padded shares.
 			var out *commoncap.CapabilityResponse
 			for node := range byte(3) {
-				out, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+				out, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 				require.NoError(t, err)
 			}
 			res := decode(t, out)
@@ -365,13 +366,13 @@ func TestAggregator_RejectsOversizedShares(t *testing.T) {
 		},
 	}}}
 
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, oversized))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, oversized))
 	require.NoError(t, err)
 	require.Nil(t, resp, "the oversized response counts as an error reply, not a failure")
 
 	var out *commoncap.CapabilityResponse
 	for node := range byte(3) {
-		out, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+		out, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 		require.NoError(t, err)
 	}
 	res := decode(t, out)
@@ -408,13 +409,13 @@ func TestAggregator_RejectsInvalidShareKeys(t *testing.T) {
 				EncryptedDecryptionKeyShares: entries,
 			}}}
 
-			resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, bad))
+			resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, bad))
 			require.NoError(t, err)
 			require.Nil(t, resp, "the invalid response counts as an error reply, not a failure")
 
 			var out *commoncap.CapabilityResponse
 			for node := range byte(3) {
-				out, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+				out, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 				require.NoError(t, err)
 			}
 			assert.Equal(t, "ctA", decode(t, out).Responses[0].GetData().GetEncryptedValue())
@@ -438,14 +439,14 @@ func TestAggregator_RejectsLegacyHexShares(t *testing.T) {
 		}}}
 	}
 
-	resp, err := a.OnResponse(p2ptypes.PeerID{}, capResp(t, legacy(idA, "ctA", "aa")))
+	resp, err := a.OnResponse(ragetypes.PeerID{}, capResp(t, legacy(idA, "ctA", "aa")))
 	require.NoError(t, err, "the invalid response counts as an error reply, not a failure")
 	require.Nil(t, resp, "the invalid response joins no vote bucket")
 
 	// The honest nodes still reach quorum, merging only their binary shares.
 	var out *commoncap.CapabilityResponse
 	for node := range byte(3) {
-		out, err = a.OnResponse(p2ptypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
+		out, err = a.OnResponse(ragetypes.PeerID{}, capResp(t, data(idA, "ctA", node)))
 		require.NoError(t, err)
 	}
 	res := decode(t, out)
@@ -458,7 +459,7 @@ func TestAggregator_RejectsLegacyHexShares(t *testing.T) {
 	// A round made up entirely of legacy responses fails instead.
 	b := newAggregator(newReq(idA), n, f)
 	for _, node := range []string{"aa", "bb"} {
-		_, err = b.OnResponse(p2ptypes.PeerID{}, capResp(t, legacy(idA, "ctA", node)))
+		_, err = b.OnResponse(ragetypes.PeerID{}, capResp(t, legacy(idA, "ctA", node)))
 	}
 	require.Error(t, err, "F+1 identical validation errors fail the round")
 	var capErr caperrors.Error

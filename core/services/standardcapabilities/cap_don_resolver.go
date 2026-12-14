@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"time"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 type CapDonIDResolver interface {
@@ -29,7 +30,7 @@ func (s *staticCapDonIDResolver) awaitCapDonID(ctx context.Context) (uint32, err
 type dynamicCapDonIDResolver struct {
 	capabilityID string
 	registry     registry.CapabilitiesRegistry
-	getPeerID    func() (p2ptypes.PeerID, error)
+	getPeerID    func() (ragetypes.PeerID, error)
 	lggr         logger.Logger
 
 	timeout       time.Duration
@@ -56,7 +57,7 @@ func (d *dynamicCapDonIDResolver) awaitCapDonID(ctx context.Context) (uint32, er
 	}
 }
 
-func newDynamicCapDonIDResolver(capabilityID string, registry registry.CapabilitiesRegistry, getPeerID func() (p2ptypes.PeerID, error), lggr logger.Logger) *dynamicCapDonIDResolver {
+func newDynamicCapDonIDResolver(capabilityID string, registry registry.CapabilitiesRegistry, getPeerID func() (ragetypes.PeerID, error), lggr logger.Logger) *dynamicCapDonIDResolver {
 	return &dynamicCapDonIDResolver{
 		capabilityID:  capabilityID,
 		registry:      registry,

@@ -11,7 +11,6 @@ import (
 
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
-	"github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 func Test_diff(t *testing.T) {
@@ -37,7 +36,7 @@ func Test_diff(t *testing.T) {
 					IDsToDONs: map[registry.DonID]registry.DON{
 						1: defaultRegistryDon,
 					},
-					IDsToNodes: map[types.PeerID]registry.NodeInfo{},
+					IDsToNodes: map[ragep2ptypes.PeerID]registry.NodeInfo{},
 				},
 				newState: &registry.RegistryMetadata{
 					IDsToCapabilities: map[string]registry.Capability{
@@ -46,7 +45,7 @@ func Test_diff(t *testing.T) {
 					IDsToDONs: map[registry.DonID]registry.DON{
 						1: defaultRegistryDon,
 					},
-					IDsToNodes: map[types.PeerID]registry.NodeInfo{},
+					IDsToNodes: map[ragep2ptypes.PeerID]registry.NodeInfo{},
 				},
 			},
 			want: diffResult{

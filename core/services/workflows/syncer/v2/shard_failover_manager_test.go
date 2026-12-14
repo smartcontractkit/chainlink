@@ -24,7 +24,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/sharding"
 	remotetypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	v2 "github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2/triggers"
@@ -66,7 +65,7 @@ func (d *fakeDispatcher) RemoveReceiverForMethod(capabilityID string, donID uint
 	delete(d.receivers, d.key(capabilityID, donID, method))
 }
 
-func (d *fakeDispatcher) Send(peerID p2ptypes.PeerID, msgBody *remotetypes.MessageBody) error {
+func (d *fakeDispatcher) Send(peerID ragetypes.PeerID, msgBody *remotetypes.MessageBody) error {
 	if d.sendErr != nil {
 		return d.sendErr
 	}

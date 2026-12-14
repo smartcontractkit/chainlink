@@ -10,15 +10,16 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/types/core/mocks"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 const testCapabilityID = "evm:ChainSelector:42@1.0.0"
 
-func node(peerID p2ptypes.PeerID) capabilities.Node {
+func node(peerID ragetypes.PeerID) capabilities.Node {
 	return capabilities.Node{PeerID: &peerID}
 }
 
@@ -26,14 +27,14 @@ func donWithNodes(id uint32, nodes ...capabilities.Node) capabilities.DONWithNod
 	return capabilities.DONWithNodes{DON: capabilities.DON{ID: id}, Nodes: nodes}
 }
 
-func newTestDynamicResolver(t *testing.T, reg *mocks.CapabilitiesRegistry, getPeerID func() (p2ptypes.PeerID, error)) *dynamicCapDonIDResolver {
+func newTestDynamicResolver(t *testing.T, reg *mocks.CapabilitiesRegistry, getPeerID func() (ragetypes.PeerID, error)) *dynamicCapDonIDResolver {
 	r := newDynamicCapDonIDResolver(testCapabilityID, reg, getPeerID, logger.Test(t))
 	r.retryInterval = time.Millisecond
 	return r
 }
 
-func peerIDFn(id p2ptypes.PeerID) func() (p2ptypes.PeerID, error) {
-	return func() (p2ptypes.PeerID, error) { return id, nil }
+func peerIDFn(id ragetypes.PeerID) func() (ragetypes.PeerID, error) {
+	return func() (ragetypes.PeerID, error) { return id, nil }
 }
 
 func TestDynamicCapDonIDResolver_ResolveCapDonID(t *testing.T) {
@@ -81,8 +82,8 @@ func TestDynamicCapDonIDResolver_ResolveCapDonID(t *testing.T) {
 	t.Run("errors for retry when getPeerID fails", func(t *testing.T) {
 		t.Parallel()
 		reg := mocks.NewCapabilitiesRegistry(t)
-		r := newTestDynamicResolver(t, reg, func() (p2ptypes.PeerID, error) {
-			return p2ptypes.PeerID{}, errors.New("dispatcher not ready")
+		r := newTestDynamicResolver(t, reg, func() (ragetypes.PeerID, error) {
+			return ragetypes.PeerID{}, errors.New("dispatcher not ready")
 		})
 
 		_, err := r.resolveCapDonID(t.Context())
