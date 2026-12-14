@@ -112,7 +112,7 @@ jobs:
         with:
             buildcmd: "echo nothing-to-build" # added to prevent `just cli` from being used (default buildcmd if not provided)
             envcmd: "go run -C ../../core/scripts/cre/environment . env start"
-            testcmd: "go test -v -run Test_Upgrade_Suite ./smoke/cre"
+            testcmd: "go test -v -count=1 -run Test_Upgrade_Suite ./smoke/cre"
             # 2 out of 4 nodes will be upgraded
             upgrade-nodes: "2"
             node-name-template: "workflow-node%d,capabilities-node%d"
