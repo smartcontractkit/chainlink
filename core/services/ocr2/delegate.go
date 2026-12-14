@@ -476,10 +476,14 @@ func (d *Delegate) ServicesForSpec(ctx context.Context, jb job.Job) ([]job.Servi
 				continue // invalid pattern; config load already flags it
 			}
 			if re.MatchString(dontimeCapabilityID) || strings.Contains(pattern, dontimeCapabilityPrefix) {
+				source := "the on-chain capabilities registry"
+				if d.localCfg.UseOffchainRegistry() {
+					source = "the offchain capabilities registry (spec_config; [Capabilities.Local] UseOffchainRegistry = true)"
+				}
 				return nil, fmt.Errorf(
-					"capability %q is in the RegistryBasedLaunchAllowlist and will be started from the on-chain registry; "+
-						"remove the job spec and let the LocalCapabilityManager handle it via [Capabilities.Local] TOML config",
-					dontimeCapabilityID,
+					"job spec not started: capability %q is in [Capabilities.Local] RegistryBasedLaunchAllowlist, so the LocalCapabilityManager launches it from %s; "+
+						"this rejection is expected and harmless, and the job spec can be revoked",
+					dontimeCapabilityID, source,
 				)
 			}
 		}
