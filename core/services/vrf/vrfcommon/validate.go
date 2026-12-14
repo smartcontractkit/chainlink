@@ -83,8 +83,8 @@ func ValidatedVRFSpec(tomlString string) (job.Job, error) {
 		return jb, fmt.Errorf("gasOverhead must be positive, given: %d", *spec.GasOverhead)
 	}
 
-	if spec.PremiumPercentage != nil && (*spec.PremiumPercentage == 0 || *spec.PremiumPercentage > 155) {
-		return jb, fmt.Errorf("premiumPercentage must be between 1 and 155, given: %d", *spec.PremiumPercentage)
+	if spec.PremiumPercentage != nil && *spec.PremiumPercentage > 155 {
+		return jb, fmt.Errorf("premiumPercentage must be between 0 and 155, given: %d", *spec.PremiumPercentage)
 	}
 
 	var foundVRFTask bool

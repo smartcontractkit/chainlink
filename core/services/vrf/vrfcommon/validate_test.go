@@ -444,7 +444,7 @@ observationSource = """` + vrfV2PlusObservation + `"""
 			},
 		},
 		{
-			name: "invalid (zero) premium percentage provided",
+			name: "zero premium percentage provided",
 			toml: `
 type            = "vrf"
 schemaVersion   = 1
@@ -460,7 +460,10 @@ fromAddresses = ["0x1111111111111111111111111111111111111111"]
 observationSource = """` + vrfV2PlusObservation + `"""
 `,
 			assertion: func(t *testing.T, s job.Job, err error) {
-				require.Error(t, err)
+				require.NoError(t, err)
+				require.NotNil(t, s.VRFSpec)
+				require.NotNil(t, s.VRFSpec.PremiumPercentage)
+				require.EqualValues(t, 0, *s.VRFSpec.PremiumPercentage)
 			},
 		},
 		{
