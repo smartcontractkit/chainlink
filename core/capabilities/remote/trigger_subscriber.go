@@ -587,6 +587,7 @@ func (s *triggerSubscriber) Receive(_ context.Context, msg *types.MessageBody) {
 
 		s.lggr.Infow("received registration check", "sender", sender, "nEntries", len(meta.WorkflowIds))
 		seen := make(map[registrationCheckEntry]struct{}, len(meta.WorkflowIds))
+		var unregisterWorkflowIDs, unregisterTriggerIDs []string
 		for i, workflowID := range meta.WorkflowIds {
 			entry := registrationCheckEntry{workflowID: workflowID, triggerID: meta.TriggerIds[i]}
 			if _, dup := seen[entry]; dup {
@@ -609,22 +610,27 @@ func (s *triggerSubscriber) Receive(_ context.Context, msg *types.MessageBody) {
 			s.mu.RUnlock()
 
 			if !reg {
-				s.lggr.Infow("sending unregister in response to registration check", "workflowID", entry.workflowID, "triggerID", entry.triggerID, "peer", sender)
-				// Registration was removed locally — tell the checking publisher to clean up.
-				// Every publisher runs its own check, so replying only to the sender is sufficient.
-				s.sendUnregister(sender, entry.workflowID, entry.triggerID)
+				unregisterWorkflowIDs = append(unregisterWorkflowIDs, entry.workflowID)
+				unregisterTriggerIDs = append(unregisterTriggerIDs, entry.triggerID)
 			}
 			// For existing registrations we intentionally do NOT resend.
 			// The periodic registrationLoop already refreshes registrations,
 			// and the publisher ignores duplicate MethodRegisterTrigger for
 			// registrations it already has.
 		}
+		if len(unregisterWorkflowIDs) > 0 {
+			s.lggr.Infow("sending unregister in response to registration check",
+				"workflowIDs", unregisterWorkflowIDs, "triggerIDs", unregisterTriggerIDs, "peer", sender)
+			// Registrations were removed locally — tell the checking publisher to clean up.
+			// Every publisher runs its own check, so replying only to the sender is sufficient.
+			s.sendUnregister(sender, unregisterWorkflowIDs, unregisterTriggerIDs)
+		}
 	default:
 		s.lggr.Errorw("received trigger event with unknown method", "method", SanitizeLogString(msg.Method), "sender", sender, "err", SanitizeLogString(msg.ErrorMsg))
 	}
 }
 
-func (s *triggerSubscriber) sendUnregister(peerID p2ptypes.PeerID, workflowID, triggerID string) {
+func (s *triggerSubscriber) sendUnregister(peerID p2ptypes.PeerID, workflowIDs, triggerIDs []string) {
 	cfg := s.cfg.Load()
 	m := &types.MessageBody{
 		CapabilityId:     cfg.capInfo.ID,
@@ -634,8 +640,8 @@ func (s *triggerSubscriber) sendUnregister(peerID p2ptypes.PeerID, workflowID, t
 		CapabilityMethod: s.capMethodName,
 		Metadata: &types.MessageBody_TriggerEventMetadata{
 			TriggerEventMetadata: &types.TriggerEventMetadata{
-				WorkflowIds: []string{workflowID},
-				TriggerIds:  []string{triggerID},
+				WorkflowIds: workflowIDs,
+				TriggerIds:  triggerIDs,
 			},
 		},
 	}

@@ -748,9 +748,9 @@ func TestTriggerSubscriber_RegistrationCheckHardening(t *testing.T) {
 	}
 
 	type sentUnregister struct {
-		peer       p2ptypes.PeerID
-		workflowID string
-		triggerID  string
+		peer        p2ptypes.PeerID
+		workflowIDs []string
+		triggerIDs  []string
 	}
 	unregistersSent := func(dispatcher *remoteMocks.Dispatcher) []sentUnregister {
 		var sent []sentUnregister
@@ -760,26 +760,23 @@ func TestTriggerSubscriber_RegistrationCheckHardening(t *testing.T) {
 				continue
 			}
 			meta := msg.GetTriggerEventMetadata()
-			require.Len(t, meta.WorkflowIds, 1)
-			require.Len(t, meta.TriggerIds, 1)
 			sent = append(sent, sentUnregister{
-				peer:       call.Arguments.Get(0).(p2ptypes.PeerID),
-				workflowID: meta.WorkflowIds[0],
-				triggerID:  meta.TriggerIds[0],
+				peer:        call.Arguments.Get(0).(p2ptypes.PeerID),
+				workflowIDs: meta.WorkflowIds,
+				triggerIDs:  meta.TriggerIds,
 			})
 		}
 		return sent
 	}
 
-	t.Run("unregister is sent only to the checking peer", func(t *testing.T) {
+	t.Run("one batched unregister is sent only to the checking peer", func(t *testing.T) {
 		t.Parallel()
 		sub, dispatcher := newSubscriber(t, 10)
 
 		sub.Receive(t.Context(), checkMsg([]string{workflowID1, workflowID2}, []string{"triggerA", "triggerB"}))
 
 		require.Equal(t, []sentUnregister{
-			{peer: checker, workflowID: workflowID1, triggerID: "triggerA"},
-			{peer: checker, workflowID: workflowID2, triggerID: "triggerB"},
+			{peer: checker, workflowIDs: []string{workflowID1, workflowID2}, triggerIDs: []string{"triggerA", "triggerB"}},
 		}, unregistersSent(dispatcher))
 	})
 
@@ -805,7 +802,7 @@ func TestTriggerSubscriber_RegistrationCheckHardening(t *testing.T) {
 		))
 
 		require.Equal(t, []sentUnregister{
-			{peer: checker, workflowID: workflowID1, triggerID: "triggerA"},
+			{peer: checker, workflowIDs: []string{workflowID1}, triggerIDs: []string{"triggerA"}},
 		}, unregistersSent(dispatcher))
 	})
 
@@ -819,8 +816,7 @@ func TestTriggerSubscriber_RegistrationCheckHardening(t *testing.T) {
 		))
 
 		require.Equal(t, []sentUnregister{
-			{peer: checker, workflowID: workflowID1, triggerID: "triggerA"},
-			{peer: checker, workflowID: workflowID2, triggerID: "triggerB"},
+			{peer: checker, workflowIDs: []string{workflowID1, workflowID2}, triggerIDs: []string{"triggerA", "triggerB"}},
 		}, unregistersSent(dispatcher))
 	})
 
@@ -837,7 +833,7 @@ func TestTriggerSubscriber_RegistrationCheckHardening(t *testing.T) {
 		sub.Receive(t.Context(), checkMsg([]string{workflowID1, workflowID2}, []string{"triggerA", "triggerB"}))
 
 		require.Equal(t, []sentUnregister{
-			{peer: checker, workflowID: workflowID2, triggerID: "triggerB"},
+			{peer: checker, workflowIDs: []string{workflowID2}, triggerIDs: []string{"triggerB"}},
 		}, unregistersSent(dispatcher))
 	})
 }
