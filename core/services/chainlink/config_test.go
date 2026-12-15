@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -313,17 +314,19 @@ func TestConfig_Marshal(t *testing.T) {
 			UpstreamSyncRateLimit:       commonconfig.MustNewDuration(2 * time.Minute),
 		},
 		OIDC: toml.WebServerOIDC{
-			ClientID:             new("abcd1234"),
-			ProviderURL:          new("https://id.provider.com/oauth2/default"),
-			RedirectURL:          new("http://localhost:3000/signin"),
-			ClaimName:            new("groups"),
-			AdminClaim:           new("NodeAdmins"),
-			EditClaim:            new("NodeEditors"),
-			RunClaim:             new("NodeRunners"),
-			ReadClaim:            new("NodeReadOnly"),
-			SessionTimeout:       commonconfig.MustNewDuration(15 * time.Minute),
-			UserAPITokenEnabled:  new(false),
-			UserAPITokenDuration: commonconfig.MustNewDuration(240 * time.Hour),
+			ClientID:               new("abcd1234"),
+			ProviderURL:            new("https://id.provider.com/oauth2/default"),
+			RedirectURL:            new("http://localhost:3000/signin"),
+			ClaimName:              new("groups"),
+			AdminClaim:             new("NodeAdmins"),
+			EditClaim:              new("NodeEditors"),
+			RunClaim:               new("NodeRunners"),
+			ReadClaim:              new("NodeReadOnly"),
+			SessionTimeout:         commonconfig.MustNewDuration(15 * time.Minute),
+			UserAPITokenEnabled:    new(false),
+			UserAPITokenDuration:   commonconfig.MustNewDuration(240 * time.Hour),
+			DeviceFlowAllowedCIDRs: &[]netip.Prefix{netip.MustParsePrefix("10.8.0.0/16")},
+			TrustedProxyCIDRs:      &[]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 		},
 		RateLimit: toml.WebServerRateLimit{
 			Authenticated:         new(int64(42)),
@@ -982,6 +985,8 @@ ReadClaim = 'NodeReadOnly'
 SessionTimeout = '15m0s'
 UserAPITokenEnabled = false
 UserAPITokenDuration = '240h0m0s'
+DeviceFlowAllowedCIDRs = ['10.8.0.0/16']
+TrustedProxyCIDRs = ['10.0.0.0/8']
 
 [WebServer.MFA]
 RPID = 'test-rpid'

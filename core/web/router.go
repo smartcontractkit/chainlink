@@ -679,6 +679,10 @@ var blacklist = map[string]struct{}{
 	"oldpassword":          {},
 	"current_password":     {},
 	"new_account_password": {},
+	"device_handle":        {},
+	// OIDC authorization code and state, sent to /signin and /oidc-exchange.
+	"code":  {},
+	"state": {},
 }
 
 // blacklistSubstrings redact any key containing one of these (lowercase) fragments.
