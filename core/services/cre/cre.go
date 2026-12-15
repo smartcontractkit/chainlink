@@ -964,6 +964,11 @@ func newWorkflowRegistrySyncerV2(
 			return nil, nil, nil, nil, fmt.Errorf("unable to create workflow spec meter: %w", smErr)
 		}
 		handlerOpts = append(handlerOpts, syncerV2.WithSpecMeter(specMeter))
+
+		// State emission rides the same ResourceManager: per-workflow registry
+		// state facts (the WORKFLOW_STATE action), re-emitted on a 5-min cadence.
+		stateMeter := syncerV2.NewStateMeter(lggr, rm, meterIdentity, orgResolver)
+		handlerOpts = append(handlerOpts, syncerV2.WithStateMeter(stateMeter))
 	}
 
 	// Compute usage records share the [Metering].MeterRecordsEnabled gate.

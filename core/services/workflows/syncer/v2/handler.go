@@ -107,6 +107,11 @@ type eventHandler struct {
 	// disabled: its handler-facing methods are nil-receiver safe no-ops.
 	specMeter *SpecMeter
 
+	// stateMeter emits per-workflow registry state facts (the WORKFLOW_STATE
+	// action: level 1 active / 0 paused or deleted). Nil when metering is
+	// disabled; nil-receiver safe.
+	stateMeter *StateMeter
+
 	// meterRecordsEnabled gates the engines' compute usage records; meteringIdentity is the node's [Metering] dimensions.
 	meterRecordsEnabled bool
 	meteringIdentity    resourcemanager.DeploymentIdentity
@@ -217,6 +222,14 @@ func WithUsageMetering(dep resourcemanager.DeploymentIdentity, emitter resourcem
 func WithSpecMeter(sm *SpecMeter) func(*eventHandler) {
 	return func(e *eventHandler) {
 		e.specMeter = sm
+	}
+}
+
+// WithStateMeter supplies the StateMeter that emits per-workflow registry
+// state facts (the WORKFLOW_STATE action).
+func WithStateMeter(sm *StateMeter) func(*eventHandler) {
+	return func(e *eventHandler) {
+		e.stateMeter = sm
 	}
 }
 
@@ -434,6 +447,9 @@ func NewEventHandler(
 			if eh.specMeter != nil {
 				subs = append(subs, eh.specMeter)
 			}
+			if eh.stateMeter != nil {
+				subs = append(subs, eh.stateMeter)
+			}
 			if eh.triggerCoordinator != nil {
 				subs = append(subs, eh.triggerCoordinator)
 			}
@@ -459,6 +475,7 @@ func (h *eventHandler) start(context.Context) error {
 func (h *eventHandler) SetWorkflowDon(don commoncap.DON) {
 	h.myDonID = don.ID
 	h.specMeter.SetWorkflowDon(don)
+	h.stateMeter.SetWorkflowDon(don)
 }
 
 func (h *eventHandler) myDonIDLabel() string {
@@ -720,6 +737,10 @@ func (h *eventHandler) workflowRegisteredEvent(
 	defer span.End()
 
 	status := toSpecStatus(payload.Status)
+
+	// State fact: the registry's level for this workflow (1 active / 0 paused).
+	// Emits only on change; the meter stores its own observation.
+	h.stateMeter.EmitLevel(ctx, payload.WorkflowID.Hex(), hex.EncodeToString(payload.WorkflowOwner), payload.CreatedAt, levelFromStatus(payload.Status))
 
 	// First, let's synchronize the database state.
 	// We need to handle three cases:
@@ -1234,6 +1255,7 @@ func (h *eventHandler) workflowPausedEvent(
 	if err := h.workflowArtifactsStore.PauseWorkflowArtifacts(ctx, workflowID); err != nil {
 		return fmt.Errorf("failed to pause workflow artifacts: %w", err)
 	}
+	h.stateMeter.EmitLevel(ctx, workflowID, hex.EncodeToString(payload.WorkflowOwner), payload.CreatedAt, 0)
 	h.cleanupModuleCache(workflowID)
 	if _, err := h.engineRegistry.Pop(payload.WorkflowID); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
@@ -1255,6 +1277,9 @@ func (h *eventHandler) workflowDeletedEvent(
 	if err = h.releaseSpecStorage(ctx, workflowID, owner); err != nil {
 		return err
 	}
+	// State fact: deletion is level 0 (one-shot; the tombstone re-emit is
+	// added with tombstone persistence).
+	h.stateMeter.EmitDeleted(ctx, workflowID)
 	_, err = h.engineRegistry.Pop(payload.WorkflowID)
 	if errors.Is(err, ErrNotFound) {
 		return nil
