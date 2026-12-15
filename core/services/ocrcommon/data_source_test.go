@@ -56,6 +56,8 @@ func Test_InMemoryDataSource(t *testing.T) {
 // mark their spec InMemory so the pipeline runner excludes their bridge tasks from
 // the persisted bridge response cache.
 func Test_InMemoryDataSource_SetsInMemorySpec(t *testing.T) {
+	t.Parallel()
+
 	runner := pipelinemocks.NewRunner(t)
 	var gotSpec pipeline.Spec
 	runner.On("ExecuteRun",
