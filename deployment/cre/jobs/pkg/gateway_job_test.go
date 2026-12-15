@@ -814,3 +814,44 @@ func TestGateway_buildServicesAndShardedDONs_Shards(t *testing.T) {
 		},
 	}, dons)
 }
+
+func TestGateway_HTTPCapabilitiesNodeRateLimiter(t *testing.T) {
+	t.Parallel()
+
+	newJob := func(limiter *NodeRateLimiter) GatewayJob {
+		g := newPongTimeoutTestJob(0)
+		g.Services[0].Handlers = []string{GatewayHandlerTypeHTTPCapabilities}
+		g.Services[0].HTTPCapabilitiesNodeRateLimiter = limiter
+		return g
+	}
+
+	t.Run("default", func(t *testing.T) {
+		t.Parallel()
+		spec, err := newJob(nil).Resolve(0)
+		require.NoError(t, err)
+		assert.Contains(t, spec, "globalBurst = 100\nglobalRPS = 500\nperSenderBurst = 100\nperSenderRPS = 100\n")
+	})
+
+	t.Run("override", func(t *testing.T) {
+		t.Parallel()
+		g := newJob(&NodeRateLimiter{GlobalRPS: 5000, GlobalBurst: 1000, PerSenderRPS: 1000, PerSenderBurst: 500})
+		require.NoError(t, g.Validate())
+		spec, err := g.Resolve(0)
+		require.NoError(t, err)
+		assert.Contains(t, spec, "globalBurst = 1000\nglobalRPS = 5000\nperSenderBurst = 500\nperSenderRPS = 1000\n")
+		assert.NotContains(t, spec, "globalRPS = 500\n")
+	})
+
+	t.Run("invalid values", func(t *testing.T) {
+		t.Parallel()
+		g := newJob(&NodeRateLimiter{GlobalRPS: 5000, GlobalBurst: 1000, PerSenderRPS: 0, PerSenderBurst: 500})
+		require.ErrorContains(t, g.Validate(), "node rate limiter values must be greater than 0")
+	})
+
+	t.Run("without http-capabilities handler", func(t *testing.T) {
+		t.Parallel()
+		g := newJob(&NodeRateLimiter{GlobalRPS: 1, GlobalBurst: 1, PerSenderRPS: 1, PerSenderBurst: 1})
+		g.Services[0].Handlers = []string{GatewayHandlerTypeWebAPICapabilities}
+		require.ErrorContains(t, g.Validate(), "set without the http-capabilities handler")
+	})
+}
