@@ -10,6 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
@@ -18,6 +22,20 @@ import (
 const (
 	CacheServiceName      = "BridgeCache"
 	DefaultUpsertInterval = 5 * time.Second
+)
+
+// The bulk upsert is a single multi-row INSERT, so one bad row (e.g. an orphaned
+// spec_id) aborts the whole batch. These metrics make that failure mode visible and
+// track the self-healing fallback that drops only the offending entries.
+var (
+	promBridgeCacheBulkUpsertFailures = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "bridge_cache_bulk_upsert_failures_total",
+		Help: "Total number of bridge response bulk upserts that failed and were retried entry-by-entry",
+	})
+	promBridgeCacheEvictions = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "bridge_cache_evictions_total",
+		Help: "Total number of cached bridge responses evicted because their pipeline spec no longer exists",
+	})
 )
 
 type Cache struct {
@@ -211,7 +229,32 @@ func (c *Cache) doBulkUpsert(ctx context.Context) {
 	}
 
 	if err := c.BulkUpsertBridgeResponse(ctx, values); err != nil {
-		c.eng.Warnf("bulk upsert of bridge responses failed: %s", err.Error())
+		c.eng.Warnf("bulk upsert of bridge responses failed, retrying entry-by-entry: %s", err.Error())
+		promBridgeCacheBulkUpsertFailures.Inc()
+		c.upsertEntryByEntry(ctx, values)
+	}
+}
+
+// upsertEntryByEntry retries each response individually so a single bad row cannot
+// block the whole batch. Orphaned rows (foreign-key violations) are evicted from the
+// in-memory cache; any other failure is kept and retried on the next tick.
+func (c *Cache) upsertEntryByEntry(ctx context.Context, values []BridgeResponse) {
+	for _, v := range values {
+		// Call the embedded ORM: c.UpsertBridgeResponse only writes to the in-memory
+		// cache and would persist nothing.
+		if err := c.ORM.UpsertBridgeResponse(ctx, v.DotID, v.SpecID, v.Value); err != nil {
+			if isForeignKeyViolation(err) {
+				// Orphaned row: its pipeline spec no longer exists, so it can never be
+				// persisted. Evict it so it cannot poison future batches.
+				c.eng.Errorf("dropping orphaned bridge response (dot_id=%s spec_id=%d): %s", v.DotID, v.SpecID, err.Error())
+				c.deleteValue(v.DotID, v.SpecID)
+				promBridgeCacheEvictions.Inc()
+				continue
+			}
+			// Transient failure (e.g. database unavailable): keep the entry and retry
+			// on the next tick.
+			c.eng.Warnf("bridge response upsert failed, will retry (dot_id=%s spec_id=%d): %s", v.DotID, v.SpecID, err.Error())
+		}
 	}
 }
 
@@ -229,6 +272,20 @@ func (c *Cache) setValue(dotID string, specID int32, resp BridgeResponse) {
 	defer c.mu.Unlock()
 
 	c.bridgeLastValueCache[responseKey(dotID, specID)] = resp
+}
+
+func (c *Cache) deleteValue(dotID string, specID int32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.bridgeLastValueCache, responseKey(dotID, specID))
+}
+
+// isForeignKeyViolation reports whether err is a Postgres foreign-key violation
+// (SQLSTATE 23503), matching core/services/job/orm.go.
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
 func responseKey(dotID string, specID int32) string {

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -204,4 +205,66 @@ func TestBridgeCache_Response(t *testing.T) {
 			t.FailNow()
 		}
 	})
+}
+
+func TestBridgeCache_BulkUpsert_FallbackEvictsOrphans(t *testing.T) {
+	t.Parallel()
+
+	mORM := new(mocks.ORM)
+	lggr, _ := logger.NewLogger()
+	cache := bridges.NewCache(mORM, lggr, bridges.DefaultUpsertInterval)
+
+	ctx := t.Context()
+
+	require.NoError(t, cache.UpsertBridgeResponse(ctx, "good", 1, []byte("good-value")))
+	require.NoError(t, cache.UpsertBridgeResponse(ctx, "orphan", 999, []byte("orphan-value")))
+
+	fkErr := &pgconn.PgError{
+		Code:           "23503",
+		ConstraintName: "bridge_last_value_spec_id_fkey",
+	}
+
+	// The single multi-row INSERT aborts because of the orphaned spec_id.
+	mORM.On("BulkUpsertBridgeResponse", mock.Anything, mock.Anything).Return(fkErr).Once()
+
+	// Per-entry fallback: the healthy row persists, the orphan is rejected.
+	mORM.On("UpsertBridgeResponse", mock.Anything, "good", int32(1), []byte("good-value")).Return(nil).Once()
+	mORM.On("UpsertBridgeResponse", mock.Anything, "orphan", int32(999), []byte("orphan-value")).Return(fkErr).Once()
+
+	cache.TestingBulkUpsert(ctx)
+
+	assert.True(t, cache.TestingHasValue("good", 1), "healthy entry must be kept")
+	assert.False(t, cache.TestingHasValue("orphan", 999), "orphaned entry must be evicted")
+
+	// The next flush must not include the evicted orphan.
+	mORM.On("BulkUpsertBridgeResponse", mock.Anything, mock.MatchedBy(func(v []bridges.BridgeResponse) bool {
+		return len(v) == 1 && v[0].DotID == "good" && v[0].SpecID == 1
+	})).Return(nil).Once()
+
+	cache.TestingBulkUpsert(ctx)
+
+	mORM.AssertExpectations(t)
+}
+
+func TestBridgeCache_BulkUpsert_TransientErrorKeepsEntries(t *testing.T) {
+	t.Parallel()
+
+	mORM := new(mocks.ORM)
+	lggr, _ := logger.NewLogger()
+	cache := bridges.NewCache(mORM, lggr, bridges.DefaultUpsertInterval)
+
+	ctx := t.Context()
+
+	require.NoError(t, cache.UpsertBridgeResponse(ctx, "good", 1, []byte("good-value")))
+
+	transientErr := errors.New("connection refused")
+
+	mORM.On("BulkUpsertBridgeResponse", mock.Anything, mock.Anything).Return(transientErr).Once()
+	mORM.On("UpsertBridgeResponse", mock.Anything, "good", int32(1), []byte("good-value")).Return(transientErr).Once()
+
+	cache.TestingBulkUpsert(ctx)
+
+	assert.True(t, cache.TestingHasValue("good", 1), "entry must be kept on a transient (non-FK) error")
+
+	mORM.AssertExpectations(t)
 }
