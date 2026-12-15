@@ -19,6 +19,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/p2pkey"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
@@ -36,7 +38,6 @@ import (
 	sdkpb "github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
 	"github.com/smartcontractkit/chainlink-protos/cre/go/values"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 // capExecExecutionID is the canonical 32-byte hex execution ID used by the
@@ -295,13 +296,13 @@ func testEnclaveConfigPtr() *confidentialrelaytypes.EnclaveConfig {
 	return &c
 }
 
-// testWorkflowDONMembers returns []p2ptypes.PeerID whose [:] slices match
+// testWorkflowDONMembers returns []ragetypes.PeerID whose [:] slices match
 // testEnclaveConfig().Signers byte-for-byte.
-func testWorkflowDONMembers() []p2ptypes.PeerID {
+func testWorkflowDONMembers() []ragetypes.PeerID {
 	cfg := testEnclaveConfig()
-	members := make([]p2ptypes.PeerID, len(cfg.Signers))
+	members := make([]ragetypes.PeerID, len(cfg.Signers))
 	for i, s := range cfg.Signers {
-		var pid p2ptypes.PeerID
+		var pid ragetypes.PeerID
 		copy(pid[:], s)
 		members[i] = pid
 	}

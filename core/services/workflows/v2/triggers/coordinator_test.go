@@ -330,7 +330,7 @@ func TestCoordinator_DeliverAdmission(t *testing.T) {
 			wantAck:   true,
 			wantDrops: map[string]int64{monitoring.TriggerDropReasonAdmissionDenied: 1},
 		},
-		{name: "cached is left for replay", admitErr: ErrAdmissionCached},
+		{name: "cached is ACKed and left for replay", admitErr: ErrAdmissionCached, wantAck: true},
 		{
 			name:      "unexpected admission error is not ACKed",
 			admitErr:  errors.New("boom"),
@@ -471,6 +471,7 @@ func TestCoordinator_AdmitCachedThenUnregistered(t *testing.T) {
 	}
 	trigger, eventCh := f.expectTrigger(t)
 	trigger.EXPECT().UnregisterTrigger(mock.Anything, mock.Anything).Return(nil).Once()
+	trigger.EXPECT().AckEvent(mock.Anything, RegistrationID(validWorkflowID, 0), "evt-1", testMethod).Return(nil).Once()
 
 	_, err := f.c.RegisterTriggers(t.Context(), newTestSubscriber(), testParams(t))
 	require.NoError(t, err)
@@ -485,7 +486,7 @@ func TestCoordinator_AdmitCachedThenUnregistered(t *testing.T) {
 	// The queue closes only after the reader returns, so admitEvent is done.
 	require.Eventually(t, func() bool { return queues.get(t, 0).closed.Load() }, 5*time.Second, 5*time.Millisecond)
 	assert.Empty(t, f.engine.executed())
-	trigger.AssertNotCalled(t, "AckEvent", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	trigger.AssertExpectations(t)
 	assert.Empty(t, dropsByReason(t, reader), "a cached event is not a drop")
 }
 

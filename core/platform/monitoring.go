@@ -36,7 +36,8 @@ const (
 	ValueCapabilityOutcomeSuccess     = "success"
 	ValueCapabilityOutcomeUserError   = "user_error"
 	ValueCapabilityOutcomeSystemError = "system_error"
-
+	ValueCapabilityOutcomeUnkown = "unknown"
+	
 	// Registry and version keys
 	WorkflowRegistryAddress       = "workflowRegistryAddress"
 	WorkflowRegistryVersion       = "workflowRegistryVersion"

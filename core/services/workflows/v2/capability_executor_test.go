@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -13,7 +16,9 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
+	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	commonlogger "github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/metrics"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
@@ -23,6 +28,10 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/monitoring"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 func TestExecutionHelper_SystemCapabilityBlocked(t *testing.T) {
@@ -472,4 +481,82 @@ func TestCapabilityMethodLabel(t *testing.T) {
 	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel("CallContract"))
 	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel("MadeUp"))
 	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel(""))
+}
+
+// cancellingCapability simulates the WASM host cancelling the execution context while the call is
+// in flight, as it does when the guest returns before awaiting the call.
+type cancellingCapability struct {
+	stubExecutableCapability
+	cancelExecution context.CancelFunc
+}
+
+func (c cancellingCapability) Execute(ctx context.Context, _ capabilities.CapabilityRequest) (capabilities.CapabilityResponse, error) {
+	c.cancelExecution()
+	<-ctx.Done()
+	return capabilities.CapabilityResponse{}, caperrors.NewPublicSystemError(ctx.Err(), caperrors.Unavailable)
+}
+
+func TestExecutionHelper_AbandonedCallIsNotCapabilityFailure(t *testing.T) {
+	t.Parallel()
+
+	meter, reader := newTestMeter(t)
+	em, err := monitoring.InitMonitoringResourcesWithMeter(meter)
+	require.NoError(t, err)
+	labeler := monitoring.NewWorkflowsMetricLabeler(metrics.NewLabeler(), em)
+
+	limiters, err := NewLimiters(limits.Factory{Logger: logger.TestLogger(t)}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = limiters.Close() })
+
+	var mu sync.Mutex
+	var finishedCtxErr error
+	var finishedEmitted bool
+	emitter := events.NewEmitter(nil, events.WithDurableEmit(func(ctx context.Context, _ []byte, attrKVs ...any) error {
+		for i := 0; i+1 < len(attrKVs); i += 2 {
+			if attrKVs[i] == "type" && strings.HasSuffix(fmt.Sprint(attrKVs[i+1]), "CapabilityExecutionFinished") {
+				mu.Lock()
+				finishedEmitted, finishedCtxErr = true, ctx.Err()
+				mu.Unlock()
+			}
+		}
+		return nil
+	}))
+
+	name, err := types.NewWorkflowName("abandoned-call-test")
+	require.NoError(t, err)
+
+	execCtx, cancelExecution := context.WithCancel(contexts.WithCRE(t.Context(), contexts.CRE{Org: "org", Owner: "owner", Workflow: "workflow"}))
+	defer cancelExecution()
+	capability := cancellingCapability{
+		stubExecutableCapability: stubExecutableCapability{CapabilityInfo: capabilities.CapabilityInfo{ID: "confidential-http@1.0.0-alpha"}},
+		cancelExecution:          cancelExecution,
+	}
+
+	engine := &baseEngine{cfg: &EngineConfig{
+		Lggr:          logger.TestLogger(t),
+		CapRegistry:   stubRegistry{cap: capability},
+		LocalLimiters: limiters,
+		EventEmitter:  emitter,
+		Clock:         clockwork.NewRealClock(),
+		WorkflowName:  name,
+	}}
+	engine.setLogger(commonlogger.Sugared(commonlogger.Test(t)))
+	engine.storeLoggerLabels(map[string]string{})
+	engine.metrics = labeler
+	engine.meterReports = metering.NewReports("", "", commonlogger.Test(t), nil, labeler, "", "", metering.EngineVersionV2)
+	engine.localNode.Store(&capabilities.Node{})
+	exec := &ExecutionHelper{base: engine, executionProfile: newExecutionProfileCollector()}
+
+	_, err = exec.callCapability(execCtx, &sdk.CapabilityRequest{Id: "confidential-http@1.0.0-alpha", Method: "SendRequest", CallbackId: 1})
+	require.ErrorContains(t, err, "capability call abandoned")
+
+	failures, _ := collectCounterByAttr(t, reader, "platform_engine_capabilities_failures", "capabilityErrorCode")
+	assert.Zero(t, failures)
+	stepErrors, _ := collectCounterByAttr(t, reader, "platform_engine_workflow_errors", "")
+	assert.Zero(t, stepErrors)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, finishedEmitted, "finished event must be emitted")
+	assert.NoError(t, finishedCtxErr, "finished event must be emitted with a live context")
 }

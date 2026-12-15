@@ -18,6 +18,8 @@ import (
 
 	cldfproposalutils "github.com/smartcontractkit/chainlink-deployments-framework/engine/cld/mcms/proposalutils"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 
 	"github.com/smartcontractkit/chainlink-ccip/chains/evm/gobindings/generated/v1_6_0/ccip_home"
@@ -38,7 +40,6 @@ import (
 
 	"github.com/smartcontractkit/chainlink/deployment"
 	"github.com/smartcontractkit/chainlink/deployment/ccip/changeset/internal"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 var (
@@ -520,7 +521,7 @@ func addNodes(
 	if err != nil {
 		return err
 	}
-	existingNodeParams := make(map[p2ptypes.PeerID]capabilities_registry.CapabilitiesRegistryNodeParams)
+	existingNodeParams := make(map[ragetypes.PeerID]capabilities_registry.CapabilitiesRegistryNodeParams)
 	for _, node := range nodes {
 		existingNodeParams[node.P2pId] = capabilities_registry.CapabilitiesRegistryNodeParams{
 			NodeOperatorId:      node.NodeOperatorId,

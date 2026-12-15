@@ -24,7 +24,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/sharding"
 	remotetypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/shardownership"
 	v2 "github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/v2/triggers"
@@ -66,7 +65,7 @@ func (d *fakeDispatcher) RemoveReceiverForMethod(capabilityID string, donID uint
 	delete(d.receivers, d.key(capabilityID, donID, method))
 }
 
-func (d *fakeDispatcher) Send(peerID p2ptypes.PeerID, msgBody *remotetypes.MessageBody) error {
+func (d *fakeDispatcher) Send(peerID ragetypes.PeerID, msgBody *remotetypes.MessageBody) error {
 	if d.sendErr != nil {
 		return d.sendErr
 	}
@@ -1246,4 +1245,49 @@ func (m *ShardFailoverManager) cacheIDs() []string {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_RedeliveryAfterCompletion(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	gate := &fakeGateLimiter{open: true}
+	window := &fakeWindowLimiter{window: 10 * time.Millisecond}
+	m := newTimeoutBasedFailoverManager(t, eng, gate, window, &switchableShardResolver{ownerDON: 1, found: true})
+
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS,
+	})
+	// the capability retransmits the event the secondary never ACKed
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+
+	time.Sleep(15 * time.Millisecond)
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Never(t, func() bool { return len(eng.executedIDs()) > 0 }, 500*time.Millisecond, 20*time.Millisecond,
+		"event re-run after the primary reported success")
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_StatusBeforeCache(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	gate := &fakeGateLimiter{open: true}
+	window := &fakeWindowLimiter{window: 10 * time.Millisecond}
+	m := newTimeoutBasedFailoverManager(t, eng, gate, window, &switchableShardResolver{ownerDON: 1, found: true})
+
+	// the primary's status arrives before the secondary's capability DON delivers the event
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS,
+	})
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+
+	time.Sleep(15 * time.Millisecond)
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Never(t, func() bool { return len(eng.executedIDs()) > 0 }, 500*time.Millisecond, 20*time.Millisecond,
+		"event run although the primary reported success before it was cached")
 }

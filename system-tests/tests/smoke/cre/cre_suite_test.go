@@ -503,6 +503,15 @@ func Test_CRE_V2_ShardedCapabilitiesDon2DonDiscoveryRouting(t *testing.T) {
 	ExecuteDon2DonDiscoveryRoutingTest(t, testEnv)
 }
 
+//nolint:paralleltest // the test owns the sharded topology it runs on
+func Test_CRE_V2_ShardFailoverLogTriggerRedelivery(t *testing.T) {
+	testEnv := t_helpers.SetupTestEnvironmentWithConfig(
+		t,
+		t_helpers.GetTestConfig(t, "/configs/workflow-sharded-capabilities-don.toml"),
+	)
+	ExecuteShardFailoverLogTriggerRedeliveryTest(t, testEnv)
+}
+
 //nolint:paralleltest // subtests share the same sharding config
 func Test_CRE_V2_ShardRingOCROverrides(t *testing.T) {
 	testEnv := t_helpers.SetupTestEnvironmentWithConfig(

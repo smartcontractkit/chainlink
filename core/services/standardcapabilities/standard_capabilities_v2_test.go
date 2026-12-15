@@ -13,6 +13,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	ocrremote "github.com/smartcontractkit/capabilities/libs/capability/ocr/remote"
+	ocrcommontypes "github.com/smartcontractkit/libocr/commontypes"
+	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry/remote"
@@ -21,6 +25,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	settingsremote "github.com/smartcontractkit/chainlink-common/pkg/settings/remote"
+	"github.com/smartcontractkit/chainlink/v2/core/services/ocr/capregconfig"
 	"github.com/smartcontractkit/chainlink/v2/plugins"
 )
 
@@ -100,6 +105,7 @@ func TestStandardCapabilitiesV2_NoServers(t *testing.T) {
 	assert.NotContains(t, env, "CL_CAPABILITIES_PROXY_URL")
 	assert.NotContains(t, env, "CL_SETTINGS_URL")
 	assert.NotContains(t, env, "CL_KEYSTORE_URL")
+	assert.NotContains(t, env, "CL_OCR_URL")
 	assert.NotContains(t, env, "CL_CAPABILITIES_CAPABILITY_DON_ID")
 }
 
@@ -123,6 +129,52 @@ func requireSnapshot(t *testing.T, updates <-chan settings.Snapshot, want settin
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for settings %q", want.Hash)
 	}
+}
+
+func TestStandardCapabilitiesV2_OCR(t *testing.T) {
+	t.Parallel()
+	lggr := logger.Test(t)
+	var env map[string]string
+	var factory ocrtypes.BinaryNetworkEndpointFactory
+	registrar := &capturingRegistrar{onRegister: func(cfg plugins.CmdConfig) {
+		env = envMap(cfg.Env)
+		factory = ocrremote.NewClient(lggr, dial(t, env["CL_OCR_URL"]), env["CL_OCR_PEER_ID"])
+	}}
+
+	s, err := NewV2(V2Params{
+		Log:              lggr,
+		Command:          "consensusv2",
+		App:              "consensus",
+		CapDonIDResolver: &staticCapDonIDResolver{},
+		PluginRegistrar:  registrar,
+		OCR: &OCR{
+			Network: func(context.Context) (ocrtypes.BinaryNetworkEndpointFactory, error) {
+				return staticOCR{}, nil
+			},
+			PeerID: "12D3KooWPeer",
+			Bootstrappers: []ocrcommontypes.BootstrapperLocator{
+				{PeerID: "12D3KooWBoot", Addrs: []string{"127.0.0.1:6690"}},
+				{PeerID: "12D3KooWOther", Addrs: []string{"127.0.0.1:6691", "127.0.0.1:6692"}},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.Start(t.Context()))
+	s.launchWG.Wait()
+	require.NoError(t, s.Close())
+
+	assert.Equal(t, "12D3KooWPeer", env["CL_OCR_PEER_ID"])
+	assert.Equal(t, "12D3KooWBoot@127.0.0.1:6690,12D3KooWOther@127.0.0.1:6691/127.0.0.1:6692", env["CL_OCR_BOOTSTRAPPERS"])
+	assert.Equal(t, "12D3KooWPeer", factory.PeerID())
+}
+
+type staticOCR struct{}
+
+func (staticOCR) PeerID() string { return "12D3KooWPeer" }
+
+func (staticOCR) NewEndpoint(ocrtypes.ConfigDigest, []string, []ocrcommontypes.BootstrapperLocator, int,
+	ocrtypes.BinaryNetworkEndpointLimits) (ocrcommontypes.BinaryNetworkEndpoint, error) {
+	return nil, nil
 }
 
 // chanCapDonIDResolver blocks until a DON ID is sent, so tests control when it resolves.
@@ -229,7 +281,7 @@ func (c *trigger) UnregisterTrigger(context.Context, capabilities.TriggerRegistr
 
 func (c *trigger) AckEvent(context.Context, string, string, string) error { return nil }
 
-func TestDelegate_CronV2Active(t *testing.T) {
+func TestDelegate_V2Active(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	for name, tc := range map[string]struct {
@@ -250,6 +302,7 @@ func TestDelegate_CronV2Active(t *testing.T) {
 			t.Parallel()
 			d := &Delegate{logger: logger.Test(t), limitsFactory: limits.Factory{Settings: tc.settings}}
 			assert.Equal(t, tc.want, d.cronV2Active(t.Context()))
+			assert.Equal(t, tc.want, d.consensusV2Active(t.Context()))
 		})
 	}
 }
@@ -326,8 +379,56 @@ func TestEnvName(t *testing.T) {
 		"fastestScheduleIntervalSeconds": "FASTEST_SCHEDULE_INTERVAL_SECONDS",
 		"chainID":                        "CHAIN_ID",
 		"v2Value":                        "V2_VALUE",
+		"KeyBundleIDForValueConsensus":   "KEY_BUNDLE_ID_FOR_VALUE_CONSENSUS",
+		"OnchainKeyBundleIDs":            "ONCHAIN_KEY_BUNDLE_IDS",
+		"HTTPServer":                     "HTTP_SERVER",
+		"v2Bootstrappers":                "V2_BOOTSTRAPPERS",
 		"fastest-schedule.interval":      "FASTEST_SCHEDULE_INTERVAL",
 	} {
 		assert.Equal(t, want, envName(in), in)
 	}
+}
+
+func TestOCRConfigRegistry(t *testing.T) {
+	t.Parallel()
+	raw := ocrtypes.ContractConfig{ConfigCount: 2, Transmitters: []ocrtypes.Account{"f98665742002d7212b9a74c37bb17dcd0f96ff9d"}}
+	node := ocrtypes.ContractConfig{
+		ConfigDigest: ocrtypes.ConfigDigest{0, 14, 1},
+		ConfigCount:  2,
+		Transmitters: []ocrtypes.Account{"0xf98665742002D7212B9a74c37Bb17dcd0f96FF9D"},
+	}
+
+	r := ocrConfigRegistry{
+		CapabilitiesRegistry: &ocr3ConfigRegistry{configs: map[string]ocrtypes.ContractConfig{"__default__": raw, "other": raw}},
+		ocrConfigs:           &staticOCRConfigService{key: "__default__", config: node},
+	}
+
+	cfg, err := r.ConfigForCapability(t.Context(), "consensus@1.0.0-alpha", 1)
+	require.NoError(t, err)
+	want := node
+	want.Transmitters = []ocrtypes.Account{"f98665742002D7212B9a74c37Bb17dcd0f96FF9D"}
+	assert.Equal(t, want, cfg.Ocr3Configs["__default__"],
+		"the node's config, digest included, replaces the raw one, with transmitters the proxy can decode")
+	assert.Equal(t, raw, cfg.Ocr3Configs["other"], "a config the node does not run is left as it is")
+	assert.Equal(t, ocrtypes.Account("0xf98665742002D7212B9a74c37Bb17dcd0f96FF9D"), node.Transmitters[0],
+		"the node's own config is not changed")
+}
+
+type ocr3ConfigRegistry struct {
+	registry.CapabilitiesRegistry
+	configs map[string]ocrtypes.ContractConfig
+}
+
+func (r *ocr3ConfigRegistry) ConfigForCapability(context.Context, string, uint32) (capabilities.CapabilityConfiguration, error) {
+	return capabilities.CapabilityConfiguration{Ocr3Configs: r.configs}, nil
+}
+
+type staticOCRConfigService struct {
+	capregconfig.OCRConfigService
+	key    string
+	config ocrtypes.ContractConfig
+}
+
+func (s *staticOCRConfigService) GetContractConfig(_ string, key string) (ocrtypes.ContractConfig, bool) {
+	return s.config, key == s.key
 }

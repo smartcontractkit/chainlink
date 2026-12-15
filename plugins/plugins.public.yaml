@@ -63,22 +63,29 @@ plugins:
 
   capability-cron:
     - moduleURI: "github.com/smartcontractkit/capabilities/scheduler/cron"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "8cfa024a598b698c1edc5f2c45a6d5d6ae6d865d"
       installPath: "./legacy"
       binaryName: "cron"
       flags: "-tags timetzdata"
 
   capability-cronv2:
     - moduleURI: "github.com/smartcontractkit/capabilities/scheduler/cron"
-      gitRef: "abc3fb574b5164d2ddc195688122963786d17bb0"
+      gitRef: "8cfa024a598b698c1edc5f2c45a6d5d6ae6d865d"
       installPath: "."
       binaryName: "cronv2"
       flags: "-tags timetzdata"
 
   capability-consensus:
-    - moduleURI: "github.com/smartcontractkit/capabilities/consensus"
-      gitRef: "3c910e85dcca59a03db7ed913961bfc930a86504"
+    - moduleURI: "github.com/smartcontractkit/capabilities/internalcapabilities/consensus"
+      gitRef: "8cfa024a598b698c1edc5f2c45a6d5d6ae6d865d"
+      installPath: "./legacy"
+      binaryName: "consensus"
+
+  capability-consensusv2:
+    - moduleURI: "github.com/smartcontractkit/capabilities/internalcapabilities/consensus"
+      gitRef: "8cfa024a598b698c1edc5f2c45a6d5d6ae6d865d"
       installPath: "."
+      binaryName: "consensusv2"
 
   capability-httpaction:
     - moduleURI: "github.com/smartcontractkit/capabilities/http_action"

@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	"github.com/smartcontractkit/chainlink-ccip/chainconfig"
 	"github.com/smartcontractkit/chainlink-ccip/chains/evm/gobindings/generated/v1_6_0/ccip_home"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -15,7 +17,6 @@ import (
 	cctypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/ccip/types"
 	"github.com/smartcontractkit/chainlink/v2/core/internal/testutils"
 	"github.com/smartcontractkit/chainlink/v2/core/internal/testutils/pgtest"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/registrysyncer"
 )
 
@@ -34,7 +35,7 @@ func TestIntegration_Launcher(t *testing.T) {
 
 	db := pgtest.NewSqlxDB(t)
 	regSyncer, err := registrysyncer.New(lggr,
-		func() (p2ptypes.PeerID, error) {
+		func() (ragetypes.PeerID, error) {
 			return p2pIDs[0], nil
 		},
 		uni,

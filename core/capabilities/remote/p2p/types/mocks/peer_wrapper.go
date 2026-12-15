@@ -5,7 +5,7 @@ package mocks
 import (
 	context "context"
 
-	types "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
+	types "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	mock "github.com/stretchr/testify/mock"
 )
 

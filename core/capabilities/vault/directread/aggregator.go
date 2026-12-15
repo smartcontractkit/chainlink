@@ -9,6 +9,8 @@ import (
 
 	"google.golang.org/protobuf/types/known/anypb"
 
+	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
+
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	vaultcommon "github.com/smartcontractkit/chainlink-common/pkg/capabilities/actions/vault"
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
@@ -18,7 +20,6 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/executable/request"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/vault/vaulttypes"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 )
 
 var ErrNotEnoughMatchingResponses = errors.New("not enough matching vault responses")
@@ -80,24 +81,24 @@ func NewAggregator(req *vaultcommon.GetSecretsRequest, n, f int, shareSizeLimit 
 	}
 }
 
-func (a *Aggregator) OnResponse(_ p2ptypes.PeerID, resp commoncap.CapabilityResponse) (*commoncap.CapabilityResponse, error) {
+func (a *Aggregator) OnResponse(_ ragetypes.PeerID, resp commoncap.CapabilityResponse) (*commoncap.CapabilityResponse, error) {
 	gsr := &vaultcommon.GetSecretsResponse{}
 	if resp.Payload == nil {
-		return a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, "empty response payload")
+		return a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, "empty response payload")
 	}
 	if err := resp.Payload.UnmarshalTo(gsr); err != nil {
-		return a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, "failed to unmarshal GetSecretsResponse: "+err.Error())
+		return a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, "failed to unmarshal GetSecretsResponse: "+err.Error())
 	}
 	// Vault nodes answer each requested secret in request order.
 	if len(gsr.Responses) != a.numSecrets {
-		return a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, fmt.Sprintf("expected %d secret responses, got %d", a.numSecrets, len(gsr.Responses)))
+		return a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, fmt.Sprintf("expected %d secret responses, got %d", a.numSecrets, len(gsr.Responses)))
 	}
 	for i, sr := range gsr.Responses {
 		if !idMatchesRequest(a.requests[i], sr.GetId()) {
-			return a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, fmt.Sprintf("secret %d: response identifier does not match the requested identifier", i))
+			return a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, fmt.Sprintf("secret %d: response identifier does not match the requested identifier", i))
 		}
 		if err := a.validateSecretResponseShares(a.requests[i], sr); err != nil {
-			return a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, fmt.Sprintf("secret %d: invalid shares in response: %s", i, err))
+			return a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, fmt.Sprintf("secret %d: invalid shares in response: %s", i, err))
 		}
 	}
 
@@ -112,7 +113,7 @@ func (a *Aggregator) OnResponse(_ p2ptypes.PeerID, resp commoncap.CapabilityResp
 	return a.decide()
 }
 
-func (a *Aggregator) OnError(_ p2ptypes.PeerID, _ types.Error, errMsg string) (*commoncap.CapabilityResponse, error) {
+func (a *Aggregator) OnError(_ ragetypes.PeerID, _ types.Error, errMsg string) (*commoncap.CapabilityResponse, error) {
 	a.replies++
 	a.peerErrors[errMsg]++
 	return a.decide()
@@ -120,8 +121,8 @@ func (a *Aggregator) OnError(_ p2ptypes.PeerID, _ types.Error, errMsg string) (*
 
 // OnUnmarshalable counts the failure as an error reply so the aggregator can
 // conclude once every peer has replied.
-func (a *Aggregator) OnUnmarshalable(_ p2ptypes.PeerID, err error) (*commoncap.CapabilityResponse, error) {
-	return a.OnError(p2ptypes.PeerID{}, types.Error_INTERNAL_ERROR, "failed to unmarshal capability response: "+err.Error())
+func (a *Aggregator) OnUnmarshalable(_ ragetypes.PeerID, err error) (*commoncap.CapabilityResponse, error) {
+	return a.OnError(ragetypes.PeerID{}, types.Error_INTERNAL_ERROR, "failed to unmarshal capability response: "+err.Error())
 }
 
 // Shares only combine within one DKG instance, so data votes include the key.

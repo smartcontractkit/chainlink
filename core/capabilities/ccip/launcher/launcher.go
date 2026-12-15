@@ -16,7 +16,6 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	cctypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/ccip/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
-	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/services/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/registrysyncer"
 )
 
@@ -41,12 +40,12 @@ func New(
 		homeChainReader: homeChainReader,
 		regState: &registry.RegistryMetadata{
 			IDsToDONs:         make(map[registry.DonID]registry.DON),
-			IDsToNodes:        make(map[p2ptypes.PeerID]registry.NodeInfo),
+			IDsToNodes:        make(map[ragep2ptypes.PeerID]registry.NodeInfo),
 			IDsToCapabilities: make(map[string]registry.Capability),
 		},
 		latestState: &registry.RegistryMetadata{
 			IDsToDONs:         make(map[registry.DonID]registry.DON),
-			IDsToNodes:        make(map[p2ptypes.PeerID]registry.NodeInfo),
+			IDsToNodes:        make(map[ragep2ptypes.PeerID]registry.NodeInfo),
 			IDsToCapabilities: make(map[string]registry.Capability),
 		},
 		tickInterval:  tickInterval,
