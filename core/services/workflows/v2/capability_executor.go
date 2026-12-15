@@ -91,19 +91,6 @@ func (c *ExecutionHelper) initLimiters(limiters *EngineLimiters) {
 
 const defaultCapabilityCallLimit = 5
 
-const (
-	writeReportMethod     = "WriteReport"
-	otherCapabilityMethod = "other"
-)
-
-// capabilityMethodLabel keeps metric cardinality low: only WriteReport is tracked separately.
-func capabilityMethodLabel(method string) string {
-	if method == writeReportMethod {
-		return writeReportMethod
-	}
-	return otherCapabilityMethod
-}
-
 type capCall struct {
 	name   string
 	method string
@@ -247,7 +234,7 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 
 	c.base.metrics.With(
 		platform.KeyCapabilityID, request.Id,
-		platform.KeyCapabilityMethod, capabilityMethodLabel(request.Method),
+		platform.KeyCapabilityMethod, request.Method,
 		platform.KeyCapabilityOutcome, capabilityCallOutcome(err),
 	).UpdateCapabilityExecutionDurationHistogram(ctx, executionDuration.Seconds())
 	if err != nil {
