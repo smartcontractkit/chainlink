@@ -1,5 +1,37 @@
 # Changelog Chainlink Core
 
+## 2.78.0
+
+### Minor Changes
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+### Patch Changes
+
+- [#24367](https://github.com/smartcontractkit/chainlink/pull/24367) [`b99fe40`](https://github.com/smartcontractkit/chainlink/commit/b99fe404104ec0ab2b5ae4d632e1d5aaa8aae453) - #added Map `confidential-http` and `confidential-workflows` capability IDs to their plugin commands so they can launch from the capabilities registry via `RegistryBasedLaunchAllowlist`.
+
+- [#24368](https://github.com/smartcontractkit/chainlink/pull/24368) [`f32cf6b`](https://github.com/smartcontractkit/chainlink/commit/f32cf6b502ad84e879bd289a9976f5fca3832640) - #added Standard capability v2 processes get the node's OCR networking and the capabilities registry's OCR3 configs, as the node's own oracles run them, and the node runs consensus v2 (`consensusv2`) instead of the legacy consensus plugin while `ConsensusV2ActivePeriod` is active.
+
+- [#24373](https://github.com/smartcontractkit/chainlink/pull/24373) [`17967ea`](https://github.com/smartcontractkit/chainlink/commit/17967ea40b7727c29f050eefa0d7a2ff64e7f76e) - #bugfix Do not count capability calls cancelled because the workflow execution already ended as capability failures. They were reported as `Unavailable` system errors in `platform_engine_capabilities_failures_total`, paging on the per-workflow capability failure alerts.
+
+- [#24365](https://github.com/smartcontractkit/chainlink/pull/24365) [`0b15149`](https://github.com/smartcontractkit/chainlink/commit/0b15149864cc09c5fb92b9a520c2c3dba8fb9de8) - #bugfix Cap the workflow engine's user-log channel buffer at 10,000 entries. It was sized directly from LogEventLimit, so an effectively unbounded limit (e.g. MaxInt32 under `cre workflow simulate --limits none`) preallocated a ~16 GiB buffer per trigger subscription and per execution. The limit is still enforced per log line.
+
+- [#24372](https://github.com/smartcontractkit/chainlink/pull/24372) [`e5f7be6`](https://github.com/smartcontractkit/chainlink/commit/e5f7be645060c68061b8e0b53cd9007b07d11f59) - #internal Forward Telemetry resource attributes to the durable emitter chip ingress client as chainlink-resource-* headers
+
+- [#24366](https://github.com/smartcontractkit/chainlink/pull/24366) [`9dc0fe9`](https://github.com/smartcontractkit/chainlink/commit/9dc0fe9114c65532b0890ca9034110572baa90e2) - Added new OP refund tx type to the block history estimator #internal
+
+- [#24292](https://github.com/smartcontractkit/chainlink/pull/24292) [`843dab2`](https://github.com/smartcontractkit/chainlink/commit/843dab2dea88bcc0dccb8b6debdc535db8bb0a41) - #internal Do not report a delete for a workflow that is still in the registry when the orphan sweep releases its spec after a shard move
+
+- [#24390](https://github.com/smartcontractkit/chainlink/pull/24390) [`a1afcf8`](https://github.com/smartcontractkit/chainlink/commit/a1afcf8ae154f19ecc252998956eaaf175527450) - #changed Clarify the error returned when a job spec is rejected because its capability is in `[Capabilities.Local] RegistryBasedLaunchAllowlist`: it now names the actual launch source (on-chain or offchain registry, depending on `UseOffchainRegistry`) and states the rejection is expected.
+
+- [#24381](https://github.com/smartcontractkit/chainlink/pull/24381) [`655015d`](https://github.com/smartcontractkit/chainlink/commit/655015dcc6b24ab3853956f76403643d20cca37e) - #bugfix Secondary shard ACKs trigger events it caches for failover and no longer re-runs events the primary already finished
+
+- [#24333](https://github.com/smartcontractkit/chainlink/pull/24333) [`96d1c03`](https://github.com/smartcontractkit/chainlink/commit/96d1c03b3b4320cc4e61176fca3b59624eded78d) - #internal Add mixed-fleet Beholder domain telemetry e2e coverage, no-ack test-sink support, and shutdown tests.
+
+- [#24362](https://github.com/smartcontractkit/chainlink/pull/24362) [`9280b16`](https://github.com/smartcontractkit/chainlink/commit/9280b16ac512b65e1312ae505ae506c7ca589ec9) - #changed WASM workflow `get_secrets` requests are limited to the Vault request batch size (`VaultRequestBatchSizeLimit`) and sized from the Vault identifier key, namespace and owner limits. Oversized requests are rejected before the host reads them.
+
+- [#24339](https://github.com/smartcontractkit/chainlink/pull/24339) [`dd995c5`](https://github.com/smartcontractkit/chainlink/commit/dd995c5c7201be76872141445da6e33b84e1353d) - #internal Report WorkflowPaused, not WorkflowDeleted, for a workflow that is paused and moved to another shard between two syncer ticks
+
 ## 2.77.0
 
 ### Minor Changes
