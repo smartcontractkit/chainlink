@@ -190,6 +190,7 @@ func (m *metrics) recordEngineInit(ctx context.Context, d time.Duration, success
 
 const (
 	GaugeWorkflowModuleCacheDiskUsageBytes     = "platform_workflow_module_cache_disk_usage_bytes"
+	GaugeWasmtimeCacheDiskUsageBytes           = "platform_workflow_wasmtime_cache_disk_usage_bytes"
 	WorkflowModuleCacheDiskMonitorTickInterval = time.Minute
 )
 
