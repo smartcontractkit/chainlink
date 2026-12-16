@@ -26,6 +26,7 @@ import (
 	"github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
 	eventsv2 "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/logger"
+	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/metering"
@@ -449,6 +450,28 @@ func TestUserMetricUnsupportedTypeRejected(t *testing.T) {
 	_, err := userMetricTypeSuffix(eventsv2.UserMetricType_USER_METRIC_TYPE_UNSPECIFIED)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported user metric type")
+}
+
+func TestCapabilityCallOutcome(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "success", err: nil, want: platform.ValueCapabilityOutcomeSuccess},
+		{name: "user error", err: caperrors.NewPublicUserError(errors.New("bad gas limit"), caperrors.InvalidArgument), want: platform.ValueCapabilityOutcomeUserError},
+		{name: "wrapped user error", err: fmt.Errorf("wrapped: %w", caperrors.NewPublicUserError(errors.New("bad gas limit"), caperrors.InvalidArgument)), want: platform.ValueCapabilityOutcomeUserError},
+		{name: "system capability error", err: caperrors.NewPublicSystemError(errors.New("rpc down"), caperrors.Internal), want: platform.ValueCapabilityOutcomeSystemError},
+		{name: "timeout", err: context.DeadlineExceeded, want: platform.ValueCapabilityOutcomeSystemError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, capabilityCallOutcome(tt.err))
+		})
+	}
 }
 
 // cancellingCapability simulates the WASM host cancelling the execution context while the call is

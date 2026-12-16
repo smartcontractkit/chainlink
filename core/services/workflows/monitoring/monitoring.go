@@ -665,7 +665,7 @@ func MetricViews() []sdkmetric.View {
 		sdkmetric.NewView(
 			sdkmetric.Instrument{Name: "platform_engine_capability_execution_time_seconds"},
 			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
-				Boundaries: []float64{0.25, 0.5, 1, 5, 10, 30, 60, 120, 600},
+				Boundaries: []float64{0.25, 0.5, 1, 5, 10, 30, 45, 60, 90, 120, 600},
 			}},
 		),
 		sdkmetric.NewView(
