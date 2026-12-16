@@ -1371,11 +1371,10 @@ func TestBridgeTask_AdapterResponseStatusFailure(t *testing.T) {
 	require.True(t, runInfo.IsRetryable)
 	require.False(t, runInfo.IsPending)
 
-	// Insert entry 1m in the past, stale value, should not be used in case of EA failure.
-	_, err = db.ExecContext(ctx, `INSERT INTO bridge_last_value(dot_id, spec_id, value, finished_at)
-	VALUES($1, $2, $3, $4) ON CONFLICT ON CONSTRAINT bridge_last_value_pkey
-	DO UPDATE SET value = $3, finished_at = $4;`, task.DotID(), specID, big.NewInt(9700).Bytes(), time.Now())
-	require.NoError(t, err)
+	// Store a last good value through the cache, the only writer of
+	// bridge_last_value. The failed run above left a database miss for this
+	// task, so a row written to the table directly would not be read yet.
+	require.NoError(t, orm.UpsertBridgeResponse(ctx, task.DotID(), specID, big.NewInt(9700).Bytes()))
 
 	// expect all external adapter response status failures to be served from the cache
 	testAdapterResponse.SetStatusCode(http.StatusBadRequest)

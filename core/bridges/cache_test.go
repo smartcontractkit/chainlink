@@ -1,7 +1,10 @@
 package bridges_test
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,5 +206,101 @@ func TestBridgeCache_Response(t *testing.T) {
 			t.Log("upsert interval exceeded without expected upsert")
 			t.FailNow()
 		}
+	})
+}
+
+func TestBridgeCache_ResponseFallbackReads(t *testing.T) {
+	t.Parallel()
+
+	const (
+		dotID  = "test"
+		specID = int32(42)
+	)
+
+	t.Run("stale value in memory is a miss without a database read", func(t *testing.T) {
+		t.Parallel()
+
+		mORM := new(mocks.ORM)
+		lggr, _ := logger.NewLogger()
+		cache := bridges.NewCache(mORM, lggr, bridges.DefaultUpsertInterval)
+
+		require.NoError(t, cache.UpsertBridgeResponse(t.Context(), dotID, specID, []byte("old")))
+
+		_, err := cache.GetCachedResponse(t.Context(), dotID, specID, time.Nanosecond)
+
+		require.ErrorIs(t, err, sql.ErrNoRows)
+		mORM.AssertNotCalled(t, "GetCachedResponseWithFinished", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("failed database read is not repeated", func(t *testing.T) {
+		t.Parallel()
+
+		mORM := new(mocks.ORM)
+		lggr, _ := logger.NewLogger()
+		cache := bridges.NewCache(mORM, lggr, bridges.DefaultUpsertInterval)
+
+		mORM.On("GetCachedResponseWithFinished", mock.Anything, dotID, specID, time.Second).
+			Return([]byte(nil), time.Time{}, context.DeadlineExceeded).Once()
+
+		_, err := cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		_, err = cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
+		require.ErrorIs(t, err, sql.ErrNoRows)
+
+		mORM.AssertNumberOfCalls(t, "GetCachedResponseWithFinished", 1)
+	})
+
+	t.Run("value stored after a failed read is served", func(t *testing.T) {
+		t.Parallel()
+
+		mORM := new(mocks.ORM)
+		lggr, _ := logger.NewLogger()
+		cache := bridges.NewCache(mORM, lggr, bridges.DefaultUpsertInterval)
+
+		mORM.On("GetCachedResponseWithFinished", mock.Anything, dotID, specID, time.Second).
+			Return([]byte(nil), time.Time{}, sql.ErrNoRows).Once()
+
+		_, err := cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
+		require.ErrorIs(t, err, sql.ErrNoRows)
+
+		require.NoError(t, cache.UpsertBridgeResponse(t.Context(), dotID, specID, []byte("new")))
+
+		response, err := cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("new"), response)
+	})
+
+	t.Run("concurrent misses share one database read", func(t *testing.T) {
+		t.Parallel()
+
+		mORM := new(mocks.ORM)
+		lggr, _ := logger.NewLogger()
+		cache := bridges.NewCache(mORM, lggr, bridges.DefaultUpsertInterval)
+
+		const callers = 8
+		var entered sync.WaitGroup
+		entered.Add(callers)
+		release := make(chan time.Time)
+		mORM.On("GetCachedResponseWithFinished", mock.Anything, dotID, specID, time.Second).
+			Return([]byte("db"), time.Now(), nil).
+			WaitUntil(release)
+
+		var done sync.WaitGroup
+		for range callers {
+			done.Go(func() {
+				entered.Done()
+				response, err := cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
+				assert.NoError(t, err)
+				assert.Equal(t, []byte("db"), response)
+			})
+		}
+		entered.Wait()
+		// Give every caller time to join the read in flight.
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+		done.Wait()
+
+		mORM.AssertNumberOfCalls(t, "GetCachedResponseWithFinished", 1)
 	})
 }

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
@@ -18,6 +20,9 @@ import (
 const (
 	CacheServiceName      = "BridgeCache"
 	DefaultUpsertInterval = 5 * time.Second
+	// missRetryInterval is how long a response key that could not be read from
+	// the database is answered as a miss before the database is read again.
+	missRetryInterval = 30 * time.Second
 )
 
 type Cache struct {
@@ -32,7 +37,12 @@ type Cache struct {
 	// data state
 	bridgeTypesCache     sync.Map
 	bridgeLastValueCache map[string]BridgeResponse
-	mu                   sync.RWMutex
+	// bridgeLastValueMisses holds when the database last failed to return a
+	// value for a response key not in bridgeLastValueCache.
+	bridgeLastValueMisses map[string]time.Time
+	mu                    sync.RWMutex
+	// lastValueLoads lets one database read run per response key at a time.
+	lastValueLoads singleflight.Group
 }
 
 var (
@@ -42,9 +52,10 @@ var (
 
 func NewCache(base ORM, lggr logger.Logger, upsertInterval time.Duration) *Cache {
 	c := &Cache{
-		ORM:                  base,
-		interval:             upsertInterval,
-		bridgeLastValueCache: make(map[string]BridgeResponse),
+		ORM:                   base,
+		interval:              upsertInterval,
+		bridgeLastValueCache:  make(map[string]BridgeResponse),
+		bridgeLastValueMisses: make(map[string]time.Time),
 	}
 	c.Service, c.eng = services.Config{
 		Name:  CacheServiceName,
@@ -150,26 +161,49 @@ func (c *Cache) UpdateBridgeType(ctx context.Context, bt *BridgeType, btr *Bridg
 	return nil
 }
 
+// GetCachedResponse returns the last good response of a task if it finished
+// within maxElapsed. Bridge tasks call it on every failed request, so it reads
+// the database only for a key it does not hold in memory, at most one read per
+// key at a time and at most once per missRetryInterval after a failed read.
+// Only this cache writes bridge_last_value, from memory, so the database never
+// holds a newer value for a key that is in memory.
 func (c *Cache) GetCachedResponse(ctx context.Context, dotID string, specID int32, maxElapsed time.Duration) ([]byte, error) {
-	// prefer to get latest value from cache
-	cached, inCache := c.latestValue(dotID, specID)
-	if inCache && cached.FinishedAt.After(time.Now().Add(-maxElapsed)) {
-		return cached.Value, nil
+	key := responseKey(dotID, specID)
+	cached, inCache, missedAt := c.lastValueOrMiss(key)
+	if inCache {
+		if cached.FinishedAt.After(time.Now().Add(-maxElapsed)) {
+			return cached.Value, nil
+		}
+		return nil, errNoCachedResponse(dotID, specID)
+	}
+	if !missedAt.IsZero() && time.Since(missedAt) < missRetryInterval {
+		return nil, errNoCachedResponse(dotID, specID)
 	}
 
-	response, finishedAt, err := c.GetCachedResponseWithFinished(ctx, dotID, specID, maxElapsed)
+	response, err, _ := c.lastValueLoads.Do(key, func() (any, error) {
+		response, finishedAt, err := c.GetCachedResponseWithFinished(ctx, dotID, specID, maxElapsed)
+		if err != nil {
+			c.setMiss(key)
+			return nil, err
+		}
+		c.setValue(dotID, specID, BridgeResponse{
+			DotID:      dotID,
+			SpecID:     specID,
+			Value:      response,
+			FinishedAt: finishedAt,
+		})
+		return response, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	return response.([]byte), nil
+}
 
-	c.setValue(dotID, specID, BridgeResponse{
-		DotID:      dotID,
-		SpecID:     specID,
-		Value:      response,
-		FinishedAt: finishedAt,
-	})
-
-	return response, nil
+// errNoCachedResponse wraps sql.ErrNoRows, which callers treat as a plain
+// cache miss.
+func errNoCachedResponse(dotID string, specID int32) error {
+	return fmt.Errorf("no last good value for task %s spec %d: %w", dotID, specID, sql.ErrNoRows)
 }
 
 func (c *Cache) UpsertBridgeResponse(ctx context.Context, dotID string, specID int32, response []byte) error {
@@ -224,11 +258,31 @@ func (c *Cache) latestValue(dotID string, specID int32) (BridgeResponse, bool) {
 	return cached, inCache
 }
 
+// lastValueOrMiss returns the value held for key, or when there is none, the
+// time of the last failed database read for it.
+func (c *Cache) lastValueOrMiss(key string) (BridgeResponse, bool, time.Time) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	cached, inCache := c.bridgeLastValueCache[key]
+
+	return cached, inCache, c.bridgeLastValueMisses[key]
+}
+
 func (c *Cache) setValue(dotID string, specID int32, resp BridgeResponse) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.bridgeLastValueCache[responseKey(dotID, specID)] = resp
+	key := responseKey(dotID, specID)
+	c.bridgeLastValueCache[key] = resp
+	delete(c.bridgeLastValueMisses, key)
+}
+
+func (c *Cache) setMiss(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.bridgeLastValueMisses[key] = time.Now()
 }
 
 func responseKey(dotID string, specID int32) string {
