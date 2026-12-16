@@ -107,7 +107,7 @@ type eventHandler struct {
 	// disabled: its handler-facing methods are nil-receiver safe no-ops.
 	specMeter *SpecMeter
 
-	// stateMeter emits per-workflow registry state facts (the WORKFLOW_STATE
+	// stateMeter emits per-workflow registry state facts (the STATE_UPDATE
 	// action: level 1 active / 0 paused or deleted). Nil when metering is
 	// disabled; nil-receiver safe.
 	stateMeter *StateMeter
