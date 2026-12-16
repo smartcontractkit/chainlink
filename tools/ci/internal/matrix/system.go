@@ -157,6 +157,9 @@ var defaultCRESmokePerTestTopologies = map[string][]TopologyConfig{
 	"Test_CRE_V2_OffchainCapabilitiesRegistry": {
 		{Topology: "workflow-gateway-capabilities-offchain-registry", Configs: "configs/workflow-gateway-capabilities-don-offchain-registry.toml"},
 	},
+	"Test_CRE_V2_ConfidentialWorkflows_Relay_OffchainRegistry": {
+		{Topology: "workflow-gateway-capabilities-confidential-workflows-offchain-registry", Configs: "configs/workflow-gateway-capabilities-don-confidential-workflows-offchain-registry.toml"},
+	},
 	"Test_CRE_V2_OffchainCapabilitiesRegistry_ChainCapabilities": {
 		{Topology: "workflow-gateway-capabilities-offchain-registry-evm", Configs: "configs/workflow-gateway-capabilities-don-offchain-registry-evm.toml"},
 	},

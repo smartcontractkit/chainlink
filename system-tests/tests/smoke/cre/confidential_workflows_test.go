@@ -72,7 +72,7 @@ const (
 //
 //nolint:paralleltest // sets CTF_CONFIGS with t.Setenv, which cannot run in a parallel test
 func Test_CRE_V2_ConfidentialWorkflows_Relay(t *testing.T) {
-	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsConfigPath, "")
+	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsConfigPath)
 }
 
 // Test_CRE_V2_ConfidentialWorkflows_Relay_OffchainRegistry runs the relay test on the topology where the
@@ -81,15 +81,15 @@ func Test_CRE_V2_ConfidentialWorkflows_Relay(t *testing.T) {
 //
 //nolint:paralleltest // sets CTF_CONFIGS with t.Setenv, which cannot run in a parallel test
 func Test_CRE_V2_ConfidentialWorkflows_Relay_OffchainRegistry(t *testing.T) {
-	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsOffchainRegistryConfigPath, " - offchain-registry")
+	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsOffchainRegistryConfigPath)
 }
 
-// executeConfidentialWorkflowsRelayTest runs the relay test on the topology at configPath. nameSuffix is
-// appended to the subtest name; it is empty for the original topology, so its name is unchanged.
-func executeConfidentialWorkflowsRelayTest(t *testing.T, configPath, nameSuffix string) {
+// executeConfidentialWorkflowsRelayTest runs the relay test on the topology at configPath. In CI the
+// topology name (TOPOLOGY_NAME) differs per test, so the subtest names stay distinct.
+func executeConfidentialWorkflowsRelayTest(t *testing.T, configPath string) {
 	testLogger := framework.L
 
-	t.Run("Confidential Workflows Relay - "+topology+nameSuffix, func(t *testing.T) {
+	t.Run("Confidential Workflows Relay - "+topology, func(t *testing.T) {
 		// Resolved first so the test skips before standing up anything when the
 		// confidential-compute checkout is not available.
 		ccRoot := confidentialComputeRoot(t)
