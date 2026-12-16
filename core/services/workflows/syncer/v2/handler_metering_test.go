@@ -984,7 +984,7 @@ func newTombstoneTestHandler(t *testing.T) (*eventHandler, *stubWorkflowArtifact
 	stateIDs := func() []string {
 		var ids []string
 		for _, r := range emitter.Records() {
-			if r.Action == meteringpb.MeterAction_METER_ACTION_WORKFLOW_STATE {
+			if r.Action == meteringpb.MeterAction_METER_ACTION_STATE_UPDATE {
 				ids = append(ids, r.Utilizations[0].EventId)
 			}
 		}
