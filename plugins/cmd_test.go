@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,9 +15,10 @@ func TestNewCmdFactory_RegisterSuccess(t *testing.T) {
 	}
 
 	cmdConfig := CmdConfig{
-		ID:  "test-loop",
-		Cmd: "echo",
-		Env: []string{"TEST_ENV=1"},
+		ID:   "test-loop",
+		Cmd:  "echo",
+		Args: []string{"compat", "--config", "config.json"},
+		Env:  []string{"TEST_ENV=1"},
 	}
 
 	cmdFactory, err := NewCmdFactory(mockRegister, cmdConfig)
@@ -25,8 +27,8 @@ func TestNewCmdFactory_RegisterSuccess(t *testing.T) {
 	}
 
 	cmd := cmdFactory()
-	if cmd.Args[0] != "echo" {
-		t.Errorf("Expected command 'echo', got %s", cmd.Args[0])
+	if !slices.Equal(cmd.Args, []string{"echo", "compat", "--config", "config.json"}) {
+		t.Errorf("Expected command 'echo compat --config config.json', got %v", cmd.Args)
 	}
 }
 

@@ -3,6 +3,8 @@ package standardcapabilities
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,13 +38,21 @@ func TestStandardCapabilitiesV2_Start(t *testing.T) {
 	creSettings := &settings.Atomic{}
 	require.NoError(t, creSettings.Store(settings.Snapshot{Settings: `Foo = "initial"`, Hash: "initial"}))
 
+	configDir := t.TempDir()
 	var checked bool
-	var proxyURL string
+	var proxyURL, configFile string
 	registrar := &capturingRegistrar{onRegister: func(cfg plugins.CmdConfig) {
 		env := envMap(cfg.Env)
 		proxyURL = env["CL_CAPABILITIES_PROXY_URL"]
-		assert.Equal(t, "1", env["CL_CRON_FASTEST_SCHEDULE_INTERVAL_SECONDS"])
 		assert.Equal(t, "7", env["CL_CAPABILITIES_CAPABILITY_DON_ID"])
+
+		require.Len(t, cfg.Args, 3)
+		assert.Equal(t, []string{"compat", "--config"}, cfg.Args[:2])
+		configFile = cfg.Args[2]
+		assert.Equal(t, configDir, filepath.Dir(configFile), "the config file is in the config dir")
+		config, err := os.ReadFile(configFile)
+		require.NoError(t, err)
+		assert.Equal(t, `{"fastestScheduleIntervalSeconds": 1}`, string(config), "the job config is written as it was given")
 
 		t.Run("the process can add a capability to the registry", func(t *testing.T) {
 			proxy := remote.NewCapabilitiesRegistryClient(lggr, dial(t, env["CL_CAPABILITIES_PROXY_URL"]), clientTransport(t, lggr))
@@ -76,6 +86,7 @@ func TestStandardCapabilitiesV2_Start(t *testing.T) {
 		Command:          "cronv2",
 		App:              "cron",
 		ConfigJSON:       `{"fastestScheduleIntervalSeconds": 1}`,
+		ConfigDir:        configDir,
 		CapDonIDResolver: &staticCapDonIDResolver{donID: 7},
 		PluginRegistrar:  registrar,
 		Registry:         local,
@@ -90,12 +101,18 @@ func TestStandardCapabilitiesV2_Start(t *testing.T) {
 	_, err = (&net.Dialer{}).DialContext(t.Context(), "tcp", proxyURL)
 	require.Error(t, err, "a failed launch must stop the server")
 	require.NoError(t, s.Close())
+	_, err = os.Stat(configFile)
+	require.ErrorIs(t, err, os.ErrNotExist, "closing removes the config file")
 }
 
 func TestStandardCapabilitiesV2_NoServers(t *testing.T) {
 	t.Parallel()
 	var env map[string]string
-	registrar := &capturingRegistrar{onRegister: func(cfg plugins.CmdConfig) { env = envMap(cfg.Env) }}
+	var args []string
+	registrar := &capturingRegistrar{onRegister: func(cfg plugins.CmdConfig) {
+		env = envMap(cfg.Env)
+		args = cfg.Args
+	}}
 	s, err := NewV2(V2Params{Log: logger.Test(t), Command: "cronv2", App: "cron", PluginRegistrar: registrar, CapDonIDResolver: &staticCapDonIDResolver{}})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(t.Context()))
@@ -107,6 +124,7 @@ func TestStandardCapabilitiesV2_NoServers(t *testing.T) {
 	assert.NotContains(t, env, "CL_KEYSTORE_URL")
 	assert.NotContains(t, env, "CL_OCR_URL")
 	assert.NotContains(t, env, "CL_CAPABILITIES_CAPABILITY_DON_ID")
+	assert.Equal(t, []string{"compat"}, args, "a process without job config still runs as a LOOP")
 }
 
 func TestDelegate_NewServicesV2_ForwardsCRESettings(t *testing.T) {
@@ -322,10 +340,8 @@ func TestDelegate_NewServices_CronV2Config(t *testing.T) {
 	v2, ok := svcs[0].(*V2)
 	require.True(t, ok)
 	assert.Equal(t, "/usr/local/bin/cronv2", v2.command)
-
-	env, err := envVarsFromConfigJSON(v2.app, v2.configJSON)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"CL_CRON_FASTEST_SCHEDULE_INTERVAL_SECONDS=1"}, env)
+	assert.Equal(t, "cron", v2.app)
+	assert.JSONEq(t, `{"fastestScheduleIntervalSeconds": 1}`, v2.configJSON)
 }
 
 type activePeriodGetter settings.Range[commonconfig.Timestamp]
@@ -334,61 +350,51 @@ func (g activePeriodGetter) GetScoped(context.Context, settings.Scope, string) (
 	return settings.Range[commonconfig.Timestamp](g).String(), nil
 }
 
-func TestEnvVarsFromConfigJSON(t *testing.T) {
+func TestNewConfigDir(t *testing.T) {
 	t.Parallel()
-	t.Run("maps each key to CL_<APP>_<KEY>", func(t *testing.T) {
+	root := t.TempDir()
+	dir, err := NewConfigDir(root)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(root, "psb_configs"), dir)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "only the node's user can read the config files")
+
+	stale := filepath.Join(dir, "cron-left-behind.yaml")
+	require.NoError(t, os.WriteFile(stale, []byte("{}"), 0o600))
+	_, err = NewConfigDir(root)
+	require.NoError(t, err)
+	_, err = os.Stat(stale)
+	require.ErrorIs(t, err, os.ErrNotExist, "a node that didn't shut down cleanly leaves no config file behind")
+}
+
+func TestWriteConfigFile(t *testing.T) {
+	t.Parallel()
+	t.Run("writes the job config as it was given", func(t *testing.T) {
 		t.Parallel()
-		got, err := envVarsFromConfigJSON("cron", `{"fastestScheduleIntervalSeconds": 1, "chainID": "a", "enabled": true, "big": 12345678901234567890}`)
+		cfg := `{"fastestScheduleIntervalSeconds": 1, "nested": {"list": [1, "a"]}, "big": 12345678901234567890}`
+		path, err := writeConfigFile(t.TempDir(), "cron", cfg)
 		require.NoError(t, err)
-		assert.Equal(t, []string{
-			"CL_CRON_BIG=12345678901234567890",
-			"CL_CRON_CHAIN_ID=a",
-			"CL_CRON_ENABLED=true",
-			"CL_CRON_FASTEST_SCHEDULE_INTERVAL_SECONDS=1",
-		}, got)
+		t.Cleanup(func() { assert.NoError(t, os.Remove(path)) })
+
+		config, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, cfg, string(config), "the config is written as it was given, for the process to parse as it will")
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "only the node's user can read the config")
 	})
 
-	t.Run("an empty config sets no env vars", func(t *testing.T) {
+	t.Run("an empty config writes no file", func(t *testing.T) {
 		t.Parallel()
-		for _, cfg := range []string{"", " ", "{}"} {
-			got, err := envVarsFromConfigJSON("cron", cfg)
+		for _, cfg := range []string{"", " "} {
+			path, err := writeConfigFile(t.TempDir(), "cron", cfg)
 			require.NoError(t, err)
-			assert.Empty(t, got)
+			assert.Empty(t, path)
 		}
 	})
-
-	t.Run("rejects values that are not scalars", func(t *testing.T) {
-		t.Parallel()
-		for _, cfg := range []string{`{"a": {"b": 1}}`, `{"a": [1]}`, `{"a": null}`} {
-			_, err := envVarsFromConfigJSON("cron", cfg)
-			assert.ErrorContains(t, err, `config key "a"`, cfg)
-		}
-	})
-
-	t.Run("rejects config that is not a JSON object", func(t *testing.T) {
-		t.Parallel()
-		_, err := envVarsFromConfigJSON("cron", `[1]`)
-		assert.Error(t, err)
-	})
 }
-
-func TestEnvName(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{
-		"cron":                           "CRON",
-		"fastestScheduleIntervalSeconds": "FASTEST_SCHEDULE_INTERVAL_SECONDS",
-		"chainID":                        "CHAIN_ID",
-		"v2Value":                        "V2_VALUE",
-		"KeyBundleIDForValueConsensus":   "KEY_BUNDLE_ID_FOR_VALUE_CONSENSUS",
-		"OnchainKeyBundleIDs":            "ONCHAIN_KEY_BUNDLE_IDS",
-		"HTTPServer":                     "HTTP_SERVER",
-		"v2Bootstrappers":                "V2_BOOTSTRAPPERS",
-		"fastest-schedule.interval":      "FASTEST_SCHEDULE_INTERVAL",
-	} {
-		assert.Equal(t, want, envName(in), in)
-	}
-}
-
 func TestOCRConfigRegistry(t *testing.T) {
 	t.Parallel()
 	raw := ocrtypes.ContractConfig{ConfigCount: 2, Transmitters: []ocrtypes.Account{"f98665742002d7212b9a74c37bb17dcd0f96ff9d"}}

@@ -71,6 +71,8 @@ type Delegate struct {
 	capRegistryChainID      string
 	shardIndex              uint32
 	limitsFactory           limits.Factory
+	// configDir is where v2 processes' config files are written. See NewConfigDir.
+	configDir string
 
 	isNewlyCreatedJob bool
 }
@@ -98,6 +100,7 @@ func NewDelegate(
 	capRegistryChainID string,
 	shardIndex uint32,
 	limitsFactory limits.Factory,
+	configDir string,
 ) (*Delegate, error) {
 	if registry == nil {
 		return nil, errors.New("capabilities registry must not be nil")
@@ -127,6 +130,7 @@ func NewDelegate(
 		capRegistryChainID:      capRegistryChainID,
 		shardIndex:              shardIndex,
 		limitsFactory:           limitsFactory,
+		configDir:               configDir,
 	}, nil
 }
 
@@ -475,6 +479,7 @@ func (d *Delegate) newServicesV2(ctx context.Context, log logger.Logger, command
 		Command:          command,
 		App:              app,
 		ConfigJSON:       configJSON,
+		ConfigDir:        d.configDir,
 		CapDonIDResolver: idResolver,
 		PluginRegistrar:  d.cfg,
 		Registry:         d.registryForV2(),

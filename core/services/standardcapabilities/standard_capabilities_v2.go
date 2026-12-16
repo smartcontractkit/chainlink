@@ -2,16 +2,15 @@ package standardcapabilities
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
-	"slices"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 
 	"google.golang.org/grpc"
 
@@ -42,7 +41,7 @@ func listenLocal(ctx context.Context) (net.Listener, error) {
 }
 
 // V2 runs a capability built with capability.Run. The host supervises the
-// process as an empty LOOP, and gives it its dependencies in env vars. The process reaches the
+// process as an empty LOOP, gives it its job config in a config file, and its dependencies in env vars. The process reaches the
 // capabilities registry, CRE settings and keystores through a gRPC server that the host serves for this LOOP only.
 type V2 struct {
 	services.StateMachine
@@ -50,6 +49,7 @@ type V2 struct {
 	command          string
 	app              string
 	configJSON       string
+	configDir        string
 	capDonIDResolver CapDonIDResolver
 	pluginRegistrar  plugins.RegistrarConfig
 	registry         registry.CapabilitiesRegistry
@@ -69,13 +69,18 @@ type V2 struct {
 	launchWG     sync.WaitGroup
 	cancelLaunch context.CancelFunc
 	launchErr    atomic.Pointer[error]
+
+	// configFile is the job config the process reads, written when it is launched. Empty when there is none.
+	configFile string
 }
 
 type V2Params struct {
-	Log              logger.Logger
-	Command          string
-	App              string
-	ConfigJSON       string
+	Log        logger.Logger
+	Command    string
+	App        string
+	ConfigJSON string
+	// ConfigDir is the directory the process's config file is written in. See NewConfigDir.
+	ConfigDir        string
 	CapDonIDResolver CapDonIDResolver
 	PluginRegistrar  plugins.RegistrarConfig
 	// Registry is served to the process. Nil serves no registry.
@@ -160,6 +165,7 @@ func NewV2(p V2Params) (*V2, error) {
 		command:          p.Command,
 		app:              p.App,
 		configJSON:       p.ConfigJSON,
+		configDir:        p.ConfigDir,
 		capDonIDResolver: p.CapDonIDResolver,
 		pluginRegistrar:  p.PluginRegistrar,
 		registry:         p.Registry,
@@ -249,11 +255,22 @@ func (s *V2) launch(ctx context.Context, envVars []string) error {
 		envVars = append(envVars, fmt.Sprintf("CL_CAPABILITIES_CAPABILITY_DON_ID=%d", donID))
 	}
 
+	s.configFile, err = writeConfigFile(s.configDir, s.app, s.configJSON)
+	if err != nil {
+		return err
+	}
+
+	args := []string{"compat"}
+	if s.configFile != "" {
+		args = append(args, "--config", s.configFile)
+	}
+
 	loopID := s.log.Name()
 	cmdFn, opts, err := s.pluginRegistrar.RegisterLOOP(plugins.CmdConfig{
-		ID:  loopID,
-		Cmd: s.command,
-		Env: envVars,
+		ID:   loopID,
+		Cmd:  s.command,
+		Args: args,
+		Env:  envVars,
 	})
 	if err != nil {
 		return fmt.Errorf("error registering loop: %w", err)
@@ -281,6 +298,9 @@ func (s *V2) Close() error {
 		}
 		close(s.stopChan)
 		s.wg.Wait()
+		if s.configFile != "" {
+			err = errors.Join(err, os.Remove(s.configFile))
+		}
 		return err
 	})
 }
@@ -347,78 +367,50 @@ func (s *V2) unregisterLOOP() {
 }
 
 func (s *V2) prepareEnvVars() ([]string, error) {
-	cfgEnv, err := envVarsFromConfigJSON(s.app, s.configJSON)
-	if err != nil {
-		return nil, err
-	}
 	envVars, err := plugins.ParseEnvFile(env.CapabilitiesPlugin.Env.Get())
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse capabilities env file: %w", err)
 	}
-	return slices.Concat(envVars, cfgEnv), nil
+	return envVars, nil
 }
 
-// envVarsFromConfigJSON turns each key of the job config into the env var CL_<APP>_<KEY>, the name under which
-// capability.Run reads it. For example, fastestScheduleIntervalSeconds of the cron app becomes
-// CL_CRON_FASTEST_SCHEDULE_INTERVAL_SECONDS.
-func envVarsFromConfigJSON(app, configJSON string) ([]string, error) {
+// configDirName is the directory under the node's root dir that v2 processes' config files are written in.
+const configDirName = "psb_configs"
+
+// NewConfigDir empties, or makes, the directory under rootDir that v2 processes' config files are written in, and
+// returns its path. A node that didn't shut down cleanly leaves its processes' config files behind, so it runs when the
+// node starts, before any capability does.
+func NewConfigDir(rootDir string) (string, error) {
+	dir := filepath.Join(rootDir, configDirName)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", fmt.Errorf("failed to remove the old config files in %s: %w", dir, err)
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to make the config dir %s: %w", dir, err)
+	}
+
+	return dir, nil
+}
+
+func writeConfigFile(dir, app, configJSON string) (string, error) {
 	if strings.TrimSpace(configJSON) == "" {
-		return nil, nil
-	}
-	dec := json.NewDecoder(strings.NewReader(configJSON))
-	dec.UseNumber()
-	var cfg map[string]any
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("failed to decode config: %w", err)
+		return "", nil
 	}
 
-	cfgEnv := make([]string, 0, len(cfg))
-	for k, v := range cfg {
-		switch v.(type) {
-		case string, json.Number, bool:
-		default:
-			return nil, fmt.Errorf("config key %q: only strings, numbers and booleans are supported, got %T", k, v)
-		}
-		cfgEnv = append(cfgEnv, fmt.Sprintf("CL_%s_%s=%v", envName(app), envName(k), v))
-	}
-	slices.Sort(cfgEnv)
-	return cfgEnv, nil
-}
-
-// envName is the env var name capability.Run reads key under, as chainlink-common's x/config names it: digits stay
-// with the word before them, an acronym ends before a capitalized word, as HTTP in HTTPServer, and a lone s after an
-// acronym is its plural, as in KeyBundleIDs.
-func envName(key string) string {
-	r := []rune(key)
-	var b strings.Builder
-	for i, c := range r {
-		if c == '_' || c == '-' || c == '.' {
-			b.WriteByte('_')
-			continue
-		}
-
-		if i > 0 && unicode.IsUpper(c) && startsWord(r, i) {
-			b.WriteByte('_')
-		}
-
-		b.WriteRune(unicode.ToUpper(c))
+	// JSON is a subset of YAML, so the config is written as it was given, and it's up to the process how it parses it.
+	f, err := os.CreateTemp(dir, app+"-*.yaml")
+	if err != nil {
+		return "", fmt.Errorf("failed to create the config file: %w", err)
 	}
 
-	return b.String()
-}
-
-// startsWord reports whether the capital at r[i] begins a word: after a lowercase letter or a digit, or as the last
-// capital of an acronym before a lowercase word. A lone s after an acronym is its plural.
-func startsWord(r []rune, i int) bool {
-	prev := r[i-1]
-	if unicode.IsLower(prev) || unicode.IsDigit(prev) {
-		return true
+	if _, err = f.WriteString(configJSON); err != nil {
+		return "", errors.Join(fmt.Errorf("failed to write the config file: %w", err), f.Close(), os.Remove(f.Name()))
 	}
 
-	if !unicode.IsUpper(prev) || i+1 >= len(r) || !unicode.IsLower(r[i+1]) {
-		return false
+	if err = f.Close(); err != nil {
+		return "", errors.Join(fmt.Errorf("failed to write the config file: %w", err), os.Remove(f.Name()))
 	}
 
-	plural := r[i+1] == 's' && (i+2 == len(r) || !unicode.IsLower(r[i+2]))
-	return !plural
+	return f.Name(), nil
 }
