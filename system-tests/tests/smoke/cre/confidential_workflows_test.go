@@ -36,6 +36,10 @@ const (
 	// relative to the CRE environment directory.
 	confidentialWorkflowsConfigPath = "/configs/workflow-gateway-capabilities-don-confidential-workflows.toml"
 
+	// confidentialWorkflowsOffchainRegistryConfigPath is the same topology with the offchain registry gate
+	// on for the workflow DON: the capability launches from its payload entry, not a job spec.
+	confidentialWorkflowsOffchainRegistryConfigPath = "/configs/workflow-gateway-capabilities-don-confidential-workflows-offchain-registry.toml"
+
 	// confidentialWorkflowName is the on-chain workflow name.
 	confidentialWorkflowName = "confidential-workflows-e2e"
 
@@ -66,9 +70,20 @@ const (
 // disabled here: it needs a deployed report receiver, and the secret and HTTP
 // legs are what prove the relay and enclave routing work.
 func Test_CRE_V2_ConfidentialWorkflows_Relay(t *testing.T) {
+	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsConfigPath)
+}
+
+// Test_CRE_V2_ConfidentialWorkflows_Relay_OffchainRegistry runs the relay test on the topology where the
+// workflow DON's nodes launch the confidential-workflows capability from the offchain capabilities
+// registry payload (spec_config only), with no job spec.
+func Test_CRE_V2_ConfidentialWorkflows_Relay_OffchainRegistry(t *testing.T) {
+	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsOffchainRegistryConfigPath)
+}
+
+func executeConfidentialWorkflowsRelayTest(t *testing.T, configPath string) {
 	testLogger := framework.L
 
-	t.Run("Confidential Workflows Relay - "+topology, func(t *testing.T) {
+	t.Run("Confidential Workflows Relay - "+topology+" - "+configPath, func(t *testing.T) {
 		// Resolved first so the test skips before standing up anything when the
 		// confidential-compute checkout is not available.
 		ccRoot := confidentialComputeRoot(t)
@@ -76,7 +91,7 @@ func Test_CRE_V2_ConfidentialWorkflows_Relay(t *testing.T) {
 		fake := testhelpers.UseFakeEnclave()
 		testLogger.Info().Bool("fakeEnclaves", fake).Msg("Starting confidential workflows relay test")
 
-		tconf := t_helpers.GetTestConfig(t, confidentialWorkflowsConfigPath)
+		tconf := t_helpers.GetTestConfig(t, configPath)
 		t.Setenv("CTF_CONFIGS", tconf.EnvironmentConfigPath)
 
 		// 1. Stand up the host-side services the enclaves need to reach. Their

@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 
+	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	cre_jobs "github.com/smartcontractkit/chainlink/deployment/cre/jobs"
 	cre_jobs_ops "github.com/smartcontractkit/chainlink/deployment/cre/jobs/operations"
 	job_types "github.com/smartcontractkit/chainlink/deployment/cre/jobs/types"
@@ -81,6 +82,12 @@ func (o *ConfidentialWorkflows) PostEnvStartup(
 	creEnv *cre.Environment,
 ) error {
 	if !don.HasFlag(flag) {
+		return nil
+	}
+
+	// With the offchain registry gate on, the capability launches from the payload entry the environment
+	// delivers (see OffchainPayloadEntries), and the node rejects the job spec.
+	if don.OffchainRegistryGate {
 		return nil
 	}
 
@@ -171,5 +178,55 @@ func version(don *cre.DonMetadata) string {
 		}
 	}
 
+	return defaultVersion
+}
+
+// OffchainPayloadEntries returns the capability's payload entry for DONs whose nodes run with the offchain
+// registry gate on: the launch config the job spec carried, with the API key sealed to each worker node.
+func (o *ConfidentialWorkflows) OffchainPayloadEntries(
+	_ context.Context,
+	_ zerolog.Logger,
+	don *cre.Don,
+	_ *cre.Dons,
+	_ *cre.Environment,
+) (map[string]*capabilitiespb.CapabilityConfig, error) {
+	workerNodes, wErr := don.Workers()
+	if wErr != nil {
+		return nil, errors.Wrap(wErr, "failed to find worker nodes")
+	}
+
+	encryptedAPIKeys, eErr := confidentialcompute.EncryptedAPIKeys(workerNodes)
+	if eErr != nil {
+		return nil, eErr
+	}
+
+	specConfig, sErr := confidentialcompute.SpecConfig(encryptedAPIKeys)
+	if sErr != nil {
+		return nil, sErr
+	}
+
+	return map[string]*capabilitiespb.CapabilityConfig{
+		CapabilityID(donVersion(don)): {SpecConfig: specConfig},
+	}, nil
+}
+
+var _ cre.OffchainPayloadContributor = (*ConfidentialWorkflows)(nil)
+
+// CapabilityID returns the capability ID the capability registers under for a version.
+func CapabilityID(version string) string {
+	return flag + "@" + version
+}
+
+// donVersion is version for a running DON.
+func donVersion(don *cre.Don) string {
+	cfg, ok := don.GetCapabilityConfig(flag)
+	if !ok || cfg.Values == nil {
+		return defaultVersion
+	}
+	if v, found := cfg.Values[VersionConfigKey]; found {
+		if s, isString := v.(string); isString && s != "" {
+			return s
+		}
+	}
 	return defaultVersion
 }
