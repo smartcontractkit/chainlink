@@ -240,7 +240,7 @@ func TestEngine_ComputeUsageMeterRecord_ConfidentialRun(t *testing.T) {
 	}).Return(capabilities.CapabilityResponse{Payload: enclaveResp}, nil).Once()
 
 	conf, err := v2.NewConfidentialModule(capreg, &confidentialrelay.ExecutionHandlers{}, "https://example.com/binary.wasm", []byte("hash"),
-		cfg.WorkflowID, cfg.WorkflowOwner, cfg.WorkflowName.String(), cfg.WorkflowTag,
+		cfg.WorkflowID, cfg.WorkflowOwner, cfg.WorkflowName.String(), cfg.WorkflowTag, "", "",
 		func(context.Context, string) (string, error) { return "org-123", nil },
 		limits.NewGateLimiter(true), cfg.LocalLimiters.Settings, lggr)
 	require.NoError(t, err)

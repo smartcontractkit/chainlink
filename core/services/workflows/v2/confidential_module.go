@@ -17,6 +17,8 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
 	confworkflowtypes "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/actions/confidentialworkflow"
+	commonconfig "github.com/smartcontractkit/chainlink-common/pkg/config"
+	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/resourcemanager"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings"
@@ -25,6 +27,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/workflows/host"
 	sdkpb "github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/confidentialrelay"
+	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
 )
 
@@ -59,23 +62,25 @@ func ParseWorkflowAttributes(data []byte) (WorkflowAttributes, error) {
 // Instead of running WASM locally, it delegates execution to the
 // confidential-workflows capability via the CapabilitiesRegistry.
 type ConfidentialModule struct {
-	capRegistry       registry.CapabilitiesRegistry
-	binaryURL         string
-	binaryHash        []byte
-	workflowID        string
-	workflowOwner     string
-	workflowName      string
-	workflowTag       string
-	resolveOrgID      func(ctx context.Context, owner string) (string, error)
-	lggr              logger.Logger
-	requirements      sync.Map
-	restritions       sync.Map
-	infoOnce          sync.Once
-	provider          func(tee *sdkpb.Tee) bool
-	executionHandlers *confidentialrelay.ExecutionHandlers
-	enabledGate       limits.GateLimiter
-	metrics           *confidentialModuleMetrics
-	creSettingsGetter settings.Getter
+	capRegistry                   registry.CapabilitiesRegistry
+	binaryURL                     string
+	binaryHash                    []byte
+	workflowID                    string
+	workflowOwner                 string
+	workflowName                  string
+	workflowTag                   string
+	workflowRegistryAddress       string
+	workflowRegistryChainSelector string
+	resolveOrgID                  func(ctx context.Context, owner string) (string, error)
+	lggr                          logger.Logger
+	requirements                  sync.Map
+	restritions                   sync.Map
+	infoOnce                      sync.Once
+	provider                      func(tee *sdkpb.Tee) bool
+	executionHandlers             *confidentialrelay.ExecutionHandlers
+	enabledGate                   limits.GateLimiter
+	metrics                       *confidentialModuleMetrics
+	creSettingsGetter             settings.Getter
 }
 
 // errorTypeAttribute labels enclave execution failures with the failure's root
@@ -102,7 +107,7 @@ func (m *ConfidentialModule) ComputeResourceType() string {
 	return resourcemanager.ResourceTypeWorkflowConfidentialCompute
 }
 
-func NewConfidentialModule(capRegistry registry.CapabilitiesRegistry, executionHandlers *confidentialrelay.ExecutionHandlers, binaryURL string, binaryHash []byte, workflowID, workflowOwner, workflowName, workflowTag string, resolveOrgID func(ctx context.Context, owner string) (string, error), enabledGate limits.GateLimiter, creSettingsGetter settings.Getter, lggr logger.Logger) (*ConfidentialModule, error) {
+func NewConfidentialModule(capRegistry registry.CapabilitiesRegistry, executionHandlers *confidentialrelay.ExecutionHandlers, binaryURL string, binaryHash []byte, workflowID, workflowOwner, workflowName, workflowTag, workflowRegistryAddress, workflowRegistryChainSelector string, resolveOrgID func(ctx context.Context, owner string) (string, error), enabledGate limits.GateLimiter, creSettingsGetter settings.Getter, lggr logger.Logger) (*ConfidentialModule, error) {
 	if enabledGate == nil {
 		return nil, errors.New("enabledGate must not be nil")
 	}
@@ -114,19 +119,21 @@ func NewConfidentialModule(capRegistry registry.CapabilitiesRegistry, executionH
 		return nil, fmt.Errorf("failed to create confidential module metrics: %w", err)
 	}
 	return &ConfidentialModule{
-		capRegistry:       capRegistry,
-		executionHandlers: executionHandlers,
-		binaryURL:         binaryURL,
-		binaryHash:        binaryHash,
-		workflowID:        workflowID,
-		workflowOwner:     workflowOwner,
-		workflowName:      workflowName,
-		workflowTag:       workflowTag,
-		resolveOrgID:      resolveOrgID,
-		enabledGate:       enabledGate,
-		creSettingsGetter: creSettingsGetter,
-		lggr:              lggr,
-		metrics:           metrics,
+		capRegistry:                   capRegistry,
+		executionHandlers:             executionHandlers,
+		binaryURL:                     binaryURL,
+		binaryHash:                    binaryHash,
+		workflowID:                    workflowID,
+		workflowOwner:                 workflowOwner,
+		workflowName:                  workflowName,
+		workflowTag:                   workflowTag,
+		workflowRegistryAddress:       workflowRegistryAddress,
+		workflowRegistryChainSelector: workflowRegistryChainSelector,
+		resolveOrgID:                  resolveOrgID,
+		enabledGate:                   enabledGate,
+		creSettingsGetter:             creSettingsGetter,
+		lggr:                          lggr,
+		metrics:                       metrics,
 	}, nil
 }
 
@@ -184,7 +191,7 @@ func (m *ConfidentialModule) Execute(
 	capOutput := &confworkflowtypes.ConfidentialWorkflowResponse{}
 	// Time the enclave round-trip (node-measured, trusted) and count failures.
 	start := time.Now()
-	err := doRequest(ctx, m, workflowExecutionID, "Execute", capInput, capOutput, orgID)
+	err := doRequest(ctx, m, workflowExecutionID, "Execute", capInput, capOutput, orgID, m.eventMetadataActive(ctx, helper, orgID))
 	completed := time.Now()
 	m.metrics.executionDuration.Record(ctx, completed.Sub(start).Milliseconds(), m.metrics.attrs)
 	if err != nil {
@@ -206,7 +213,7 @@ func (m *ConfidentialModule) SetRestrictions(executionID string, restrictions *s
 func (m *ConfidentialModule) providedTees(ctx context.Context) []*sdkpb.TeeTypeAndRegions {
 	capOutput := &confworkflowtypes.ProvidedTeesResponse{}
 	// use an empty execution ID, it's not during an execution.
-	if err := doRequest(ctx, m, "", "ProvidedTees", &emptypb.Empty{}, capOutput, ""); err != nil {
+	if err := doRequest(ctx, m, "", "ProvidedTees", &emptypb.Empty{}, capOutput, "", false); err != nil {
 		m.lggr.Errorf("failed to get regions from confidential-workflows capability, assuming no supported regions: %v", err)
 		return []*sdkpb.TeeTypeAndRegions{}
 	}
@@ -231,6 +238,30 @@ func loadAndDelete[T any](m *sync.Map, key string) T {
 	return t
 }
 
+type executionTimestampProvider interface {
+	GetExecutionTimestamp() time.Time
+}
+
+// eventMetadataActive reports whether the execution timestamp is inside
+// FeatureConfidentialWorkflowEventMetadataActivePeriod.
+func (m *ConfidentialModule) eventMetadataActive(ctx context.Context, helper host.ExecutionHelper, orgID string) bool {
+	tp, ok := helper.(executionTimestampProvider)
+	if !ok {
+		return false
+	}
+	ts := tp.GetExecutionTimestamp()
+	if ts.IsZero() {
+		return false
+	}
+	ctx = contexts.WithCRE(ctx, contexts.CRE{Owner: m.workflowOwner, Workflow: m.workflowID, Org: orgID})
+	activePeriod, err := cresettings.Default.PerWorkflow.FeatureConfidentialWorkflowEventMetadataActivePeriod.GetOrDefault(ctx, m.creSettingsGetter)
+	if err != nil {
+		m.lggr.Warnw("failed to read FeatureConfidentialWorkflowEventMetadataActivePeriod setting, omitting workflow registry metadata", "err", err)
+		return false
+	}
+	return activePeriod.Contains(commonconfig.Timestamp(ts.Unix()))
+}
+
 func doRequest[I, O proto.Message](
 	ctx context.Context,
 	m *ConfidentialModule,
@@ -238,7 +269,8 @@ func doRequest[I, O proto.Message](
 	method string,
 	capInput I,
 	capOutput O,
-	orgID string) error {
+	orgID string,
+	includeEventMetadata bool) error {
 	payload, err := anypb.New(capInput)
 	if err != nil {
 		return fmt.Errorf("failed to marshal capability payload: %w", err)
@@ -258,6 +290,11 @@ func doRequest[I, O proto.Message](
 		WorkflowTag:         m.workflowTag,
 		WorkflowExecutionID: execID,
 		OrgID:               orgID,
+	}
+	if includeEventMetadata {
+		metadata.WorkflowRegistryAddress = m.workflowRegistryAddress
+		metadata.WorkflowRegistryChainSelector = m.workflowRegistryChainSelector
+		metadata.EngineVersion = platform.ValueWorkflowVersionV2
 	}
 	// When the WorkflowDonID binding gate is enabled, the remote executable
 	// capability server rejects requests whose RequestMetadata.WorkflowDonID

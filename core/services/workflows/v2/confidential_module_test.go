@@ -21,6 +21,8 @@ import (
 	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
 	confworkflowtypes "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/actions/confidentialworkflow"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/cresettings"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	regmocks "github.com/smartcontractkit/chainlink-common/pkg/types/core/mocks"
 	"github.com/smartcontractkit/chainlink-common/pkg/workflows/host"
@@ -29,12 +31,14 @@ import (
 	wfpb "github.com/smartcontractkit/chainlink-protos/workflows/go/v2"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/confidentialrelay"
 	capmocks "github.com/smartcontractkit/chainlink/v2/core/capabilities/mocks"
+	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/utils/matches"
 )
 
 // stubExecutionHelper implements host.ExecutionHelper for testing.
 type stubExecutionHelper struct {
-	executionID string
+	executionID        string
+	executionTimestamp time.Time
 }
 
 var _ host.ExecutionHelperWithRawSecrets = (*stubExecutionHelper)(nil)
@@ -58,10 +62,11 @@ func (s *stubExecutionHelper) GetOwner() string {
 	return ""
 }
 
-func (s *stubExecutionHelper) GetWorkflowExecutionID() string { return s.executionID }
-func (s *stubExecutionHelper) GetNodeTime() time.Time         { return time.Time{} }
-func (s *stubExecutionHelper) GetDONTime() (time.Time, error) { return time.Time{}, nil }
-func (s *stubExecutionHelper) EmitUserLog(string) error       { return nil }
+func (s *stubExecutionHelper) GetWorkflowExecutionID() string   { return s.executionID }
+func (s *stubExecutionHelper) GetExecutionTimestamp() time.Time { return s.executionTimestamp }
+func (s *stubExecutionHelper) GetNodeTime() time.Time           { return time.Time{} }
+func (s *stubExecutionHelper) GetDONTime() (time.Time, error)   { return time.Time{}, nil }
+func (s *stubExecutionHelper) EmitUserLog(string) error         { return nil }
 func (s *stubExecutionHelper) EmitUserMetric(context.Context, *wfpb.WorkflowUserMetric) error {
 	return nil
 }
@@ -910,9 +915,99 @@ func TestConfidentialModule_InterfaceMethods(t *testing.T) {
 	mod.Start()
 }
 
+func TestConfidentialModule_EventMetadataGate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	lggr := logger.Nop()
+	execReq := &sdkpb.ExecuteRequest{Config: []byte("test-config")}
+	confResp := &confworkflowtypes.ConfidentialWorkflowResponse{
+		SdkExecutionResult: &sdkpb.ExecutionResult{
+			Result: &sdkpb.ExecutionResult_Value{Value: valuespb.NewStringValue("out")},
+		},
+	}
+	respPayload, err := anypb.New(confResp)
+	require.NoError(t, err)
+
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	window := settings.TimeRange(start, end).DefaultValue.String()
+
+	for _, tc := range []struct {
+		name               string
+		activePeriod       string
+		executionTimestamp time.Time
+		populated          bool
+	}{
+		{name: "window inactive", executionTimestamp: start.Add(time.Hour)},
+		{name: "timestamp outside window", activePeriod: window, executionTimestamp: end.Add(time.Second)},
+		{name: "timestamp inside window", activePeriod: window, executionTimestamp: start.Add(time.Hour), populated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			capReg := regmocks.NewCapabilitiesRegistry(t)
+			execCap := capmocks.NewExecutableCapability(t)
+			capReg.EXPECT().GetExecutable(matches.AnyContext, confidentialWorkflowsCapabilityID).
+				Return(execCap, nil).Once()
+			execCap.EXPECT().Execute(matches.AnyContext, mock.MatchedBy(func(req capabilities.CapabilityRequest) bool {
+				if tc.populated {
+					return req.Metadata.WorkflowRegistryAddress == testWorkflowRegistryAddress &&
+						req.Metadata.WorkflowRegistryChainSelector == testWorkflowRegistryChainSelector &&
+						req.Metadata.EngineVersion == platform.ValueWorkflowVersionV2
+				}
+				return req.Metadata.WorkflowRegistryAddress == "" &&
+					req.Metadata.WorkflowRegistryChainSelector == "" &&
+					req.Metadata.EngineVersion == ""
+			})).Return(capabilities.CapabilityResponse{Payload: respPayload}, nil).Once()
+
+			mod := mustNewConfidentialModule(t,
+				capReg,
+				&confidentialrelay.ExecutionHandlers{},
+				"https://example.com/binary.wasm",
+				[]byte("fakehash"),
+				"wf-123",
+				"owner-abc",
+				"my-workflow",
+				"v1",
+				limits.NewGateLimiter(true),
+				lggr,
+			)
+			if tc.activePeriod != "" {
+				mod.creSettingsGetter = staticSettingsGetter{
+					key:   cresettings.Default.PerWorkflow.FeatureConfidentialWorkflowEventMetadataActivePeriod.GetKey(),
+					value: tc.activePeriod,
+				}
+			}
+
+			_, err := mod.Execute(ctx, execReq, &stubExecutionHelper{
+				executionID:        "exec-456",
+				executionTimestamp: tc.executionTimestamp,
+			})
+			require.NoError(t, err)
+		})
+	}
+}
+
+const (
+	testWorkflowRegistryAddress       = "0x0000000000000000000000000000000000000001"
+	testWorkflowRegistryChainSelector = "16015286601757825753"
+)
+
+type staticSettingsGetter struct {
+	key   string
+	value string
+}
+
+func (g staticSettingsGetter) GetScoped(_ context.Context, _ settings.Scope, key string) (string, error) {
+	if key == g.key {
+		return g.value, nil
+	}
+	return "", nil
+}
+
 func mustNewConfidentialModule(t *testing.T, capRegistry *regmocks.CapabilitiesRegistry, executionHandlers *confidentialrelay.ExecutionHandlers, binaryURL string, binaryHash []byte, workflowID, workflowOwner, workflowName, workflowTag string, enabledGate limits.GateLimiter, lggr logger.Logger) *ConfidentialModule {
 	t.Helper()
-	m, err := NewConfidentialModule(capRegistry, executionHandlers, binaryURL, binaryHash, workflowID, workflowOwner, workflowName, workflowTag, func(context.Context, string) (string, error) { return "org-test", nil }, enabledGate, nil, lggr)
+	m, err := NewConfidentialModule(capRegistry, executionHandlers, binaryURL, binaryHash, workflowID, workflowOwner, workflowName, workflowTag, testWorkflowRegistryAddress, testWorkflowRegistryChainSelector, func(context.Context, string) (string, error) { return "org-test", nil }, enabledGate, nil, lggr)
 	require.NoError(t, err)
 	t.Cleanup(m.Close)
 	return m
@@ -921,6 +1016,6 @@ func mustNewConfidentialModule(t *testing.T, capRegistry *regmocks.CapabilitiesR
 func TestNewConfidentialModule_NilGate(t *testing.T) {
 	t.Parallel()
 	capReg := regmocks.NewCapabilitiesRegistry(t)
-	_, err := NewConfidentialModule(capReg, &confidentialrelay.ExecutionHandlers{}, "", nil, "wf", "owner", "name", "tag", func(context.Context, string) (string, error) { return "org-test", nil }, nil, nil, logger.Test(t))
+	_, err := NewConfidentialModule(capReg, &confidentialrelay.ExecutionHandlers{}, "", nil, "wf", "owner", "name", "tag", "", "", func(context.Context, string) (string, error) { return "org-test", nil }, nil, nil, logger.Test(t))
 	require.Error(t, err)
 }
