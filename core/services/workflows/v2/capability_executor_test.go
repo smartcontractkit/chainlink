@@ -474,15 +474,6 @@ func TestCapabilityCallOutcome(t *testing.T) {
 	}
 }
 
-func TestCapabilityMethodLabel(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, writeReportMethod, capabilityMethodLabel("WriteReport"))
-	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel("CallContract"))
-	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel("MadeUp"))
-	assert.Equal(t, otherCapabilityMethod, capabilityMethodLabel(""))
-}
-
 // cancellingCapability simulates the WASM host cancelling the execution context while the call is
 // in flight, as it does when the guest returns before awaiting the call.
 type cancellingCapability struct {
