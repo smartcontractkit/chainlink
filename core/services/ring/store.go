@@ -61,6 +61,15 @@ func NewStore() *Store {
 	}
 }
 
+// bumpMappingVersion advances the mapping epoch and emits the matching
+// metrics; every mutator that bumps mappingVersion goes through here, keeping
+// the updates counter exactly aligned with the version gauge. Callers must
+// hold s.mu.
+func (s *Store) bumpMappingVersion() {
+	s.mappingVersion++
+	ringMetrics().RecordMappingUpdate(context.Background(), s.mappingVersion)
+}
+
 func (s *Store) updateHealthyShards() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,7 +143,7 @@ func (s *Store) SetShardForWorkflow(workflowID string, donID uint32) {
 		InTransition: inTransition,
 		UpdatedAt:    time.Now(),
 	}
-	s.mappingVersion++
+	s.bumpMappingVersion()
 
 	// Signal any waiting allocation requests
 	if waiters, ok := s.pendingAllocs[workflowID]; ok {
@@ -153,6 +162,14 @@ func (s *Store) SetRoutingState(state *ringpb.RoutingState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.currentState = state
+	// The routing state covers every shard the store currently routes to; the
+	// state itself carries only a shard count, so the target_shard identity
+	// comes from the store's healthy set.
+	stateVal := routingStateMetricValue(state)
+	m := ringMetrics()
+	for _, donID := range s.healthyShards {
+		m.RecordRoutingState(context.Background(), donID, stateVal)
+	}
 }
 
 func (s *Store) GetRoutingState() *ringpb.RoutingState {
@@ -292,7 +309,7 @@ func (s *Store) RegisterWorkflowsFromShard(donID uint32, workflowIDs []string) {
 			}
 		}
 	}
-	s.mappingVersion++
+	s.bumpMappingVersion()
 }
 
 // SyncRoutes atomically replaces the routing map with the authoritative set
@@ -331,7 +348,7 @@ func (s *Store) SyncRoutes(routes map[string]uint32) {
 		}
 	}
 
-	s.mappingVersion++
+	s.bumpMappingVersion()
 }
 
 func (s *Store) SubmitWorkflowsForAllocation(workflowIDs []string) (dropped int) {

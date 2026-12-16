@@ -416,7 +416,7 @@ func TestPlugin_getHealthyShards(t *testing.T) {
 				store:  NewStore(),
 				config: ocr3types.ReportingPluginConfig{F: tc.f},
 			}
-			got := plugin.getHealthyShards(tc.votes)
+			got := plugin.getHealthyShards(t.Context(), tc.votes)
 			require.Len(t, got, tc.want)
 		})
 	}
