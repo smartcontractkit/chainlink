@@ -70,6 +70,8 @@ const (
 // disabled here: it needs a deployed report receiver, and the secret and HTTP
 // legs are what prove the relay and enclave routing work.
 func Test_CRE_V2_ConfidentialWorkflows_Relay(t *testing.T) {
+	t.Parallel()
+
 	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsConfigPath)
 }
 
@@ -77,6 +79,8 @@ func Test_CRE_V2_ConfidentialWorkflows_Relay(t *testing.T) {
 // workflow DON's nodes launch the confidential-workflows capability from the offchain capabilities
 // registry payload (spec_config only), with no job spec.
 func Test_CRE_V2_ConfidentialWorkflows_Relay_OffchainRegistry(t *testing.T) {
+	t.Parallel()
+
 	executeConfidentialWorkflowsRelayTest(t, confidentialWorkflowsOffchainRegistryConfigPath)
 }
 
