@@ -148,9 +148,8 @@ func runSuiteScenario(t *testing.T, topology string, scenario suite_config.Suite
 				ExecuteVaultMixedAuthTest(t, fixture, jwtEnv)
 			})
 			t.Run("reshare_flags_read", func(t *testing.T) {
-				if parallelEnabled {
-					t.Parallel()
-				}
+				// Not parallel: this test applies CRE settings overrides, which mutate shared
+				// state and must run serially (see cresettings-override-README.md).
 				reshareEnv := fixture.TestEnv
 				if parallelEnabled {
 					reshareEnv = t_helpers.SetupTestEnvironmentWithPerTestKeys(t, fixture.TestEnv.TestConfig)
