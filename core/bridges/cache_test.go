@@ -286,13 +286,15 @@ func TestBridgeCache_ResponseFallbackReads(t *testing.T) {
 			Return([]byte("db"), time.Now(), nil).
 			WaitUntil(release)
 
+		// require must not run outside the test goroutine, so collect the
+		// results and check them after every caller returns.
+		responses := make([][]byte, callers)
+		errs := make([]error, callers)
 		var done sync.WaitGroup
-		for range callers {
+		for i := range callers {
 			done.Go(func() {
 				entered.Done()
-				response, err := cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
-				assert.NoError(t, err)
-				assert.Equal(t, []byte("db"), response)
+				responses[i], errs[i] = cache.GetCachedResponse(t.Context(), dotID, specID, time.Second)
 			})
 		}
 		entered.Wait()
@@ -301,6 +303,10 @@ func TestBridgeCache_ResponseFallbackReads(t *testing.T) {
 		close(release)
 		done.Wait()
 
+		for i := range callers {
+			require.NoError(t, errs[i])
+			assert.Equal(t, []byte("db"), responses[i])
+		}
 		mORM.AssertNumberOfCalls(t, "GetCachedResponseWithFinished", 1)
 	})
 }
