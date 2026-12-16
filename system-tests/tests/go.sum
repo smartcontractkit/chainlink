@@ -1860,8 +1860,8 @@ github.com/smartcontractkit/chainlink-confidential-compute v1.5.1 h1:HGImDmmE7xc
 github.com/smartcontractkit/chainlink-confidential-compute v1.5.1/go.mod h1:H9xIYbecFa9+J+oPaBhIZitHfHj0tBIBdNU4K9xV3Zw=
 github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20261207215549-e718e505610b h1:ppTBTULTsHdMVXnQ4so28NQBxRO26CjZZDTS27S6nFQ=
 github.com/smartcontractkit/chainlink-confidential-compute/tests/testhelpers v0.0.0-20261207215549-e718e505610b/go.mod h1:AnPvDzHSVPUo2A3vHpnlsksJXsgr/braAOrbNrMRwPY=
-github.com/smartcontractkit/chainlink-data-streams v1.1.9 h1:nIQ6LPXqBlLMbDZmMKLxWVvZ6YxVG9UdpPJDb8P4GMU=
-github.com/smartcontractkit/chainlink-data-streams v1.1.9/go.mod h1:ZCPdLp70yVG2yUmN4xAFsH+zpDd2IpTOJVUlf/PHTpo=
+github.com/smartcontractkit/chainlink-data-streams v1.2.0 h1:P7R+Yu3UjrPjmHY8zh3OK1X3AA3DRGoiGmJnRAwgMu8=
+github.com/smartcontractkit/chainlink-data-streams v1.2.0/go.mod h1:tOlRqX8S27VWEDkXToV1odeip75+nYgKAiXbA1L1rRc=
 github.com/smartcontractkit/chainlink-deployments-framework v0.126.0 h1:6ZZDfkbICoqDZtLnY5VlYxh27Dldeh8UmpIkW/FXQfo=
 github.com/smartcontractkit/chainlink-deployments-framework v0.126.0/go.mod h1:2CdkjRJmRt5WX3GE7ztY7NmQWtIjtaH5c/gcSjqfy5E=
 github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261209174038-be422c5c7ba5 h1:nBCl2QZ1VvZJxoBSsIu7U22hfKMa8lA8JDC4ZCYxus4=
