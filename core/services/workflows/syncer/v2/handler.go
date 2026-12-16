@@ -226,7 +226,7 @@ func WithSpecMeter(sm *SpecMeter) func(*eventHandler) {
 }
 
 // WithStateMeter supplies the StateMeter that emits per-workflow registry
-// state facts (the WORKFLOW_STATE action).
+// state facts (the STATE_UPDATE action).
 func WithStateMeter(sm *StateMeter) func(*eventHandler) {
 	return func(e *eventHandler) {
 		e.stateMeter = sm
