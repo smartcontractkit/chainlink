@@ -12,6 +12,7 @@ import (
 
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	cldf "github.com/smartcontractkit/chainlink-deployments-framework/deployment"
+	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
 
 	solanaMCMS "github.com/smartcontractkit/chainlink/deployment/common/changeset/solana/mcms"
 	"github.com/smartcontractkit/chainlink/deployment/helpers"
@@ -105,16 +106,38 @@ func (DeploySolanaMCMS) Apply(env cldf.Environment, cfg DeploySolanaMCMSConfig) 
 	qualifier := cfg.Qualifier()
 	mcmsCfg.Qualifier = &qualifier
 
+	// Deploy against a view of this stack alone, so an existing stack under another profile on the
+	// same chain is not mistaken for this one. The programs are shared and reused if present.
+	scoped, err := stackEnv(env, map[uint64]string{cfg.ChainSelector: qualifier})
+	if err != nil {
+		return out, err
+	}
+	// Use a fresh reporter: a second stack initializes its access controller accounts with the same
+	// operation inputs as the first, and a shared reporter would return the first stack's reports
+	// instead of creating new accounts.
+	reporter := operations.NewMemoryReporter()
+	scoped.OperationsBundle = operations.NewBundle(env.GetContext, env.Logger, reporter)
+
 	outDS := datastore.NewMemoryDataStore()
-	if _, err := solanaMCMS.DeployMCMSWithTimelockProgramsSolanaV2(env, outDS, chain, mcmsCfg); err != nil {
+	if _, err := solanaMCMS.DeployMCMSWithTimelockProgramsSolanaV2(scoped, outDS, chain, mcmsCfg); err != nil {
 		return out, fmt.Errorf("failed to deploy MCMS with timelock on solana: %w", err)
+	}
+
+	if err := copyProgramRefs(scoped, outDS, cfg.ChainSelector, qualifier); err != nil {
+		return out, err
 	}
 
 	if err := tagMCMSAddresses(outDS, cfg); err != nil {
 		return out, err
 	}
 
+	reports, err := reporter.GetReports()
+	if err != nil {
+		return out, fmt.Errorf("failed to read MCMS deploy reports: %w", err)
+	}
+
 	out.DataStore = outDS
+	out.Reports = reports
 	return out, nil
 }
 
