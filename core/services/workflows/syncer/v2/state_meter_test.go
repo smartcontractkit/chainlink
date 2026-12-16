@@ -42,7 +42,7 @@ func TestStateMeter_EmitLevel(t *testing.T) {
 	sm.EmitLevel(t.Context(), "wf-1", hexOwner([]byte{0xab}), 1700000000, 1)
 	records := emitter.Records()
 	require.Len(t, records, 1)
-	assert.Equal(t, meteringpb.MeterAction_METER_ACTION_WORKFLOW_STATE, records[0].GetAction())
+	assert.Equal(t, meteringpb.MeterAction_METER_ACTION_STATE_UPDATE, records[0].GetAction())
 	require.Len(t, records[0].GetUtilizations(), 1)
 	u := records[0].GetUtilizations()[0]
 	assert.Equal(t, "operations", u.GetResourceType())
@@ -78,7 +78,7 @@ func TestStateMeter_EmitDeleted(t *testing.T) {
 	sm.EmitDeleted(t.Context(), "wf-1")
 	records := emitter.Records()
 	require.Len(t, records, 2)
-	assert.Equal(t, meteringpb.MeterAction_METER_ACTION_WORKFLOW_STATE, records[1].GetAction())
+	assert.Equal(t, meteringpb.MeterAction_METER_ACTION_STATE_UPDATE, records[1].GetAction())
 	assert.Regexp(t, `^wf-state\|0\|wf-1\|1700000000\|\d+$`, records[1].GetUtilizations()[0].GetEventId())
 
 	// Already released: no second emit.

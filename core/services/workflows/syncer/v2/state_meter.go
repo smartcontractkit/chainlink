@@ -73,7 +73,7 @@ func (r *realStateTicker) C() <-chan time.Time { return r.t.C }
 func (r *realStateTicker) Stop() { r.t.Stop() }
 
 // StateMeter emits per-workflow registry state facts
-// (METER_ACTION_WORKFLOW_STATE) on the syncer's behalf: the workflow's
+// (METER_ACTION_STATE_UPDATE) on the syncer's behalf: the workflow's
 // observed level (1 active / 0 paused or deleted), stamped with the node's
 // observation time. Emission is driven by registry events plus a full
 // re-emit every reemitInterval so a lost record self-heals.
