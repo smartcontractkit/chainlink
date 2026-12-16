@@ -38,7 +38,7 @@ plugins:
 
   stellar:
     - moduleURI: "github.com/smartcontractkit/chainlink-stellar/relayer"
-      gitRef: "b0c194ffac3f229af7da9195d0ff87f82fdaffb3"
+      gitRef: "29bec4d1f680ca7ee79f5adf8fd4f13c66e302f6"
       installPath: "./cmd/chainlink-stellar"
 
   streams:
