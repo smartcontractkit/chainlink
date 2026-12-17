@@ -132,6 +132,11 @@ func NewStateMeter(
 }
 
 func (sm *StateMeter) start(ctx context.Context) error {
+	// Without persistence a deleted workflow's level-0 fact emits once and a
+	// lost record never self-heals — the re-emit has nothing to read from.
+	if sm.persist == nil || sm.tombstones == nil {
+		sm.eng.Warnw("state meter persistence not wired: deleted workflows will not self-heal")
+	}
 	go sm.reemitLoop(ctx)
 	return nil
 }
