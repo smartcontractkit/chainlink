@@ -70,10 +70,12 @@ func (w *workflowRegistry) reconcileTick(ctx context.Context, don capabilities.D
 
 	views := make([]sourceView, 0, len(w.workflowSources))
 	for _, source := range w.workflowSources {
-		view := w.fetchSource(ctx, source, don)
+		views = append(views, w.fetchSource(ctx, source, don))
+	}
+	w.applyShard(ctx, views)
+	for _, view := range views {
 		res.Fetched += len(view.Registry)
 		res.Healthy = res.Healthy && view.Healthy
-		views = append(views, view)
 	}
 
 	pr := plan(planInput{
@@ -98,8 +100,8 @@ func (w *workflowRegistry) reconcileTick(ctx context.Context, don capabilities.D
 	return res
 }
 
-// fetchSource lists metadata and applies the shard filter. A source that is not Healthy
-// plans nothing this tick, so none of its engines are deleted.
+// fetchSource lists metadata. A source that is not Healthy plans nothing this tick, so none
+// of its engines are deleted. Desired starts as the full listing; applyShard narrows it.
 func (w *workflowRegistry) fetchSource(ctx context.Context, source WorkflowMetadataSource, don capabilities.DON) sourceView {
 	view := sourceView{Name: source.Name(), Identifier: source.SourceIdentifier()}
 	start := time.Now()
@@ -117,18 +119,56 @@ func (w *workflowRegistry) fetchSource(ctx context.Context, source WorkflowMetad
 	view.Head = toLocalHead(head)
 	view.Registry = workflows
 	view.Desired = workflows
-	if w.shardingEnabled {
-		view.Desired, err = w.filterWorkflowsByShard(ctx, workflows)
-		if err != nil {
-			w.lggr.Errorw("failed to filter workflows by shard, skipping reconciliation for this source",
-				"err", err, "source", view.Name)
-			return view
-		}
-		w.lggr.Debugw("filtered workflows by shard",
-			"total", len(workflows), "filtered", len(view.Desired), "donID", w.myDonID, "source", view.Name)
-	}
 	view.Healthy = true
 	return view
+}
+
+// applyShard narrows Desired to the workflows this node owns, resolving every healthy
+// source against one shard mapping so that all sources are planned against the same view.
+// If the mapping is unavailable no source can be planned, so all of them become unhealthy.
+func (w *workflowRegistry) applyShard(ctx context.Context, views []sourceView) {
+	if !w.shardingEnabled {
+		return
+	}
+	seen := make(map[wftypes.WorkflowID]struct{})
+	var all []WorkflowMetadataView
+	for _, v := range views {
+		if !v.Healthy {
+			continue
+		}
+		for _, wf := range v.Registry {
+			if _, ok := seen[wf.WorkflowID]; !ok {
+				seen[wf.WorkflowID] = struct{}{}
+				all = append(all, wf)
+			}
+		}
+	}
+	owned, err := w.filterWorkflowsByShard(ctx, all)
+	if err != nil {
+		w.lggr.Errorw("failed to filter workflows by shard, skipping reconciliation for all sources", "err", err)
+		for i := range views {
+			views[i].Healthy = false
+		}
+		return
+	}
+	mine := make(map[wftypes.WorkflowID]struct{}, len(owned))
+	for _, wf := range owned {
+		mine[wf.WorkflowID] = struct{}{}
+	}
+	for i := range views {
+		if !views[i].Healthy {
+			continue
+		}
+		desired := make([]WorkflowMetadataView, 0, len(views[i].Registry))
+		for _, wf := range views[i].Registry {
+			if _, ok := mine[wf.WorkflowID]; ok {
+				desired = append(desired, wf)
+			}
+		}
+		views[i].Desired = desired
+		w.lggr.Debugw("filtered workflows by shard",
+			"total", len(views[i].Registry), "filtered", len(desired), "donID", w.myDonID, "source", views[i].Name)
+	}
 }
 
 // listPersisted returns the persisted spec IDs, or nil when orphan reconciliation must be

@@ -2683,3 +2683,75 @@ func Test_syncLoop_EventCause(t *testing.T) {
 		assert.False(t, ok, "engine for %s should not run on this shard", id.Hex())
 	}
 }
+
+func Test_applyShard(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	wf1 := wfTypes.WorkflowID([32]byte{1})
+	wf2 := wfTypes.WorkflowID([32]byte{2})
+	wf3 := wfTypes.WorkflowID([32]byte{3})
+	newView := func(name string, healthy bool, wfs ...wfTypes.WorkflowID) sourceView {
+		v := sourceView{Name: name, Identifier: name, Healthy: healthy}
+		for _, id := range wfs {
+			v.Registry = append(v.Registry, WorkflowMetadataView{WorkflowID: id})
+		}
+		v.Desired = v.Registry
+		return v
+	}
+	newReg := func(t *testing.T, client shardorchestrator.ClientInterface) *workflowRegistry {
+		return &workflowRegistry{
+			lggr:            logger.TestLogger(t),
+			shardResolver:   shardownership.NewRingOCRShardResolver(client, logger.TestLogger(t)),
+			myDonID:         1,
+			shardingEnabled: true,
+		}
+	}
+
+	t.Run("narrows each source to the workflows this node owns", func(t *testing.T) {
+		t.Parallel()
+		wr := newReg(t, &mockShardMappingClient{mappings: map[string]uint32{wf1.Hex(): 1, wf2.Hex(): 0, wf3.Hex(): 1}})
+		views := []sourceView{newView("a", true, wf1, wf2), newView("b", true, wf1, wf3)}
+
+		wr.applyShard(ctx, views)
+
+		require.Len(t, views[0].Registry, 2)
+		require.Len(t, views[0].Desired, 1)
+		require.Equal(t, wf1, views[0].Desired[0].WorkflowID)
+		require.Len(t, views[1].Desired, 2)
+		require.True(t, views[0].Healthy)
+		require.True(t, views[1].Healthy)
+	})
+
+	t.Run("unhealthy sources are left alone", func(t *testing.T) {
+		t.Parallel()
+		wr := newReg(t, &mockShardMappingClient{mappings: map[string]uint32{wf1.Hex(): 0}})
+		views := []sourceView{newView("a", false)}
+
+		wr.applyShard(ctx, views)
+
+		require.False(t, views[0].Healthy)
+		require.Empty(t, views[0].Desired)
+	})
+
+	t.Run("mapping failure marks every source unhealthy", func(t *testing.T) {
+		t.Parallel()
+		wr := newReg(t, &failingShardMappingClient{})
+		views := []sourceView{newView("a", true, wf1), newView("b", true, wf2)}
+
+		wr.applyShard(ctx, views)
+
+		require.False(t, views[0].Healthy)
+		require.False(t, views[1].Healthy)
+	})
+
+	t.Run("sharding disabled keeps the full listing", func(t *testing.T) {
+		t.Parallel()
+		wr := newReg(t, &mockShardMappingClient{})
+		wr.shardingEnabled = false
+		views := []sourceView{newView("a", true, wf1)}
+
+		wr.applyShard(ctx, views)
+
+		require.Len(t, views[0].Desired, 1)
+	})
+}
