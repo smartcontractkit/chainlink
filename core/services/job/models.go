@@ -820,8 +820,11 @@ const (
 type WorkflowSpecStatus string
 
 const (
-	WorkflowSpecStatusActive  WorkflowSpecStatus = "active"
-	WorkflowSpecStatusPaused  WorkflowSpecStatus = "paused"
+	WorkflowSpecStatusActive WorkflowSpecStatus = "active"
+	WorkflowSpecStatusPaused WorkflowSpecStatus = "paused"
+	// WorkflowSpecStatusDeleted marks a soft-deleted tombstone row, kept
+	// briefly so the workflow's level-0 state fact keeps being re-emitted.
+	WorkflowSpecStatusDeleted WorkflowSpecStatus = "deleted"
 	WorkflowSpecStatusDefault WorkflowSpecStatus = ""
 )
 
@@ -850,6 +853,9 @@ type WorkflowSpec struct {
 	// StorageBytes is the workflow + config size in bytes. Set at registration
 	// and not cleared by pausing the workflow
 	StorageBytes int64 `toml:"-" db:"storage_bytes"`
+	// StateT is the unix-seconds time of the last state fact emitted for this
+	// workflow (0 = none); a deleted tombstone re-emits level 0 with it.
+	StateT int64 `toml:"-" db:"state_t"`
 	// TriggerSubscriptions caches the marshaled sdkpb.TriggerSubscriptionRequest
 	// values, so future engine starts can skip re-executing the binary to get them.
 	TriggerSubscriptions []byte `toml:"-" db:"trigger_subscriptions"`
