@@ -160,11 +160,9 @@ func NewShardFailoverManager(cfg ShardFailoverManagerConfig) *ShardFailoverManag
 	} else {
 		m.autoExecCounter = autoExecCounter
 	}
-	m.Service, m.eng = services.Config{
-		Name:  "ShardFailoverManager",
-		Start: m.start,
-		Close: m.close,
-	}.NewServiceEngine(cfg.Logger)
+	m.Service, m.eng = services.NewEngine("ShardFailoverManager", cfg.Logger)
+	m.eng.OnStart(m.start)
+	m.eng.OnClose(m.close)
 	return m
 }
 

@@ -85,10 +85,8 @@ func NewHeartbeat(cfg HeartbeatConfig, opts ...HeartbeatOpt) Heartbeat {
 		opt(&h)
 	}
 
-	h.Service, h.eng = commonservices.Config{
-		Name:  "Heartbeat",
-		Start: h.start,
-	}.NewServiceEngine(cfg.Lggr)
+	h.Service, h.eng = commonservices.NewEngine("Heartbeat", cfg.Lggr)
+	h.eng.OnStart(h.start)
 	return h
 }
 

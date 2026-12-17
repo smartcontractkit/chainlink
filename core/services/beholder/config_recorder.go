@@ -21,10 +21,8 @@ func NewConfigRecorder(lggr logger.Logger, interval time.Duration) *ConfigRecord
 	cr := &ConfigRecorder{
 		interval: interval,
 	}
-	cr.Service, cr.eng = services.Config{
-		Name:  "BeholderConfigRecorder",
-		Start: cr.start,
-	}.NewServiceEngine(lggr)
+	cr.Service, cr.eng = services.NewEngine("BeholderConfigRecorder", lggr)
+	cr.eng.OnStart(cr.start)
 	return cr
 }
 

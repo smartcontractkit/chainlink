@@ -245,11 +245,9 @@ func NewHandler(capRegistry registry.CapabilitiesRegistry, executionHandlers *Ex
 		responseMemo:      cache.New(memoTTL, memoCleanup),
 		pendingRequests:   cache.New(memoTTL, memoCleanup),
 	}
-	h.Service, h.eng = services.Config{
-		Name:  HandlerName,
-		Start: h.start,
-		Close: h.close,
-	}.NewServiceEngine(lggr)
+	h.Service, h.eng = services.NewEngine(HandlerName, lggr)
+	h.eng.OnStart(h.start)
+	h.eng.OnClose(h.close)
 	return h, nil
 }
 

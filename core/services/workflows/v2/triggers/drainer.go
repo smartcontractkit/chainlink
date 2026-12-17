@@ -85,10 +85,8 @@ func NewDrainer(queue Queue, interval limits.BoundLimiter[time.Duration], hooks 
 		metrics:  metrics,
 		lggr:     logger.Named(lggr, "TriggerQueueDrainer"),
 	}
-	d.Service, d.eng = services.Config{
-		Name:  "TriggerQueueDrainer",
-		Start: d.start,
-	}.NewServiceEngine(d.lggr)
+	d.Service, d.eng = services.NewEngine("TriggerQueueDrainer", d.lggr)
+	d.eng.OnStart(d.start)
 	return d
 }
 

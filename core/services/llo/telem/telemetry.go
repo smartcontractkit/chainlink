@@ -107,30 +107,28 @@ func newTelemeter(params TelemeterParams) *telemeter {
 		// large observations are split.
 		t.chAttributedObservationTelemetry = make(chan *lloprotocol.LLOAttributedObservationTelemetry, 1000)
 	}
-	t.Service, t.eng = services.Config{
-		Name:  "LLOTelemeterService",
-		Start: t.start,
-		Close: func() error {
-			// Enforce that nothing is transmitted after the service is closed
-			// Doing so is a programming error
-			close(t.chch)
-			if t.chTelemetryPipeline != nil {
-				close(t.chTelemetryPipeline)
-			}
-			if t.chOutcomeTelemetry != nil {
-				close(t.chOutcomeTelemetry)
-			}
-			if t.chReportTelemetry != nil {
-				close(t.chReportTelemetry)
-			}
-			if t.chAttributedObservationTelemetry != nil {
-				close(t.chAttributedObservationTelemetry)
-			}
+	t.Service, t.eng = services.NewEngine("LLOTelemeterService", params.Logger)
+	t.eng.OnStart(t.start)
+	t.eng.OnClose(func() error {
+		// Enforce that nothing is transmitted after the service is closed
+		// Doing so is a programming error
+		close(t.chch)
+		if t.chTelemetryPipeline != nil {
+			close(t.chTelemetryPipeline)
+		}
+		if t.chOutcomeTelemetry != nil {
+			close(t.chOutcomeTelemetry)
+		}
+		if t.chReportTelemetry != nil {
+			close(t.chReportTelemetry)
+		}
+		if t.chAttributedObservationTelemetry != nil {
+			close(t.chAttributedObservationTelemetry)
+		}
 
-			close(t.chTransmissionSeqNr)
-			return nil
-		},
-	}.NewServiceEngine(params.Logger)
+		close(t.chTransmissionSeqNr)
+		return nil
+	})
 
 	return t
 }

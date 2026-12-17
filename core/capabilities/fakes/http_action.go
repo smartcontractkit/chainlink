@@ -51,9 +51,7 @@ func NewDirectHTTPAction(lggr logger.Logger) *DirectHTTPAction {
 		lggr: lggr,
 	}
 
-	fc.Service, fc.eng = services.Config{
-		Name: "directHttpAction",
-	}.NewServiceEngine(lggr)
+	fc.Service, fc.eng = services.NewEngine("directHttpAction", lggr)
 	return fc
 }
 

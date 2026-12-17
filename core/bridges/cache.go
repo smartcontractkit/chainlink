@@ -46,10 +46,8 @@ func NewCache(base ORM, lggr logger.Logger, upsertInterval time.Duration) *Cache
 		interval:             upsertInterval,
 		bridgeLastValueCache: make(map[string]BridgeResponse),
 	}
-	c.Service, c.eng = services.Config{
-		Name:  CacheServiceName,
-		Start: c.start,
-	}.NewServiceEngine(lggr)
+	c.Service, c.eng = services.NewEngine(CacheServiceName, lggr)
+	c.eng.OnStart(c.start)
 	return c
 }
 

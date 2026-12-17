@@ -84,11 +84,9 @@ func NewTelemetryIngressBatchClient(url *url.URL, serverPubKeyHex string, csaKey
 		workers:           make(map[string]*telemetryIngressBatchWorker),
 		useUniConn:        useUniconn,
 	}
-	c.Service, c.eng = services.Config{
-		Name:  "TelemetryIngressBatchClient",
-		Start: c.start,
-		Close: c.close,
-	}.NewServiceEngine(lggr)
+	c.Service, c.eng = services.NewEngine("TelemetryIngressBatchClient", lggr)
+	c.eng.OnStart(c.start)
+	c.eng.OnClose(c.close)
 
 	return c
 }
