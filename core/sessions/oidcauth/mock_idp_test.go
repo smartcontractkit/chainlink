@@ -19,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
 	"github.com/smartcontractkit/chainlink/v2/core/logger/audit"
 )
@@ -181,6 +182,7 @@ func newAuthenticatorForIDP(t *testing.T, idp *mockIDP, ds sqlutil.DataSource) *
 		lggr:         logger.TestSugared(t),
 		auditLogger:  &audit.AuditLoggerService{},
 		deviceFlows:  newDeviceFlowStore(),
+		stopCh:       make(services.StopChan),
 	}
 	// Stop any device-flow poller before the IdP server and the test logger
 	// go away (cleanups run last-in first-out).

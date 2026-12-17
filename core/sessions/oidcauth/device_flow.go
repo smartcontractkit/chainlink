@@ -443,12 +443,16 @@ func (oi *oidcAuthenticator) handleDeviceStart(c *gin.Context) {
 	// and cut short if the CLI stops polling or the node shuts down. The
 	// first provider poll waits one interval, so the started event below is
 	// still recorded before any result.
-	if !oi.bg.goCtx(func(ctx context.Context) { oi.pollDeviceToken(ctx, handle, state, da) }) {
+	if err := oi.wg.TryAdd(1); err != nil {
 		_ = removeDeviceFlow(c.Request.Context(), oi.ds, handle)
 		oi.deviceFlows.remove(handle)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errDeviceFlowShutdown.Error()})
 		return
 	}
+	go func() {
+		defer oi.wg.Done()
+		oi.pollDeviceToken(handle, state, da)
+	}()
 
 	oi.audit(audit.AuthDeviceFlowStarted, map[string]any{
 		"method":      "device_flow",
@@ -478,34 +482,26 @@ func (oi *oidcAuthenticator) audit(event audit.EventID, data map[string]any) {
 // pollDeviceToken runs the blocking provider poll for one flow and records the
 // terminal result. On success it verifies the id_token and creates a session
 // through the same issueSessionFromIDToken path the browser flow uses.
-// Cancelling parent (node shutdown) ends the poll.
-func (oi *oidcAuthenticator) pollDeviceToken(parent context.Context, handle string, state *deviceFlowState, da *oauth2.DeviceAuthResponse) {
+func (oi *oidcAuthenticator) pollDeviceToken(handle string, state *deviceFlowState, da *oauth2.DeviceAuthResponse) {
+	ctx, cancel := oi.stopCh.CtxCancel(context.WithDeadline(context.Background(), state.getExpiresAt()))
 	// Free this replica's slot however the flow ends.
 	defer oi.deviceFlows.remove(handle)
-	ctx, cancel := context.WithDeadline(parent, state.getExpiresAt())
 
-	// The watcher is joined before returning so it cannot log after the
-	// poller, and so after its owner, is gone.
+	// Wait for the watcher so it cannot log after the poller returns.
+	var watcher sync.WaitGroup
+	defer watcher.Wait()
+	defer cancel()
 	abandoned := make(chan struct{})
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		oi.watchDeviceFlow(ctx, handle, cancel, abandoned)
-	}()
-	defer func() {
-		cancel()
-		<-watchDone
-	}()
+	watcher.Go(func() { oi.watchDeviceFlow(ctx, handle, cancel, abandoned) })
 
 	token, err := oi.oauth2Config.DeviceAccessToken(ctx, da)
 	if err != nil {
 		select {
 		case <-abandoned:
 			err = errDeviceFlowAbandoned
+		case <-oi.stopCh:
+			err = errDeviceFlowShutdown
 		default:
-			if parent.Err() != nil {
-				err = errDeviceFlowShutdown
-			}
 		}
 		oi.finishDeviceFlow(state, handle, "", "", "", err)
 		return

@@ -1117,16 +1117,18 @@ func (app *Node) stop() (err error) {
 		}()
 		app.logger.Info("Gracefully exiting...")
 
+		// Before the services: device-login pollers still write audit events.
+		if c, ok := app.authenticationProvider.(io.Closer); ok {
+			app.logger.Debug("Closing authentication provider...")
+			err = stderrors.Join(err, c.Close())
+		}
+
 		// Stop services in the reverse order from which they were started
 		for _, service := range slices.Backward(app.srvcs) {
 			app.logger.Debugw("Closing service...", "name", service.Name())
 			err = stderrors.Join(err, service.Close())
 		}
 
-		if c, ok := app.authenticationProvider.(io.Closer); ok {
-			app.logger.Debug("Closing authentication provider...")
-			err = stderrors.Join(err, c.Close())
-		}
 		app.logger.Debug("Stopping SessionReaper...")
 		err = stderrors.Join(err, app.SessionReaper.Stop())
 		app.logger.Debug("Closing HealthChecker...")

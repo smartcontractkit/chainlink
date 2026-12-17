@@ -29,6 +29,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil"
 	"github.com/smartcontractkit/chainlink-common/pkg/utils/mathutil"
 	"github.com/smartcontractkit/chainlink/v2/core/auth"
@@ -73,13 +74,18 @@ type oidcAuthenticator struct {
 	// refusalLog throttles warnings for refused pre-auth requests. The zero
 	// value is ready to use.
 	refusalLog logThrottle
-	// bg tracks the device-flow pollers so Close can stop and wait for them.
-	bg backgroundGroup
+	// stopCh cancels the device-flow pollers, and wg waits for them on Close.
+	stopCh    services.StopChan
+	wg        services.WaitGroup
+	closeOnce sync.Once
 }
 
 // Close stops the device-flow pollers and waits for them to return.
 func (oi *oidcAuthenticator) Close() error {
-	oi.bg.close()
+	oi.closeOnce.Do(func() {
+		close(oi.stopCh)
+		oi.wg.Wait()
+	})
 	return nil
 }
 
@@ -218,6 +224,7 @@ func NewOIDCAuthenticator(
 		deviceFlows:   newDeviceFlowStore(),
 		clients:       clientResolver{trustedProxies: trustedProxies},
 		deviceAllowed: deviceAllowed,
+		stopCh:        make(services.StopChan),
 	}
 	if len(deviceAllowed) == 0 {
 		oidcAuth.lggr.Infof("OIDC CLI device login is off: WebServer.OIDC.DeviceFlowAllowedCIDRs is empty")
