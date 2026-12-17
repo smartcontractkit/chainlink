@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -10,6 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// hexOwner formats a raw workflow owner the way the syncer's emit callers do.
+func hexOwner(owner []byte) string {
+	return hex.EncodeToString(owner)
+}
 
 // fakeStateTicker is a test-driven stateTicker: the re-emit loop's tick fires
 // only when the test calls tick().
