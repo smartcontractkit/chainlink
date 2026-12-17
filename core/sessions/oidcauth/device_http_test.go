@@ -234,6 +234,31 @@ func TestDeviceRoutes_AbandonedFlowStopsProviderPolling(t *testing.T) {
 	assert.Equal(t, calls, h.idp.tokenCalls.Load(), "no provider calls after abandonment")
 }
 
+// TestDeviceRoutes_CloseStopsPoller: Close ends a pending provider poll and
+// waits for it, and the node refuses new device flows after that.
+func TestDeviceRoutes_CloseStopsPoller(t *testing.T) {
+	t.Parallel()
+	h := newRouterHarness(t)
+	h.idp.pending.Store(true)
+
+	sr := h.start("10.8.1.1")
+	require.True(t, h.oi.deviceFlows.contains(sr.DeviceHandle))
+
+	require.NoError(t, h.oi.Close())
+	assert.False(t, h.oi.deviceFlows.contains(sr.DeviceHandle), "Close must wait for the poller to free its slot")
+	failed, ok := h.audit.find(audit.AuthLoginFailedDevice)
+	require.True(t, ok)
+	assert.Equal(t, "failed", failed["reason"])
+
+	w := h.do(http.MethodPost, "/oidc-device/start", "10.8.1.1", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+
+	// The refused start left nothing behind.
+	var n int
+	require.NoError(t, h.oi.ds.GetContext(t.Context(), &n, `SELECT count(*) FROM oidc_device_flows WHERE NOT done`))
+	assert.Equal(t, 0, n)
+}
+
 // TestLoginRoutes_PlainHTTPGuard: every OIDC login route, not only the device
 // routes, refuses plain http unless TLS ended at a trusted proxy that says so.
 func TestLoginRoutes_PlainHTTPGuard(t *testing.T) {

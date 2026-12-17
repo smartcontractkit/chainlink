@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -1115,6 +1116,12 @@ func (app *Node) stop() (err error) {
 			}
 		}()
 		app.logger.Info("Gracefully exiting...")
+
+		// Before the services: device-login pollers still write audit events.
+		if c, ok := app.authenticationProvider.(io.Closer); ok {
+			app.logger.Debug("Closing authentication provider...")
+			err = stderrors.Join(err, c.Close())
+		}
 
 		// Stop services in the reverse order from which they were started
 		for _, service := range slices.Backward(app.srvcs) {
