@@ -2,7 +2,6 @@ package v2
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"strconv"
 	"sync"
@@ -355,11 +354,6 @@ func (sm *StateMeter) emit(ctx context.Context, workflowID string, o observedSta
 			OrgID:        orgID,
 		},
 	)
-}
-
-// hexOwner formats a raw workflow owner the way EmitSpecDelta's callers do.
-func hexOwner(owner []byte) string {
-	return hex.EncodeToString(owner)
 }
 
 // levelFromStatus maps the registry's workflow status to its emitted level.
