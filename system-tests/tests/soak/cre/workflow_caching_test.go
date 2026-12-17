@@ -112,16 +112,8 @@ func Test_V2_CRE_CacheSoak(t *testing.T) {
 
 	// Nothing reads the sink channels during the soak. Without draining, Publish blocks
 	// once they fill up and the test process leaks memory until the host runs out.
-	go func() {
-		for {
-			select {
-			case <-userLogsCh:
-			case <-baseMessageCh:
-			case <-t.Context().Done():
-				return
-			}
-		}
-	}()
+	t.Cleanup(t_helpers.StartChannelDrainers(userLogsCh))
+	t.Cleanup(t_helpers.StartChannelDrainers(baseMessageCh))
 
 	testLogger.Info().Dur("duration", soakDuration).Msg("First workflow execution confirmed, running cache soak...")
 
