@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -1122,6 +1123,10 @@ func (app *Node) stop() (err error) {
 			err = stderrors.Join(err, service.Close())
 		}
 
+		if c, ok := app.authenticationProvider.(io.Closer); ok {
+			app.logger.Debug("Closing authentication provider...")
+			err = stderrors.Join(err, c.Close())
+		}
 		app.logger.Debug("Stopping SessionReaper...")
 		err = stderrors.Join(err, app.SessionReaper.Stop())
 		app.logger.Debug("Closing HealthChecker...")

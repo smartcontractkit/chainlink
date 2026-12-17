@@ -73,6 +73,14 @@ type oidcAuthenticator struct {
 	// refusalLog throttles warnings for refused pre-auth requests. The zero
 	// value is ready to use.
 	refusalLog logThrottle
+	// bg tracks the device-flow pollers so Close can stop and wait for them.
+	bg backgroundGroup
+}
+
+// Close stops the device-flow pollers and waits for them to return.
+func (oi *oidcAuthenticator) Close() error {
+	oi.bg.close()
+	return nil
 }
 
 // ExchangeTokenRequest represents the expected JSON payload from the frontend

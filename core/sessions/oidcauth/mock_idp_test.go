@@ -14,6 +14,7 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
@@ -171,7 +172,7 @@ func newAuthenticatorForIDP(t *testing.T, idp *mockIDP, ds sqlutil.DataSource) *
 	provider, err := gooidc.NewProvider(ctx, idp.server.URL)
 	require.NoError(t, err)
 
-	return &oidcAuthenticator{
+	oi := &oidcAuthenticator{
 		ds:           ds,
 		config:       &TestConfig{},
 		provider:     provider,
@@ -181,4 +182,8 @@ func newAuthenticatorForIDP(t *testing.T, idp *mockIDP, ds sqlutil.DataSource) *
 		auditLogger:  &audit.AuditLoggerService{},
 		deviceFlows:  newDeviceFlowStore(),
 	}
+	// Stop any device-flow poller before the IdP server and the test logger
+	// go away (cleanups run last-in first-out).
+	t.Cleanup(func() { assert.NoError(t, oi.Close()) })
+	return oi
 }

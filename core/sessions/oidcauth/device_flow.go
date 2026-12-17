@@ -87,6 +87,7 @@ var (
 	errDeviceLoginNetwork      = errors.New("device login is not allowed from this network")
 	errLoginTLS                = errors.New("OIDC login needs https to the node, or a trusted proxy that ends TLS in front of it and sends X-Forwarded-Proto: https")
 	errDeviceFlowAbandoned     = errors.New("device authorization flow expired or abandoned before completion")
+	errDeviceFlowShutdown      = errors.New("node is shutting down; start the device login again")
 )
 
 // devicePollGrace is how long a flow may go unpolled before it is dropped.
@@ -436,6 +437,19 @@ func (oi *oidcAuthenticator) handleDeviceStart(c *gin.Context) {
 		oi.lggr.Errorf("failed to record device flow expiry: %v", err)
 	}
 
+	// Poll the provider in the background. DeviceAccessToken blocks until the
+	// user approves, denies, or the code expires, internally respecting the
+	// provider's interval and slow_down. Bounded by the device-code expiry,
+	// and cut short if the CLI stops polling or the node shuts down. The
+	// first provider poll waits one interval, so the started event below is
+	// still recorded before any result.
+	if !oi.bg.goCtx(func(ctx context.Context) { oi.pollDeviceToken(ctx, handle, state, da) }) {
+		_ = removeDeviceFlow(c.Request.Context(), oi.ds, handle)
+		oi.deviceFlows.remove(handle)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errDeviceFlowShutdown.Error()})
+		return
+	}
+
 	oi.audit(audit.AuthDeviceFlowStarted, map[string]any{
 		"method":      "device_flow",
 		"handle_fp":   handleFingerprint(handle),
@@ -444,12 +458,6 @@ func (oi *oidcAuthenticator) handleDeviceStart(c *gin.Context) {
 		"expires_in":  int64(time.Until(expiry).Seconds()),
 		"remote_addr": c.Request.RemoteAddr,
 	})
-
-	// Poll the provider in the background. DeviceAccessToken blocks until the
-	// user approves, denies, or the code expires, internally respecting the
-	// provider's interval and slow_down. Bounded by the device-code expiry,
-	// and cut short if the CLI stops polling.
-	go oi.pollDeviceToken(handle, state, da)
 
 	c.JSON(http.StatusOK, DeviceStartResponse{
 		DeviceHandle:    handle,
@@ -470,14 +478,24 @@ func (oi *oidcAuthenticator) audit(event audit.EventID, data map[string]any) {
 // pollDeviceToken runs the blocking provider poll for one flow and records the
 // terminal result. On success it verifies the id_token and creates a session
 // through the same issueSessionFromIDToken path the browser flow uses.
-func (oi *oidcAuthenticator) pollDeviceToken(handle string, state *deviceFlowState, da *oauth2.DeviceAuthResponse) {
-	ctx, cancel := context.WithDeadline(context.Background(), state.getExpiresAt())
-	defer cancel()
+// Cancelling parent (node shutdown) ends the poll.
+func (oi *oidcAuthenticator) pollDeviceToken(parent context.Context, handle string, state *deviceFlowState, da *oauth2.DeviceAuthResponse) {
 	// Free this replica's slot however the flow ends.
 	defer oi.deviceFlows.remove(handle)
+	ctx, cancel := context.WithDeadline(parent, state.getExpiresAt())
 
+	// The watcher is joined before returning so it cannot log after the
+	// poller, and so after its owner, is gone.
 	abandoned := make(chan struct{})
-	go oi.watchDeviceFlow(ctx, handle, cancel, abandoned)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		oi.watchDeviceFlow(ctx, handle, cancel, abandoned)
+	}()
+	defer func() {
+		cancel()
+		<-watchDone
+	}()
 
 	token, err := oi.oauth2Config.DeviceAccessToken(ctx, da)
 	if err != nil {
@@ -485,6 +503,9 @@ func (oi *oidcAuthenticator) pollDeviceToken(handle string, state *deviceFlowSta
 		case <-abandoned:
 			err = errDeviceFlowAbandoned
 		default:
+			if parent.Err() != nil {
+				err = errDeviceFlowShutdown
+			}
 		}
 		oi.finishDeviceFlow(state, handle, "", "", "", err)
 		return
