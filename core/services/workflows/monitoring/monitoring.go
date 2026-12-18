@@ -896,15 +896,50 @@ func (c WorkflowsMetricLabeler) IncrementWorkflowExecutionSucceededCounter(ctx c
 	c.em.workflowExecutionSucceededCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
 }
 
-func (c WorkflowsMetricLabeler) IncrementWorkflowExecutionStartedCounter(ctx context.Context) {
-	otelLabels := beholder.OtelAttributes(c.Labels).AsStringAttributes()
+// Execution origins label why an execution ran, on the per-workflow
+// started/finished counters only.
+const (
+	// ExecutionOriginTrigger is an assignment-driven execution: the default for
+	// every path that is not a failover replay.
+	ExecutionOriginTrigger = "trigger"
+	// ExecutionOriginFailoverReplay is a trigger event replayed by the shard
+	// failover manager after the primary shard failed.
+	ExecutionOriginFailoverReplay = "failover_replay"
+)
+
+type executionOriginContextKey struct{}
+
+// ContextWithExecutionOrigin stamps ctx with the execution origin the
+// started/finished counters label. The shard failover manager sets it on replay
+// contexts; every other execution path keeps the default.
+func ContextWithExecutionOrigin(ctx context.Context, origin string) context.Context {
+	return context.WithValue(ctx, executionOriginContextKey{}, origin)
+}
+
+// ExecutionOriginFromContext returns the origin stamped on ctx, defaulting to
+// ExecutionOriginTrigger when unset.
+func ExecutionOriginFromContext(ctx context.Context) string {
+	if origin, _ := ctx.Value(executionOriginContextKey{}).(string); origin != "" {
+		return origin
+	}
+	return ExecutionOriginTrigger
+}
+
+func (c WorkflowsMetricLabeler) IncrementWorkflowExecutionStartedCounter(ctx context.Context, origin string) {
+	// origin is an explicit attribute, never a labeler With(): the shared
+	// labeler also feeds the per-execution histograms (completed/step/
+	// capability time), where an origin label would multiply every series.
+	otelLabels := append(beholder.OtelAttributes(c.Labels).AsStringAttributes(), attribute.String("origin", origin))
 	c.em.workflowExecutionStartedCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
 }
 
 // IncrementWorkflowExecutionFinishedCounter increments the terminal-outcome counter.
 // status should be one of store.StatusCompleted, store.StatusErrored, or store.StatusTimeout.
-func (c WorkflowsMetricLabeler) IncrementWorkflowExecutionFinishedCounter(ctx context.Context, status string) {
-	otelLabels := append(beholder.OtelAttributes(c.Labels).AsStringAttributes(), attribute.String("status", status))
+// origin is an explicit attribute for the same cardinality reason as in
+// IncrementWorkflowExecutionStartedCounter: never a labeler With().
+func (c WorkflowsMetricLabeler) IncrementWorkflowExecutionFinishedCounter(ctx context.Context, status, origin string) {
+	otelLabels := append(beholder.OtelAttributes(c.Labels).AsStringAttributes(),
+		attribute.String("status", status), attribute.String("origin", origin))
 	c.em.workflowExecutionFinishedCounter.Add(ctx, 1, metric.WithAttributes(otelLabels...))
 }
 
