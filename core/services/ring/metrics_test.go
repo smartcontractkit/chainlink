@@ -21,7 +21,7 @@ func newTestRingMetricsReader(t *testing.T) *sdkmetric.ManualReader {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	prev := beholder.GetClient()
+	prev := beholder.GetClient() //nolint:staticcheck // process-global rebind requires reading the global beholder client; no non-deprecated accessor exists
 	t.Cleanup(func() { beholder.SetClient(prev) })
 	client := beholder.NoopClientConfig{}.New()
 	client.Meter = mp.Meter("test")
@@ -177,7 +177,7 @@ func TestRingMetrics_Emissions(t *testing.T) {
 //
 //nolint:paralleltest // swaps the process-global beholder client
 func TestGlobalMetricsRebindsWhenClientChanges(t *testing.T) {
-	prevClient := beholder.GetClient()
+	prevClient := beholder.GetClient() //nolint:staticcheck // process-global rebind requires reading the global beholder client; no non-deprecated accessor exists
 	t.Cleanup(func() { beholder.SetClient(prevClient) })
 
 	newClient := func(name string) (*beholder.Client, *sdkmetric.ManualReader) {

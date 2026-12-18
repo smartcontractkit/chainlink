@@ -62,7 +62,7 @@ var (
 // beholder.GetMeter() at call time instead of caching it. Failures are not
 // cached either: a later call retries the registration.
 func GlobalMetrics() (*Metrics, error) {
-	client := beholder.GetClient()
+	client := beholder.GetClient() //nolint:staticcheck // process-global rebind requires reading the global beholder client; no non-deprecated accessor exists
 	globalMetricsMu.Lock()
 	defer globalMetricsMu.Unlock()
 	if globalMetrics != nil && globalMetricsClient == client {
