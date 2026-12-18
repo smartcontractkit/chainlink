@@ -14,6 +14,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
+	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	valuespb "github.com/smartcontractkit/chainlink-protos/cre/go/values/pb"
 	corelogger "github.com/smartcontractkit/chainlink/v2/core/logger"
 	"github.com/smartcontractkit/chainlink/v2/core/services/job"
@@ -51,10 +52,10 @@ func testLogger(t *testing.T) corelogger.Logger {
 
 func TestBuildDesiredState(t *testing.T) {
 	lggr := testLogger(t)
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr:     lggr,
 		localCfg: &testLocalCapabilities{allowlisted: map[string]bool{"cron@1.0.0": true, "consensus@1.0.0": true}},
-	}
+	})
 
 	dons := []registry.DON{
 		{
@@ -84,10 +85,10 @@ func TestBuildDesiredState(t *testing.T) {
 
 func TestBuildDesiredState_NilLocalConfig(t *testing.T) {
 	lggr := testLogger(t)
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr:     lggr,
 		localCfg: nil,
-	}
+	})
 
 	dons := []registry.DON{
 		{
@@ -152,7 +153,7 @@ func TestReconcile_StartsNewCapabilities(t *testing.T) {
 	metrics, err := newMetrics()
 	require.NoError(t, err)
 
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr: lggr,
 		localCfg: &testLocalCapabilities{
 			allowlisted: map[string]bool{"test-cap@1.0.0": true},
@@ -160,7 +161,7 @@ func TestReconcile_StartsNewCapabilities(t *testing.T) {
 		newServicesFn:       noopServiceBuilder,
 		runningCapabilities: make(map[string]*runningCapability),
 		metrics:             metrics,
-	}
+	})
 
 	onchainCfg := mustMarshalCapConfig(t, map[string]string{"test": "true"})
 	dons := []registry.DON{
@@ -187,7 +188,7 @@ func TestReconcile_StopsRemovedCapabilities(t *testing.T) {
 
 	emptyCfg := mustMarshalCapConfig(t, nil)
 	mockSvc := &mockService{}
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr: lggr,
 		localCfg: &testLocalCapabilities{
 			allowlisted: map[string]bool{"test-cap@1.0.0": true},
@@ -207,7 +208,7 @@ func TestReconcile_StopsRemovedCapabilities(t *testing.T) {
 			},
 		},
 		metrics: metrics,
-	}
+	})
 
 	// Only test-cap@1.0.0 is in the desired state.
 	dons := []registry.DON{
@@ -238,7 +239,7 @@ func TestReconcile_DetectsConfigChange(t *testing.T) {
 	newCfg := mustMarshalCapConfig(t, map[string]string{"version": "2"})
 
 	mockSvc := &mockService{}
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr: lggr,
 		localCfg: &testLocalCapabilities{
 			allowlisted: map[string]bool{"test-cap@1.0.0": true},
@@ -253,7 +254,7 @@ func TestReconcile_DetectsConfigChange(t *testing.T) {
 			},
 		},
 		metrics: metrics,
-	}
+	})
 
 	dons := []registry.DON{
 		{
@@ -284,7 +285,7 @@ func TestReconcile_ContinuesOnStartFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	emptyCfg := mustMarshalCapConfig(t, nil)
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr: lggr,
 		localCfg: &testLocalCapabilities{
 			allowlisted: map[string]bool{"failing-cap@1.0.0": true, "good-cap@1.0.0": true},
@@ -292,7 +293,7 @@ func TestReconcile_ContinuesOnStartFailure(t *testing.T) {
 		newServicesFn:       failingServiceBuilder,
 		runningCapabilities: make(map[string]*runningCapability),
 		metrics:             metrics,
-	}
+	})
 
 	dons := []registry.DON{
 		{
@@ -318,14 +319,14 @@ func TestClose_StopsAllRunningCapabilities(t *testing.T) {
 
 	svc1 := &mockService{}
 	svc2 := &mockService{}
-	mgr := &localCapabilityManager{
+	mgr := newTestManager(&localCapabilityManager{
 		lggr: lggr,
 		runningCapabilities: map[string]*runningCapability{
 			"cap1@1.0.0:1": {capID: "cap1@1.0.0", donID: 1, services: []job.ServiceCtx{svc1}},
 			"cap2@1.0.0:2": {capID: "cap2@1.0.0", donID: 2, services: []job.ServiceCtx{svc2}},
 		},
 		metrics: metrics,
-	}
+	})
 
 	// Start it first so Close works.
 	require.NoError(t, mgr.Start(context.Background()))
@@ -387,10 +388,10 @@ func TestBuildConfigJSON(t *testing.T) {
 
 	t.Run("onchain config only", func(t *testing.T) {
 		t.Parallel()
-		mgr := &localCapabilityManager{
+		mgr := newTestManager(&localCapabilityManager{
 			lggr:     lggr,
 			localCfg: &testLocalCapabilities{allowlisted: map[string]bool{"cap@1.0.0": true}},
-		}
+		})
 		onchainBytes := mustMarshalCapConfig(t, map[string]string{"chainId": "42"})
 		info := &capabilityInfo{
 			capID:  "cap@1.0.0",
@@ -406,10 +407,10 @@ func TestBuildConfigJSON(t *testing.T) {
 
 	t.Run("empty config returns empty JSON object", func(t *testing.T) {
 		t.Parallel()
-		mgr := &localCapabilityManager{
+		mgr := newTestManager(&localCapabilityManager{
 			lggr:     lggr,
 			localCfg: &testLocalCapabilities{allowlisted: map[string]bool{"cap@1.0.0": true}},
-		}
+		})
 		info := &capabilityInfo{capID: "cap@1.0.0", config: registry.CapabilityConfiguration{}}
 		result, err := mgr.buildConfigJSON(info)
 		require.NoError(t, err)
@@ -418,10 +419,10 @@ func TestBuildConfigJSON(t *testing.T) {
 
 	t.Run("invalid onchain proto fails hard", func(t *testing.T) {
 		t.Parallel()
-		mgr := &localCapabilityManager{
+		mgr := newTestManager(&localCapabilityManager{
 			lggr:     lggr,
 			localCfg: &testLocalCapabilities{allowlisted: map[string]bool{"cap@1.0.0": true}},
-		}
+		})
 		info := &capabilityInfo{
 			capID:  "cap@1.0.0",
 			config: registry.CapabilityConfiguration{Config: []byte("not-valid-proto")},
@@ -429,6 +430,15 @@ func TestBuildConfigJSON(t *testing.T) {
 		_, err := mgr.buildConfigJSON(info)
 		require.ErrorContains(t, err, "failed to unmarshal cap registry config")
 	})
+}
+
+// newTestManager wires the service lifecycle for managers constructed as literals in tests.
+func newTestManager(m *localCapabilityManager) *localCapabilityManager {
+	svc, eng := services.NewEngine("LocalCapabilityManager", m.lggr)
+	m.Service = svc
+	eng.OnStart(m.start)
+	eng.OnClose(m.close)
+	return m
 }
 
 func TestCountRunningByFamily(t *testing.T) {

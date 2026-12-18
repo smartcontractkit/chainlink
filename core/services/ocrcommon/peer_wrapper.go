@@ -45,7 +45,7 @@ type (
 
 	// SingletonPeerWrapper manages all libocr peers for the application
 	SingletonPeerWrapper struct {
-		services.StateMachine
+		services.Service
 		keyStore keystore.Master
 		p2pCfg   config.P2P
 		ocrCfg   PeerWrapperOCRConfig
@@ -81,49 +81,52 @@ func ValidatePeerWrapperConfig(config config.P2P) error {
 // It currently only supports one peerID/key
 // It should be fairly easy to modify it to support multiple peerIDs/keys using e.g. a map
 func NewSingletonPeerWrapper(keyStore keystore.Master, p2pCfg config.P2P, ocrCfg PeerWrapperOCRConfig, ds sqlutil.DataSource, lggr logger.Logger) *SingletonPeerWrapper {
-	return &SingletonPeerWrapper{
+	svc, eng := services.NewEngine("SingletonPeerWrapper", lggr)
+	p := &SingletonPeerWrapper{
+		Service:  svc,
 		keyStore: keyStore,
 		p2pCfg:   p2pCfg,
 		ocrCfg:   ocrCfg,
 		ds:       ds,
 		lggr:     logger.Sugared(lggr).Named("SingletonPeerWrapper"),
 	}
+
+	eng.OnStart(p.start)
+	eng.OnClose(p.close)
+	return p
 }
 
 func (p *SingletonPeerWrapper) IsStarted() bool { return p.Ready() == nil }
 
-// Start starts SingletonPeerWrapper.
-func (p *SingletonPeerWrapper) Start(context.Context) error {
-	return p.StartOnce("SingletonPeerWrapper", func() error {
-		peerConfig, err := p.peerConfig()
-		if err != nil {
-			return err
-		}
+func (p *SingletonPeerWrapper) start(context.Context) error {
+	peerConfig, err := p.peerConfig()
+	if err != nil {
+		return err
+	}
 
-		p.lggr.Debugw("Creating OCR/OCR2 Peer", "config", peerConfig)
-		// Note: creates and starts the peer
-		peer, err := ocrnetworking.NewPeer(peerConfig)
-		if err != nil {
-			return errors.Wrap(err, "error calling NewPeer")
-		}
-		p.Peer1 = &peerAdapterOCR1{
-			peer.OCR1BinaryNetworkEndpointFactory(),
-			peer.OCR1BootstrapperFactory(),
-		}
-		p.Peer2 = &peerAdapterOCR2{
-			peer.OCR2BinaryNetworkEndpointFactory(),
-			peer.OCR2BootstrapperFactory(),
-		}
-		p.Peer3_1 = &peerAdapterOCR3_1{
-			peer.OCR3_1BinaryNetworkEndpointFactory(),
-			peer.OCR2BootstrapperFactory(),
-		}
+	p.lggr.Debugw("Creating OCR/OCR2 Peer", "config", peerConfig)
+	// Note: creates and starts the peer
+	peer, err := ocrnetworking.NewPeer(peerConfig)
+	if err != nil {
+		return errors.Wrap(err, "error calling NewPeer")
+	}
+	p.Peer1 = &peerAdapterOCR1{
+		peer.OCR1BinaryNetworkEndpointFactory(),
+		peer.OCR1BootstrapperFactory(),
+	}
+	p.Peer2 = &peerAdapterOCR2{
+		peer.OCR2BinaryNetworkEndpointFactory(),
+		peer.OCR2BootstrapperFactory(),
+	}
+	p.Peer3_1 = &peerAdapterOCR3_1{
+		peer.OCR3_1BinaryNetworkEndpointFactory(),
+		peer.OCR2BootstrapperFactory(),
+	}
 
-		p.PeerGroupFactory = peer.PeerGroupFactory()
+	p.PeerGroupFactory = peer.PeerGroupFactory()
 
-		p.peerCloser = peer
-		return nil
-	})
+	p.peerCloser = peer
+	return nil
 }
 
 func (p *SingletonPeerWrapper) peerConfig() (ocrnetworking.PeerConfig, error) {
@@ -169,22 +172,12 @@ func (p *SingletonPeerWrapper) peerConfig() (ocrnetworking.PeerConfig, error) {
 	return peerConfig, nil
 }
 
-// Close closes the peer and peerstore
-func (p *SingletonPeerWrapper) Close() error {
-	return p.StopOnce("SingletonPeerWrapper", func() (err error) {
-		if p.peerCloser != nil {
-			err = p.peerCloser.Close()
-		}
-		return err
-	})
-}
-
-func (p *SingletonPeerWrapper) Name() string {
-	return p.lggr.Name()
-}
-
-func (p *SingletonPeerWrapper) HealthReport() map[string]error {
-	return map[string]error{p.Name(): p.Healthy()}
+// close stops the peer and peerstore
+func (p *SingletonPeerWrapper) close() (err error) {
+	if p.peerCloser != nil {
+		err = p.peerCloser.Close()
+	}
+	return err
 }
 
 func (p *SingletonPeerWrapper) P2PConfig() config.P2P {

@@ -252,10 +252,8 @@ func newTestAsyncMessageBroker(t *testing.T, sendChBufferSize int) *testAsyncMes
 		nodes:  make(map[p2ptypes.PeerID]remotetypes.Receiver),
 		sendCh: make(chan *remotetypes.MessageBody, sendChBufferSize),
 	}
-	b.Service, b.eng = services.Config{
-		Name:  "testAsyncMessageBroker",
-		Start: b.start,
-	}.NewServiceEngine(logger.Test(t))
+	b.Service, b.eng = services.NewEngine("testAsyncMessageBroker", logger.Test(t))
+	b.eng.OnStart(b.start)
 	return b
 }
 

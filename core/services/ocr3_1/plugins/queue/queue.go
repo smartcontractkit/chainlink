@@ -222,9 +222,7 @@ func newConsensusQueuePlugin(
 	// Inline events replace a blob: carry as many bytes as the handle of the blob they would have taken, but never more
 	// than the queue can hold two full rounds of.
 	c.inlineBudget = min(c.blobHandleMarshalledBytesUpperBound, queuelimits.MaxInlineBytes)
-	c.Service, c.eng = services.Config{
-		Name: "ConsensusQueueReportingPlugin",
-	}.NewServiceEngine(lggr)
+	c.Service, c.eng = services.NewEngine("ConsensusQueueReportingPlugin", lggr)
 	return c
 }
 

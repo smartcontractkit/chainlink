@@ -59,11 +59,9 @@ func NewService(
 		validator:         validator,
 		requireBFTQuorum:  requireBFTQuorum,
 	}
-	s.Service, s.eng = services.Config{
-		Name:  "ConfidentialRelayService",
-		Start: s.start,
-		Close: s.close,
-	}.NewServiceEngine(lggr)
+	s.Service, s.eng = services.NewEngine("ConfidentialRelayService", lggr)
+	s.eng.OnStart(s.start)
+	s.eng.OnClose(s.close)
 	return s
 }
 

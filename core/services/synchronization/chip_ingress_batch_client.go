@@ -42,10 +42,8 @@ func NewChipIngressBatchClient(chipClient chipingress.Client, logging bool, lggr
 		logging:           logging,
 		workers:           make(map[string]*chipIngressBatchWorker),
 	}
-	c.Service, c.eng = services.Config{
-		Name:  "ChipIngressBatchClient",
-		Start: c.start,
-	}.NewServiceEngine(lggr)
+	c.Service, c.eng = services.NewEngine("ChipIngressBatchClient", lggr)
+	c.eng.OnStart(c.start)
 
 	return c
 }

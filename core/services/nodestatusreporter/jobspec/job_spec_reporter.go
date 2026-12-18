@@ -63,10 +63,8 @@ func NewJobSpecReporter(
 		nodeVersion:  nodeVersion,
 		hostname:     hostname,
 	}
-	s.Service, s.eng = services.Config{
-		Name:  ServiceName,
-		Start: s.start,
-	}.NewServiceEngine(lggr)
+	s.Service, s.eng = services.NewEngine(ServiceName, lggr)
+	s.eng.OnStart(s.start)
 	return s
 }
 

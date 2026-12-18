@@ -133,11 +133,9 @@ func NewGatewayHandler(
 		lggr:             logger.Named(lggr, HandlerName),
 		metrics:          metrics,
 	}
-	gh.Service, gh.eng = services.Config{
-		Name:  "GatewayHandler",
-		Start: gh.start,
-		Close: gh.close,
-	}.NewServiceEngine(lggr)
+	gh.Service, gh.eng = services.NewEngine("GatewayHandler", lggr)
+	gh.eng.OnStart(gh.start)
+	gh.eng.OnClose(gh.close)
 	return gh, nil
 }
 

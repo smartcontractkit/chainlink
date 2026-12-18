@@ -90,9 +90,7 @@ func NewDirectConfidentialHTTPAction(lggr logger.Logger, secretsPath string) *Di
 		lggr.Infof("Could not read secrets file %s: %v. Continuing without local secrets.", secretsFile, err)
 	}
 
-	fc.Service, fc.eng = services.Config{
-		Name: "directConfidentialHttpAction",
-	}.NewServiceEngine(lggr)
+	fc.Service, fc.eng = services.NewEngine("directConfidentialHttpAction", lggr)
 	return fc
 }
 

@@ -70,19 +70,14 @@ func NewWSRPCManager(cfg config.TelemetryIngress, csaKeyStore keystore.CSA, lggr
 		useBatchSend:      cfg.UseBatchSend(),
 		chipIngressClient: chipIngressClient,
 	}
-	m.Service, m.eng = services.Config{
-		Name: "TelemetryManager",
-		NewSubServices: func(lggr common.Logger) (subs []services.Service) {
-			for _, e := range cfg.Endpoints() {
-				if sub, err := m.newEndpoint(e, lggr, cfg); err != nil {
-					lggr.Error(err)
-				} else {
-					subs = append(subs, sub)
-				}
-			}
-			return
-		},
-	}.NewServiceEngine(lggr)
+	m.Service, m.eng = services.NewEngine("TelemetryManager", lggr)
+	for _, e := range cfg.Endpoints() {
+		if sub, err := m.newEndpoint(e, m.eng, cfg); err != nil {
+			m.eng.Error(err)
+		} else {
+			m.eng.AddSubServices(sub)
+		}
+	}
 
 	return m
 }

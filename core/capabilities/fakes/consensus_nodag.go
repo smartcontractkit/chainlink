@@ -82,11 +82,9 @@ func NewFakeConsensusNoDAG(signers []ocr2key.KeyBundle, lggr logger.Logger, opts
 	if _, ok := fc.signersByEncoder[encoderStellar]; !ok {
 		fc.signersByEncoder[encoderStellar] = deterministicSigners(corekeys.Stellar, max(len(signers), 1))
 	}
-	fc.Service, fc.eng = services.Config{
-		Name:  "fakeConsensusNoDAG",
-		Start: fc.start,
-		Close: fc.close,
-	}.NewServiceEngine(lggr)
+	fc.Service, fc.eng = services.NewEngine("fakeConsensusNoDAG", lggr)
+	fc.eng.OnStart(fc.start)
+	fc.eng.OnClose(fc.close)
 	return fc
 }
 

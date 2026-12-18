@@ -255,17 +255,10 @@ func NewCoordinator(
 	}
 	c.consensusDispatches = newConsensusDispatchDedup(clock, c.eventLifetime)
 
-	c.Service, c.eng = services.Config{
-		Name:  "TriggerCoordinator",
-		Start: c.start,
-		Close: c.close,
-		NewSubServices: func(logger.Logger) []services.Service {
-			if c.drainer == nil {
-				return nil
-			}
-			return []services.Service{c.drainer}
-		},
-	}.NewServiceEngine(c.lggr)
+	c.Service, c.eng = services.NewEngine("TriggerCoordinator", c.lggr)
+	c.eng.OnStart(c.start)
+	c.eng.OnClose(c.close)
+	c.eng.AddSubServices(c.drainer)
 
 	return c
 }
