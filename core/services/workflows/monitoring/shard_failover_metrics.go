@@ -32,10 +32,39 @@ const (
 	ShardFailoverAutoDeferredLimiterError     = "limiter_error"
 )
 
+// Outcome values for platform_shard_failover_status_update_sent (low cardinality).
+const (
+	ShardFailoverStatusUpdateSent        = "sent"
+	ShardFailoverStatusUpdateSendError   = "send_error"
+	ShardFailoverStatusUpdateNoSecondary = "no_secondary"
+)
+
+// Status values for platform_shard_failover_status_update_received (low cardinality).
+const (
+	ShardFailoverStatusUpdateSuccess     = "success"
+	ShardFailoverStatusUpdateUserError   = "user_error"
+	ShardFailoverStatusUpdateSystemError = "system_error"
+	ShardFailoverStatusUpdateUnspecified = "unspecified"
+)
+
+// Reason values for platform_shard_failover_status_update_rejected (low cardinality).
+const (
+	ShardFailoverStatusUpdateRejectedNoHandler        = "no_handler"
+	ShardFailoverStatusUpdateRejectedNoPrimaryDON     = "no_primary_don"
+	ShardFailoverStatusUpdateRejectedPeerNotInPrimary = "peer_not_in_primary"
+	ShardFailoverStatusUpdateRejectedUnmarshal        = "unmarshal"
+)
+
+// Outcome values for platform_shard_failover_quorum (low cardinality).
+const (
+	ShardFailoverQuorumDelivered = "delivered"
+	ShardFailoverQuorumExpired   = "expired"
+)
+
 // ShardFailoverMetrics are the process-global failover instruments, emitted by
-// the per-workflow ShardFailoverManager instances and the syncer through the
-// shared unlabeled meter. The instruments are per-node aggregates with no
-// per-workflow labels, so all managers on this node emit through this one
+// the per-workflow ShardFailoverManager instances, the syncer and the shard
+// failover communicator through the shared unlabeled meter. The instruments
+// are per-node aggregates with no per-workflow labels, so all managers on this node emit through this one
 // singleton: cachedEvents is an up/down counter whose value is the node-wide
 // number of currently cached events (OTel translates it to a Prometheus
 // gauge) — every manager's +1 on cache and -n on exit sums into it, whereas a
@@ -48,6 +77,11 @@ type ShardFailoverMetrics struct {
 	replayCounter         metric.Int64Counter
 	deferredEvents        metric.Int64UpDownCounter
 	replayDurationSeconds metric.Float64Histogram
+
+	statusUpdateSentCounter     metric.Int64Counter
+	statusUpdateReceivedCounter metric.Int64Counter
+	statusUpdateRejectedCounter metric.Int64Counter
+	quorumCounter               metric.Int64Counter
 }
 
 var (
@@ -125,6 +159,26 @@ func newShardFailoverMetricsWithMeter(meter metric.Meter) (*ShardFailoverMetrics
 	if err != nil {
 		return nil, err
 	}
+	m.statusUpdateSentCounter, err = meter.Int64Counter("platform_shard_failover_status_update_sent",
+		metric.WithDescription("ExecutionStatusUpdate sends from the primary shard towards the secondary shard, by outcome: sent (every member send succeeded), send_error (marshal or a member send failed), no_secondary (no secondary DON to send to)"))
+	if err != nil {
+		return nil, err
+	}
+	m.statusUpdateReceivedCounter, err = meter.Int64Counter("platform_shard_failover_status_update_received",
+		metric.WithDescription("ExecutionStatusUpdate messages accepted by the failover communicator after validation, by status of the update: success, user_error, system_error, unspecified"))
+	if err != nil {
+		return nil, err
+	}
+	m.statusUpdateRejectedCounter, err = meter.Int64Counter("platform_shard_failover_status_update_rejected",
+		metric.WithDescription("ExecutionStatusUpdate messages rejected by the failover communicator before quorum tracking, by reason: no_handler, no_primary_don, peer_not_in_primary, unmarshal"))
+	if err != nil {
+		return nil, err
+	}
+	m.quorumCounter, err = meter.Int64Counter("platform_shard_failover_quorum",
+		metric.WithDescription("ExecutionStatusUpdate quorum outcomes on the failover communicator: delivered (2F+1 matching reports from the primary DON), expired (pending reports pruned without ever reaching quorum)"))
+	if err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -186,4 +240,42 @@ func (m *ShardFailoverMetrics) RecordReplayDuration(ctx context.Context, outcome
 		return
 	}
 	m.replayDurationSeconds.Record(ctx, d.Seconds(), metric.WithAttributes(attribute.String("outcome", outcome)))
+}
+
+// RecordStatusUpdateSent counts one forwarded ExecutionStatusUpdate. outcome
+// must be a ShardFailoverStatusUpdate{Sent,SendError,NoSecondary} constant.
+func (m *ShardFailoverMetrics) RecordStatusUpdateSent(ctx context.Context, outcome string) {
+	if m == nil {
+		return
+	}
+	m.statusUpdateSentCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+}
+
+// RecordStatusUpdateReceived counts one validated ExecutionStatusUpdate
+// message. status must be a ShardFailoverStatusUpdate{Success,UserError,
+// SystemError,Unspecified} constant.
+func (m *ShardFailoverMetrics) RecordStatusUpdateReceived(ctx context.Context, status string) {
+	if m == nil {
+		return
+	}
+	m.statusUpdateReceivedCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("status", status)))
+}
+
+// RecordStatusUpdateRejected counts one ExecutionStatusUpdate message dropped
+// before quorum tracking. reason must be a
+// ShardFailoverStatusUpdateRejected* constant.
+func (m *ShardFailoverMetrics) RecordStatusUpdateRejected(ctx context.Context, reason string) {
+	if m == nil {
+		return
+	}
+	m.statusUpdateRejectedCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", reason)))
+}
+
+// RecordQuorum counts n quorum outcomes (a prune can expire a batch of pending
+// reports at once). outcome must be a ShardFailoverQuorum* constant.
+func (m *ShardFailoverMetrics) RecordQuorum(ctx context.Context, outcome string, n int64) {
+	if m == nil {
+		return
+	}
+	m.quorumCounter.Add(ctx, n, metric.WithAttributes(attribute.String("outcome", outcome)))
 }

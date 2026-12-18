@@ -286,6 +286,7 @@ func (m *ShardFailoverManager) forwardExecutionStatus(workflowID string, executi
 	if secondaryDon == nil {
 		m.cfg.Logger.Warnw("failover: primary cannot resolve secondary DON, skipping status update",
 			"workflowID", workflowID, "myShardIndex", m.cfg.MyShardIndex)
+		shardFailoverMetrics().RecordStatusUpdateSent(context.Background(), monitoring.ShardFailoverStatusUpdateNoSecondary)
 		return
 	}
 	execStatus := mapExecutionStatus(status, errClass)

@@ -18,11 +18,34 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote"
 	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	remotetypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/monitoring"
 )
 
 // ShardExecutionStatusUpdateCapabilityID is the capability ID used for routing
 // ExecutionStatusUpdate messages between shards via the d2d dispatcher.
 const ShardExecutionStatusUpdateCapabilityID = "shard-execution-status-update"
+
+// shardFailoverMetrics returns the process-global failover instruments, or nil
+// when they failed to register (all methods are nil-receiver safe).
+func shardFailoverMetrics() *monitoring.ShardFailoverMetrics {
+	m, _ := monitoring.GlobalShardFailoverMetrics()
+	return m
+}
+
+// statusUpdateStatusLabel maps a protobuf execution status to the bounded
+// status label of platform_shard_failover_status_update_received.
+func statusUpdateStatusLabel(s ringpb.ExecutionStatus) string {
+	switch s {
+	case ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS:
+		return monitoring.ShardFailoverStatusUpdateSuccess
+	case ringpb.ExecutionStatus_EXECUTION_STATUS_USER_ERROR:
+		return monitoring.ShardFailoverStatusUpdateUserError
+	case ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR:
+		return monitoring.ShardFailoverStatusUpdateSystemError
+	default:
+		return monitoring.ShardFailoverStatusUpdateUnspecified
+	}
+}
 
 // ExecutionStatusUpdateHandler is called when a quorum of
 // ExecutionStatusUpdate messages has been collected for a workflow.
@@ -148,15 +171,21 @@ func (c *ShardFailoverCommunicator) Send(ctx context.Context, msg *ringpb.Execut
 	if len(targetDon.Members) == 0 {
 		c.lggr.Warnw("ShardFailoverCommunicator: target DON has no members, cannot send",
 			"workflowID", msg.WorkflowId)
+		shardFailoverMetrics().RecordStatusUpdateSent(ctx, monitoring.ShardFailoverStatusUpdateNoSecondary)
 		return
 	}
 
 	payload, err := proto.Marshal(msg)
 	if err != nil {
 		c.lggr.Errorw("failed to marshal ExecutionStatusUpdate", "err", err)
+		shardFailoverMetrics().RecordStatusUpdateSent(ctx, monitoring.ShardFailoverStatusUpdateSendError)
 		return
 	}
 
+	// The fan-out stays best-effort (one unreachable member must not stop the
+	// others); the update counts as send_error if any member send failed, so
+	// every forwarded update lands in exactly one outcome bucket.
+	outcome := monitoring.ShardFailoverStatusUpdateSent
 	messageID := fmt.Sprintf("%s:%s:%d", msg.WorkflowId, msg.TriggerEventId, msg.TriggerIndex)
 	for _, peerID := range targetDon.Members {
 		body := &remotetypes.MessageBody{
@@ -169,10 +198,12 @@ func (c *ShardFailoverCommunicator) Send(ctx context.Context, msg *ringpb.Execut
 			MessageId:        []byte(messageID),
 		}
 		if err := c.dispatcher.Send(peerID, body); err != nil {
+			outcome = monitoring.ShardFailoverStatusUpdateSendError
 			c.lggr.Errorw("failed to send ExecutionStatusUpdate",
 				"peerID", peerID, "err", err)
 		}
 	}
+	shardFailoverMetrics().RecordStatusUpdateSent(ctx, outcome)
 }
 
 // Receive implements remotetypes.Receiver. It unmarshals the payload to
@@ -188,9 +219,11 @@ func (c *ShardFailoverCommunicator) Send(ctx context.Context, msg *ringpb.Execut
 // buckets. On a delivered SYSTEM_ERROR the handler triggers failover replay;
 // on SUCCESS or USER_ERROR the cached event is drained.
 func (c *ShardFailoverCommunicator) Receive(ctx context.Context, msg *remotetypes.MessageBody) {
+	fm := shardFailoverMetrics()
 	var execUpdate ringpb.ExecutionStatusUpdate
 	if err := proto.Unmarshal(msg.Payload, &execUpdate); err != nil {
 		c.lggr.Errorw("failed to unmarshal ExecutionStatusUpdate", "err", err)
+		fm.RecordStatusUpdateRejected(ctx, monitoring.ShardFailoverStatusUpdateRejectedUnmarshal)
 		return
 	}
 
@@ -200,6 +233,7 @@ func (c *ShardFailoverCommunicator) Receive(ctx context.Context, msg *remotetype
 	if !ok {
 		c.lggr.Debugw("no handler registered for workflow, dropping",
 			"workflowID", execUpdate.WorkflowId)
+		fm.RecordStatusUpdateRejected(ctx, monitoring.ShardFailoverStatusUpdateRejectedNoHandler)
 		return
 	}
 
@@ -207,6 +241,7 @@ func (c *ShardFailoverCommunicator) Receive(ctx context.Context, msg *remotetype
 	if len(primary.Members) == 0 {
 		c.lggr.Warnw("ShardFailoverCommunicator: primary DON not set for workflow, dropping message",
 			"workflowID", execUpdate.WorkflowId)
+		fm.RecordStatusUpdateRejected(ctx, monitoring.ShardFailoverStatusUpdateRejectedNoPrimaryDON)
 		return
 	}
 
@@ -216,14 +251,20 @@ func (c *ShardFailoverCommunicator) Receive(ctx context.Context, msg *remotetype
 	sender, err := remote.ToPeerID(msg.Sender)
 	if err != nil {
 		c.lggr.Errorw("failed to parse sender peer ID", "err", err)
+		// An unparseable sender is a malformed message, counted with the
+		// unmarshal rejections to keep the reason enum bounded.
+		fm.RecordStatusUpdateRejected(ctx, monitoring.ShardFailoverStatusUpdateRejectedUnmarshal)
 		return
 	}
 
 	if !slices.Contains(primary.Members, sender) {
 		c.lggr.Warnw("ExecutionStatusUpdate from peer not in primary shard DON",
 			"peerID", sender, "workflowID", execUpdate.WorkflowId)
+		fm.RecordStatusUpdateRejected(ctx, monitoring.ShardFailoverStatusUpdateRejectedPeerNotInPrimary)
 		return
 	}
+
+	fm.RecordStatusUpdateReceived(ctx, statusUpdateStatusLabel(execUpdate.Status))
 
 	dedupKey := sha256.Sum256(msg.Payload)
 	quorum := 2*int(primary.F) + 1
@@ -268,6 +309,7 @@ func (c *ShardFailoverCommunicator) Receive(ctx context.Context, msg *remotetype
 		"status", execUpdate.Status,
 		"peers", nPeers)
 
+	fm.RecordQuorum(ctx, monitoring.ShardFailoverQuorumDelivered, 1)
 	wh.handler(&execUpdate)
 }
 
@@ -291,12 +333,19 @@ func (c *ShardFailoverCommunicator) pruneLoop() {
 					delete(c.delivered, key)
 				}
 			}
+			expired := 0
 			for key, report := range c.pending {
 				if now.Sub(report.firstSeen) >= c.expiryDuration {
 					delete(c.pending, key)
+					expired++
 				}
 			}
 			c.quorumMu.Unlock()
+			if expired > 0 {
+				// Pruned pending reports never reached 2F+1 matching votes,
+				// so the update they describe is lost for this node.
+				shardFailoverMetrics().RecordQuorum(ctx, monitoring.ShardFailoverQuorumExpired, int64(expired))
+			}
 		}
 	}
 }
