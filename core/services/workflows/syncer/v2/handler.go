@@ -1116,6 +1116,7 @@ func (h *eventHandler) newEngine(ctx context.Context, workflowID, owner string, 
 				TimeoutBasedFailoverWindow: h.engineLimiters.TimeoutBasedFailoverWindow,
 				Communicator:               h.getShardFailoverComm(),
 				ExecutionConcurrency:       h.engineLimiters.ExecutionConcurrency,
+				CacheLimit:                 h.engineLimiters.TriggerEventQueueLimit,
 			},
 			Logger: h.lggr,
 		})

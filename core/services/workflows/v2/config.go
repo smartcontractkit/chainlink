@@ -117,6 +117,9 @@ type EngineLimiters struct {
 	TriggerEventQueue             limits.QueueLimiter[triggers.CoordinatedEvent]
 	TriggerEventQueueTimeout      limits.BoundLimiter[time.Duration]
 	ExecutionConcurrency          limits.ResourcePoolLimiter[int]
+	// TriggerEventQueueLimit reads the setting TriggerEventQueue is built from. The shard
+	// failover cache uses it as its per-workflow cap.
+	TriggerEventQueueLimit limits.BoundLimiter[int]
 
 	WASMBinarySize           limits.BoundLimiter[commonconfig.Size]
 	WASMCompressedBinarySize limits.BoundLimiter[commonconfig.Size]
@@ -218,6 +221,10 @@ func (l *EngineLimiters) init(lf limits.Factory, cfgFn func(*cresettings.Workflo
 		return err
 	}
 	l.TriggerEventQueue, err = limits.MakeQueueLimiter[triggers.CoordinatedEvent](lf, cfg.TriggerEventQueueLimit)
+	if err != nil {
+		return err
+	}
+	l.TriggerEventQueueLimit, err = limits.MakeUpperBoundLimiter(lf, cfg.TriggerEventQueueLimit)
 	if err != nil {
 		return err
 	}
@@ -434,6 +441,7 @@ func (l *EngineLimiters) EvictWorkflow(workflowID string) error {
 		l.TriggerRegistrationsTime,
 		l.TriggerSubscription,
 		l.TriggerEventQueue,
+		l.TriggerEventQueueLimit,
 		l.TriggerEventQueueTimeout,
 		l.ExecutionConcurrency,
 		l.WASMBinarySize,
@@ -489,6 +497,7 @@ func (l *EngineLimiters) Close() error {
 		l.TriggerRegistrationsTime,
 		l.TriggerSubscription,
 		l.TriggerEventQueue,
+		l.TriggerEventQueueLimit,
 		l.TriggerEventQueueTimeout,
 		l.ExecutionConcurrency,
 		l.WASMBinarySize,
