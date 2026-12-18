@@ -449,7 +449,7 @@ func (m *ShardFailoverManager) cacheEvent(ctx context.Context, event triggers.Co
 	m.mu.Unlock()
 	if len(evicted) > 0 {
 		shardFailoverMetrics().RecordCacheExit(ctx, monitoring.ShardFailoverCacheExitEvicted, int64(len(evicted)))
-		m.cfg.Logger.Warnw("secondary shard: failover cache full, evicted oldest cached trigger events",
+		m.cfg.Logger.Debugw("secondary shard: failover cache full, evicted oldest cached trigger events",
 			"evictedEventIDs", evicted,
 			"limit", limit,
 			"workflowID", m.cfg.WorkflowID)
@@ -489,7 +489,7 @@ func (m *ShardFailoverManager) cacheLimit(ctx context.Context) int {
 		return 0
 	}
 	fallback := cresettings.Default.PerWorkflow.TriggerEventQueueLimit.DefaultValue
-	limit, err := m.cfg.Failover.CacheLimit.Limit(m.replayExecCtx(ctx))
+	limit, err := m.cfg.Failover.CacheLimit.Limit(contexts.WithCRE(ctx, m.engine.Tenant()))
 	if err != nil {
 		if !limits.IsErrRecoverable(err) {
 			m.cfg.Logger.Warnw("secondary shard: failed to read failover cache limit, using the default", "default", fallback, "err", err)
