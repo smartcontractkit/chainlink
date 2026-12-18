@@ -26,7 +26,7 @@ type Factory struct {
 	config        *ConsensusConfig
 	lggr          logger.Logger
 
-	services.StateMachine
+	services.Service
 }
 
 func NewFactory(s *Store, arbiterScaler ringpb.ArbiterScalerClient, lggr logger.Logger, cfg *ConsensusConfig) (*Factory, error) {
@@ -43,6 +43,7 @@ func NewFactory(s *Store, arbiterScaler ringpb.ArbiterScalerClient, lggr logger.
 		arbiterScaler: arbiterScaler,
 		config:        cfg,
 		lggr:          logger.Named(lggr, "RingPluginFactory"),
+		Service:       services.New("RingPluginFactory", lggr),
 	}, nil
 }
 
@@ -59,22 +60,4 @@ func (o *Factory) NewReportingPlugin(_ context.Context, config ocr3types.Reporti
 		},
 	}
 	return plugin, pluginInfo, err
-}
-
-func (o *Factory) Start(ctx context.Context) error {
-	return o.StartOnce("RingPlugin", func() error {
-		return nil
-	})
-}
-
-func (o *Factory) Close() error {
-	return o.StopOnce("RingPlugin", func() error {
-		return nil
-	})
-}
-
-func (o *Factory) Name() string { return o.lggr.Name() }
-
-func (o *Factory) HealthReport() map[string]error {
-	return map[string]error{o.Name(): o.Healthy()}
 }

@@ -42,10 +42,10 @@ func newCrossCheckMgr(t *testing.T, allowlisted ...string) *localCapabilityManag
 	for _, c := range allowlisted {
 		al[c] = true
 	}
-	return &localCapabilityManager{
+	return newTestManager(&localCapabilityManager{
 		lggr:     testLogger(t),
 		localCfg: &testLocalCapabilities{allowlisted: al},
-	}
+	})
 }
 
 func specConfigCap(t *testing.T, kv map[string]any) *capabilitiespb.CapabilityConfig {

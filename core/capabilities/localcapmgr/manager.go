@@ -70,7 +70,7 @@ func runningKey(capID string, donID uint32) string {
 }
 
 type localCapabilityManager struct {
-	services.StateMachine
+	services.Service
 	lggr logger.Logger
 
 	localCfg      config.LocalCapabilities
@@ -105,44 +105,45 @@ func NewLocalCapabilityManager(lggr logger.Logger, localCfg config.LocalCapabili
 		named.Info("Offchain capabilities registry cutover ENABLED: spec_config comes from the offchain registry only")
 	}
 
-	return &localCapabilityManager{
+	svc, eng := services.NewEngine("LocalCapabilityManager", lggr)
+	m := &localCapabilityManager{
+		Service:             svc,
 		lggr:                named,
 		localCfg:            localCfg,
 		newServicesFn:       newServicesFn,
 		useOffchainRegistry: useOffchainRegistry,
 		runningCapabilities: make(map[string]*runningCapability),
 		metrics:             metrics,
-	}, nil
+	}
+	eng.OnStart(m.start)
+	eng.OnClose(m.close)
+	return m, nil
 }
 
-func (m *localCapabilityManager) Start(ctx context.Context) error {
-	return m.StartOnce("LocalCapabilityManager", func() error {
-		m.lggr.Info("LocalCapabilityManager started")
-		return nil
-	})
+func (m *localCapabilityManager) start(context.Context) error {
+	m.lggr.Info("LocalCapabilityManager started")
+	return nil
 }
 
-func (m *localCapabilityManager) Close() error {
-	return m.StopOnce("LocalCapabilityManager", func() error {
-		m.mu.Lock()
-		defer m.mu.Unlock()
+func (m *localCapabilityManager) close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-		var errs []error
-		for key, rc := range m.runningCapabilities {
-			m.lggr.Infow("Stopping capability on shutdown", "capID", rc.capID, "donID", rc.donID)
-			if err := m.closeServices(rc); err != nil {
-				m.lggr.Errorw("Failed to stop capability on shutdown", "key", key, "error", err)
-				errs = append(errs, err)
-			}
+	var errs []error
+	for key, rc := range m.runningCapabilities {
+		m.lggr.Infow("Stopping capability on shutdown", "capID", rc.capID, "donID", rc.donID)
+		if err := m.closeServices(rc); err != nil {
+			m.lggr.Errorw("Failed to stop capability on shutdown", "key", key, "error", err)
+			errs = append(errs, err)
 		}
-		m.runningCapabilities = make(map[string]*runningCapability)
-		m.lggr.Info("LocalCapabilityManager stopped")
-		return errors.Join(errs...)
-	})
+	}
+	m.runningCapabilities = make(map[string]*runningCapability)
+	m.lggr.Info("LocalCapabilityManager stopped")
+	return errors.Join(errs...)
 }
 
 func (m *localCapabilityManager) Ready() error {
-	return m.StateMachine.Ready()
+	return m.Service.Ready()
 }
 
 func (m *localCapabilityManager) HealthReport() map[string]error {
