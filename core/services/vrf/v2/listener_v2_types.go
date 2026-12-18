@@ -76,7 +76,9 @@ type vrfPipelineResult struct {
 	// if it were to be fulfilled at the maximum gas price (i.e gas lane gas price).
 	maxFee *big.Int
 	// fundsNeeded indicates a "minimum balance" in juels or wei that must be held in the
-	// subscription's account in order to fulfill the request.
+	// subscription's account in order to fulfill the request. It is the worst-case
+	// charge (full callback gas limit plus overhead at the gas lane maximum price,
+	// including the premium), and is the amount reserved for the request.
 	fundsNeeded   *big.Int
 	run           *pipeline.Run
 	payload       string
@@ -116,7 +118,7 @@ func newBatchFulfillment(result vrfPipelineResult, fromAddress common.Address, v
 			result.req.req.RequestID(),
 		},
 		maxFees: []*big.Int{
-			result.maxFee,
+			result.fundsNeeded,
 		},
 		txHashes: []common.Hash{
 			result.req.req.Raw().TxHash,
@@ -163,7 +165,7 @@ func (b *batchFulfillments) addRun(result vrfPipelineResult, fromAddress common.
 			currBatch.totalGasLimit += result.gasLimit
 			currBatch.runs = append(currBatch.runs, result.run)
 			currBatch.reqIDs = append(currBatch.reqIDs, result.req.req.RequestID())
-			currBatch.maxFees = append(currBatch.maxFees, result.maxFee)
+			currBatch.maxFees = append(currBatch.maxFees, result.fundsNeeded)
 			currBatch.txHashes = append(currBatch.txHashes, result.req.req.Raw().TxHash)
 		}
 	}
