@@ -83,6 +83,7 @@ func (p *Plugin) Query(_ context.Context, _ ocr3types.OutcomeContext) (types.Que
 }
 
 func (p *Plugin) Observation(ctx context.Context, _ ocr3types.OutcomeContext, _ types.Query) (types.Observation, error) {
+	ringMetrics().RecordOracleRound(ctx, RingOraclePhaseObservation)
 	var wantShards uint32
 	var shardStatus map[uint32]*ringpb.ShardStatus
 
@@ -158,20 +159,25 @@ func (p *Plugin) collectShardInfo(aos []types.AttributedObservation) (shardHealt
 	return shardHealth, workflows, timestamps, wantShardVotes
 }
 
-func (p *Plugin) getHealthyShards(shardHealth map[uint32]int) []uint32 {
+func (p *Plugin) getHealthyShards(ctx context.Context, shardHealth map[uint32]int) []uint32 {
 	var healthyShards []uint32
+	m := ringMetrics()
 	for donID, votes := range shardHealth {
-		if votes > p.config.F {
+		healthy := votes > p.config.F
+		m.RecordShardHealth(ctx, donID, healthy)
+		if healthy {
 			healthyShards = append(healthyShards, donID)
 			p.store.SetShardHealth(donID, true)
 		}
 	}
 	slices.Sort(healthyShards)
+	m.RecordHealthyShardCount(ctx, len(healthyShards))
 
 	return healthyShards
 }
 
-func (p *Plugin) Outcome(_ context.Context, outctx ocr3types.OutcomeContext, _ types.Query, aos []types.AttributedObservation) (ocr3types.Outcome, error) {
+func (p *Plugin) Outcome(ctx context.Context, outctx ocr3types.OutcomeContext, _ types.Query, aos []types.AttributedObservation) (ocr3types.Outcome, error) {
+	ringMetrics().RecordOracleRound(ctx, RingOraclePhaseOutcome)
 	if len(aos) == 0 {
 		return nil, errors.New("RingOCR Outcome: no attributed observations")
 	}
@@ -201,7 +207,7 @@ func (p *Plugin) Outcome(_ context.Context, outctx ocr3types.OutcomeContext, _ t
 
 	allWorkflows = uniqueSorted(allWorkflows)
 
-	healthyShards := p.getHealthyShards(currentShardHealth)
+	healthyShards := p.getHealthyShards(ctx, currentShardHealth)
 
 	nextState, err := NextState(prior.State, wantShards, now, p.timeToSync)
 	if err != nil {
@@ -231,7 +237,8 @@ func (p *Plugin) Outcome(_ context.Context, outctx ocr3types.OutcomeContext, _ t
 	return proto.MarshalOptions{Deterministic: true}.Marshal(outcome)
 }
 
-func (p *Plugin) Reports(_ context.Context, _ uint64, outcome ocr3types.Outcome) ([]ocr3types.ReportPlus[[]byte], error) {
+func (p *Plugin) Reports(ctx context.Context, _ uint64, outcome ocr3types.Outcome) ([]ocr3types.ReportPlus[[]byte], error) {
+	ringMetrics().RecordOracleRound(ctx, RingOraclePhaseReport)
 	allOraclesTransmitNow := &ocr3types.TransmissionSchedule{
 		Transmitters:       make([]commontypes.OracleID, p.config.N),
 		TransmissionDelays: make([]time.Duration, p.config.N),
