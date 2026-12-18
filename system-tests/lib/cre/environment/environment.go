@@ -408,6 +408,9 @@ func SetupTestEnvironment(
 			testLogger.Info().Msgf("PostEnvStartup for feature %s executed successfully", feature.Flag())
 		}
 	}
+	if pErr := deliverOffchainRegistryPayloads(ctx, testLogger, input.Features.List(), input.NodeSets, dons, creEnvironment); pErr != nil {
+		return nil, pkgerrors.Wrap(pErr, "failed to deliver the offchain capabilities registry payloads")
+	}
 	fmt.Print(libformat.PurpleText("%s", input.StageGen.WrapAndNext("Features applied in %.2f seconds", input.StageGen.Elapsed().Seconds())))
 
 	// Sharding setup moved AFTER PostEnvStartup to ensure OCR3 configs work properly

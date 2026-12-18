@@ -5,8 +5,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	capabilitiespb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	cctypes "github.com/smartcontractkit/chainlink-confidential-compute/types"
+	job_pkg "github.com/smartcontractkit/chainlink/deployment/cre/jobs/pkg"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
+	"github.com/smartcontractkit/chainlink/v2/core/capabilities/globalconfig"
 )
 
 func nodeSetWithValues(name string, values map[string]any) *cre.NodeSet {
@@ -91,4 +94,28 @@ func TestEnclavesFromConfig(t *testing.T) {
 		_, err := EnclavesFromConfig(nodeSetWithValues(name, map[string]any{EnclavesConfigKey: "{not json"}), name)
 		require.ErrorContains(t, err, "failed to parse")
 	})
+}
+
+// The payload entry must pass the node's own payload validation and convert to the same launch config
+// the job spec carried.
+func TestSpecConfigMatchesJobConfigAndPassesNodeValidation(t *testing.T) {
+	t.Parallel()
+
+	keys := []string{"aa", "bb"}
+	specConfig, err := SpecConfig(keys)
+	require.NoError(t, err)
+
+	raw, err := job_pkg.BuildCapabilitiesRegistryPayload("cre", "local", 1, map[string]map[string]*capabilitiespb.CapabilityConfig{
+		"workflow": {"confidential-workflows@1.0.0-alpha": {SpecConfig: specConfig}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, globalconfig.Validate(raw), "the node must accept the confidential-workflows payload")
+
+	launch, err := globalconfig.SpecConfigMap(specConfig)
+	require.NoError(t, err)
+	require.Equal(t, "aa,bb", launch["EncryptedAPIKeys"])
+	require.Equal(t, true, launch["InsecureSkipTLSVerify"])
+	require.Equal(t, true, launch["EnableCache"])
+	require.EqualValues(t, 3, launch["MaxRetries"])
+	require.EqualValues(t, 5, launch["RetryBackoffSeconds"])
 }

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
@@ -26,6 +27,7 @@ import (
 	cctypes "github.com/smartcontractkit/chainlink-confidential-compute/types"
 	kcr "github.com/smartcontractkit/chainlink-evm/gethwrappers/keystone/generated/capabilities_registry_1_1_0"
 	"github.com/smartcontractkit/chainlink-protos/cre/go/values"
+	valuespb "github.com/smartcontractkit/chainlink-protos/cre/go/values/pb"
 	keystone_changeset "github.com/smartcontractkit/chainlink/deployment/keystone/changeset"
 	"github.com/smartcontractkit/chainlink/system-tests/lib/cre"
 )
@@ -134,6 +136,33 @@ func JobConfigJSON(encryptedAPIKeys []string) (string, error) {
 	}
 
 	return string(configBytes), nil
+}
+
+// SpecConfig returns the capability's launch config as registry spec_config, with the same keys and
+// values JobConfigJSON gives the job spec, so a node launching from the offchain registry payload gets
+// what the job spec used to supply.
+func SpecConfig(encryptedAPIKeys []string) (*valuespb.Map, error) {
+	raw, err := JobConfigJSON(encryptedAPIKeys)
+	if err != nil {
+		return nil, err
+	}
+
+	var cfg map[string]any
+	if err = json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, errors.Wrap(err, "failed to decode capability config")
+	}
+	for key, v := range cfg {
+		// encoding/json decodes every number as float64; keep integral ones integral.
+		if f, ok := v.(float64); ok && f == math.Trunc(f) {
+			cfg[key] = int64(f)
+		}
+	}
+
+	wrapped, err := values.NewMap(cfg)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to wrap capability spec config")
+	}
+	return values.ProtoMap(wrapped), nil
 }
 
 // RegistryCapabilityConfig builds the on-chain registry entry that publishes the

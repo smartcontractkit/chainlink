@@ -442,3 +442,65 @@ func chainsWithForwarders(blockchains []blockchains.Blockchain, nodeSets []cre.N
 
 	return chainsWithForwarders
 }
+
+// OffchainPayloadEntries returns the offchain registry payload entry of every EVM chain enabled on the
+// DON: the same spec_config the capability registers on-chain (shared by all nodes of the DON), and no
+// methodConfigs, as in the production payload. It is delivered for DONs whose nodes run with the offchain
+// registry gate on, where the on-chain spec_config is ignored.
+func (o *EVM) OffchainPayloadEntries(
+	_ context.Context,
+	_ zerolog.Logger,
+	don *cre.Don,
+	dons *cre.Dons,
+	creEnv *cre.Environment,
+) (map[string]*capabilitiespb.CapabilityConfig, error) {
+	var nodeSet cre.NodeSetWithCapabilityConfigs
+	for _, candidate := range dons.AsNodeSetWithChainCapabilities() {
+		if candidate.GetName() == don.Name {
+			nodeSet = candidate
+			break
+		}
+	}
+	if nodeSet == nil {
+		return nil, fmt.Errorf("could not find node set for DON %q", don.Name)
+	}
+
+	enabledChainIDs, err := nodeSet.GetEnabledChainIDsForCapability(flag)
+	if err != nil {
+		return nil, fmt.Errorf("could not find enabled chainIDs for '%s' in don '%s': %w", flag, don.Name, err)
+	}
+
+	entries := make(map[string]*capabilitiespb.CapabilityConfig, len(enabledChainIDs))
+	for _, chainID := range enabledChainIDs {
+		selector, selectorErr := chainselectors.SelectorFromChainId(chainID)
+		if selectorErr != nil {
+			return nil, errors.Wrapf(selectorErr, "failed to get selector from chainID: %d", chainID)
+		}
+
+		capabilityConfig, resolveErr := cre.ResolveCapabilityConfig(nodeSet, flag, cre.ChainCapabilityScope(chainID))
+		if resolveErr != nil {
+			return nil, fmt.Errorf("could not resolve capability config for '%s' on chain %d: %w", flag, chainID, resolveErr)
+		}
+
+		forwarder, addrErr := creEnv.CldfEnvironment.DataStore.Addresses().Get(datastore.NewAddressRefKey(
+			selector,
+			datastore.ContractType(keystone_changeset.KeystoneForwarder.String()),
+			semver.MustParse("1.0.0"),
+			"",
+		))
+		if addrErr != nil {
+			return nil, errors.Wrapf(addrErr, "failed to get CRE Forwarder address for chain %d", chainID)
+		}
+
+		specConfig, specErr := buildSpecConfig(chainID, forwarder.Address, capabilityConfig.Values)
+		if specErr != nil {
+			return nil, errors.Wrapf(specErr, "failed to build EVM spec config for chain %d", chainID)
+		}
+
+		entries["evm:ChainSelector:"+strconv.FormatUint(selector, 10)+"@1.0.0"] = &capabilitiespb.CapabilityConfig{SpecConfig: specConfig}
+	}
+
+	return entries, nil
+}
+
+var _ cre.OffchainPayloadContributor = (*EVM)(nil)
