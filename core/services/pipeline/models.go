@@ -32,6 +32,13 @@ type Spec struct {
 	JobType string `json:"-"`
 
 	Pipeline *Pipeline `json:"-" db:"-"` // This may be nil, or may be populated manually as a cache. There is no locking on this, so be careful
+
+	// InMemory marks a spec that is executed in-memory and has no backing
+	// pipeline_specs row (e.g. the juelsPerFeeCoinSource and gasPriceSubunitsSource
+	// pipelines parsed from a median PluginConfig). Such specs must not use the
+	// persisted bridge response cache: there is no FK-valid spec_id for them, and
+	// reusing another spec's id would collide on (spec_id, dot_id).
+	InMemory bool `json:"-"`
 }
 
 func (s *Spec) GetOrParsePipeline() (*Pipeline, error) {

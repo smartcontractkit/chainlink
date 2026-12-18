@@ -94,6 +94,11 @@ type BridgeTask struct {
 	httpClient        *http.Client
 	bridgeConnManager bridgeconn.BridgeConnManager
 
+	// cacheDisabled disables the persisted bridge response cache for this task. It
+	// is set by the pipeline runner for in-memory (synthetic) specs, which have no
+	// pipeline_specs row and therefore no FK-valid spec_id to cache under.
+	cacheDisabled bool
+
 	// requiredJSONPaths is populated in runner.InitializePipeline from strict
 	// downstream jsonparse tasks. When CheckRequired is true and cacheTTL is set,
 	// validation uses these paths to fall back to cache when the live response
@@ -156,6 +161,14 @@ func (t *BridgeTask) Run(ctx context.Context, lggr logger.Logger, vars Vars, inp
 	)
 	if err != nil {
 		return Result{Error: err}, runInfo
+	}
+
+	// In-memory (synthetic) specs have no pipeline_specs row, so their bridge tasks
+	// must not touch the persisted bridge response cache. Forcing cacheTTL to 0
+	// disables the read (resolveFailureOrCache) and both upserts, which are all
+	// gated on cacheTTL > 0.
+	if t.cacheDisabled {
+		cacheTTL = 0
 	}
 
 	if len(reqHeaders)%2 != 0 {
@@ -239,8 +252,9 @@ func (t *BridgeTask) Run(ctx context.Context, lggr logger.Logger, vars Vars, inp
 		}
 
 		// Persist successful connection-manager responses so future failures can
-		// fall back to them.
-		if !out.cachedResponse && cacheTTL > 0 {
+		// fall back to them. specID > 0 is a defensive guard: a non-positive spec
+		// has no pipeline_specs row to reference.
+		if !out.cachedResponse && cacheTTL > 0 && t.specID > 0 {
 			if upsertErr := t.orm.UpsertBridgeResponse(overtimeCtx, t.dotID, t.specID, out.body); upsertErr != nil {
 				lggr.Errorw("Bridge task: failed to upsert response in bridge cache", "err", upsertErr)
 			}
@@ -330,7 +344,7 @@ func (t *BridgeTask) Run(ctx context.Context, lggr logger.Logger, vars Vars, inp
 		}
 	}
 
-	if !cachedResponse && cacheTTL > 0 {
+	if !cachedResponse && cacheTTL > 0 && t.specID > 0 {
 		err := t.orm.UpsertBridgeResponse(overtimeCtx, t.dotID, t.specID, responseBytes)
 		if err != nil {
 			lggr.Errorw("Bridge task: failed to upsert response in bridge cache", "err", err)
@@ -440,7 +454,9 @@ func (t *BridgeTask) resolveFailureOrCache(
 	}
 
 	promBridgeErrors.WithLabelValues(t.Name).Inc()
-	if cacheTTL == 0 {
+	// cacheTTL == 0 or a non-positive spec ID means there is nothing valid to read
+	// from the persisted cache; return the error without attempting a fallback.
+	if cacheTTL == 0 || t.specID <= 0 {
 		lggr.Debugw("Bridge task: request failed",
 			"response", string(out.body),
 			"url", url.String(),
