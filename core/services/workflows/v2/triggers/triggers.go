@@ -10,7 +10,6 @@ import (
 
 	"github.com/jonboulle/clockwork"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -366,7 +365,7 @@ func Register(
 			registrationID := RegistrationID(meta.WorkflowID, i)
 			args := []any{"triggerID", sub.Id, "method", sub.Method}
 			if sub.Payload != nil {
-				args = append(args, "payload", protojson.Format(sub.Payload))
+				args = append(args, "payloadType", sub.Payload.GetTypeUrl(), "payloadSize", len(sub.Payload.GetValue()))
 			}
 			deps.Logger.Infow("Registering trigger", args...)
 			metadata := capabilities.RequestMetadata{

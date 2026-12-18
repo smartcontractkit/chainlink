@@ -556,9 +556,9 @@ func TestEngine_TriggerRegistrationLogging(t *testing.T) {
 	assert.Equal(t, zapcore.InfoLevel, entry.Level)
 	assert.Equal(t, "cron-trigger@1.0.0", entry.ContextMap()["triggerID"])
 	assert.Equal(t, "Trigger", entry.ContextMap()["method"])
-	payloadStr, ok := entry.ContextMap()["payload"].(string)
-	require.True(t, ok, "expected payload field in log")
-	assert.Contains(t, payloadStr, "Empty")
+	assert.Equal(t, payload.TypeUrl, entry.ContextMap()["payloadType"])
+	assert.EqualValues(t, len(payload.Value), entry.ContextMap()["payloadSize"])
+	assert.NotContains(t, entry.ContextMap(), "payload")
 }
 
 func wantExecutionID(t *testing.T, workflowID, triggerEventID string, triggerIndex int) string {
