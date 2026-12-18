@@ -12,6 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/registry"
@@ -382,6 +385,33 @@ func TestRegister(t *testing.T) {
 		assert.Equal(t, donConfigVer, md0.WorkflowDonConfigVersion)
 		assert.Equal(t, "trigger_0", md0.ReferenceID)
 		assert.Equal(t, orgID, md0.OrgID)
+	})
+
+	t.Run("logs payload type and size instead of payload contents", func(t *testing.T) {
+		t.Parallel()
+		payload, err := anypb.New(&emptypb.Empty{})
+		require.NoError(t, err)
+		payload.Value = []byte("payload-contents")
+		sub := &sdkpb.TriggerSubscription{Id: "trigger-a@1.0.0", Method: "method-a", Payload: payload}
+
+		trigger := capmocks.NewTriggerCapability(t)
+		trigger.EXPECT().RegisterTrigger(mock.Anything, mock.Anything).
+			Return((<-chan capabilities.TriggerResponse)(make(chan capabilities.TriggerResponse)), nil).Once()
+		capReg := regmocks.NewCapabilitiesRegistry(t)
+		capReg.EXPECT().GetTrigger(mock.Anything, sub.Id).Return(trigger, nil).Once()
+
+		deps := newRegisterDeps(t, capReg, limits.NewGateLimiter(true))
+		lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
+		deps.Logger = lggr
+		_, _, _, err = Register(t.Context(), deps, baseMeta, []*sdkpb.TriggerSubscription{sub})
+		require.NoError(t, err)
+
+		entries := logs.FilterMessage("Registering trigger").All()
+		require.Len(t, entries, 1)
+		fields := entries[0].ContextMap()
+		assert.Equal(t, payload.TypeUrl, fields["payloadType"])
+		assert.EqualValues(t, len(payload.Value), fields["payloadSize"])
+		assert.NotContains(t, fields, "payload")
 	})
 
 	t.Run("returns an error without registering when the chain gate is closed", func(t *testing.T) {
