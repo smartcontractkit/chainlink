@@ -2,7 +2,10 @@ package network
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -18,6 +21,8 @@ type WebSocketClient interface {
 
 type WebSocketClientConfig struct {
 	HandshakeTimeoutMillis uint32
+	// RootCAs overrides the system trust store (optional).
+	RootCAs *x509.CertPool
 }
 
 type webSocketClient struct {
@@ -29,6 +34,11 @@ type webSocketClient struct {
 func NewWebSocketClient(config WebSocketClientConfig, initiator ConnectionInitiator, lggr logger.Logger) WebSocketClient {
 	dialer := &websocket.Dialer{
 		HandshakeTimeout: time.Duration(config.HandshakeTimeoutMillis) * time.Millisecond,
+		TLSClientConfig: &tls.Config{
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			RootCAs:          config.RootCAs,
+		},
 	}
 	client := &webSocketClient{
 		initiator: initiator,
@@ -39,6 +49,9 @@ func NewWebSocketClient(config WebSocketClientConfig, initiator ConnectionInitia
 }
 
 func (c *webSocketClient) Connect(ctx context.Context, url *url.URL) (*websocket.Conn, error) {
+	if url.Scheme != "wss" {
+		return nil, fmt.Errorf("unsupported WebSocket URL scheme %q: only wss:// is allowed", url.Scheme)
+	}
 	authHeader, err := c.initiator.NewAuthHeader(ctx, url)
 	if err != nil {
 		return nil, err
