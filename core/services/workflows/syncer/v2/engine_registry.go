@@ -104,9 +104,10 @@ func (r *EngineRegistry) GetAll() []ServiceWithMetadata {
 	engines := make([]ServiceWithMetadata, 0, len(r.engines))
 	for workflowID, entry := range r.engines {
 		engines = append(engines, ServiceWithMetadata{
-			WorkflowID: workflowID,
-			Source:     entry.source,
-			Service:    entry.engine,
+			WorkflowID:   workflowID,
+			Source:       entry.source,
+			ReconcileKey: entry.reconcileKey,
+			Service:      entry.engine,
 		})
 	}
 	return engines
@@ -120,9 +121,10 @@ func (r *EngineRegistry) GetBySource(source string) []ServiceWithMetadata {
 	for workflowID, entry := range r.engines {
 		if entry.source == source {
 			result = append(result, ServiceWithMetadata{
-				WorkflowID: workflowID,
-				Source:     entry.source,
-				Service:    entry.engine,
+				WorkflowID:   workflowID,
+				Source:       entry.source,
+				ReconcileKey: entry.reconcileKey,
+				Service:      entry.engine,
 			})
 		}
 	}
