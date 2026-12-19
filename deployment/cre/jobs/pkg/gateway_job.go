@@ -62,6 +62,25 @@ type GatewayServiceConfig struct {
 	Handlers    []string
 	DONs        []string
 	Auth0       *Auth0Config
+	// HTTPCapabilitiesNodeRateLimiter overrides the default node rate limiter of the
+	// http-capabilities handler. Nil keeps the default.
+	HTTPCapabilitiesNodeRateLimiter *NodeRateLimiter
+}
+
+// NodeRateLimiter limits the messages a gateway handler accepts from DON nodes:
+// Global* across all nodes, PerSender* per node.
+type NodeRateLimiter struct {
+	GlobalRPS      Int `yaml:"globalRPS" json:"globalRPS"`
+	GlobalBurst    Int `yaml:"globalBurst" json:"globalBurst"`
+	PerSenderRPS   Int `yaml:"perSenderRPS" json:"perSenderRPS"`
+	PerSenderBurst Int `yaml:"perSenderBurst" json:"perSenderBurst"`
+}
+
+func (l NodeRateLimiter) validate() error {
+	if l.GlobalRPS <= 0 || l.GlobalBurst <= 0 || l.PerSenderRPS <= 0 || l.PerSenderBurst <= 0 {
+		return errors.New("node rate limiter values must be greater than 0")
+	}
+	return nil
 }
 
 type GatewayJob struct {
@@ -107,6 +126,17 @@ func (g GatewayJob) Validate() error {
 		}
 		if len(g.Services) == 0 {
 			return errors.New("must provide at least one service")
+		}
+		for _, svc := range g.Services {
+			if svc.HTTPCapabilitiesNodeRateLimiter == nil {
+				continue
+			}
+			if !slices.Contains(svc.Handlers, GatewayHandlerTypeHTTPCapabilities) {
+				return errors.New("service " + svc.ServiceName + ": httpCapabilitiesNodeRateLimiter set without the http-capabilities handler")
+			}
+			if err := svc.HTTPCapabilitiesNodeRateLimiter.validate(); err != nil {
+				return errors.New("service " + svc.ServiceName + ": " + err.Error())
+			}
 		}
 	} else if len(g.TargetDONs) == 0 {
 		return errors.New("must provide at least one target DON")
@@ -322,7 +352,7 @@ func (g GatewayJob) buildServicesAndShardedDONs() ([]shardedDON, []service, erro
 			case GatewayHandlerTypeVault:
 				handlers = append(handlers, newDefaultVaultHandler(g.RequestTimeoutSec, svcCfg.Auth0))
 			case GatewayHandlerTypeHTTPCapabilities:
-				handlers = append(handlers, newDefaultHTTPCapabilitiesHandler())
+				handlers = append(handlers, newHTTPCapabilitiesHandler(svcCfg.HTTPCapabilitiesNodeRateLimiter))
 			case GatewayHandlerTypeConfidentialRelay:
 				// -1 so the handler times out before the gateway, allowing a clean error response.
 				handlers = append(handlers, newDefaultConfidentialRelayHandler(g.RequestTimeoutSec-1))
@@ -493,17 +523,30 @@ type httpCapabilitiesHandlerConfig struct {
 }
 
 func newDefaultHTTPCapabilitiesHandler() handler {
+	return newHTTPCapabilitiesHandler(nil)
+}
+
+func newHTTPCapabilitiesHandler(limiter *NodeRateLimiter) handler {
+	rl := nodeRateLimiterConfig{
+		GlobalBurst:    100,
+		GlobalRPS:      500,
+		PerSenderBurst: 100,
+		PerSenderRPS:   100,
+	}
+	if limiter != nil {
+		rl = nodeRateLimiterConfig{
+			GlobalBurst:    int(limiter.GlobalBurst),
+			GlobalRPS:      int(limiter.GlobalRPS),
+			PerSenderBurst: int(limiter.PerSenderBurst),
+			PerSenderRPS:   int(limiter.PerSenderRPS),
+		}
+	}
 	return handler{
 		Name:        GatewayHandlerTypeHTTPCapabilities,
 		ServiceName: ServiceNameWorkflows,
 		Config: httpCapabilitiesHandlerConfig{
 			CleanUpPeriodMs: 10 * 60 * 1000, // 10 minutes
-			NodeRateLimiter: nodeRateLimiterConfig{
-				GlobalBurst:    100,
-				GlobalRPS:      500,
-				PerSenderBurst: 100,
-				PerSenderRPS:   100,
-			},
+			NodeRateLimiter: rl,
 		},
 	}
 }
