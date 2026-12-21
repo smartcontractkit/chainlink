@@ -1656,12 +1656,12 @@ github.com/smartcontractkit/chainlink-common/pkg/chipingress v0.0.11-0.202611190
 github.com/smartcontractkit/chainlink-common/pkg/chipingress v0.0.11-0.20261119075727-f272852ab605/go.mod h1:3yYb4lRMuGQp40rg4CYaYOv9HRXoy7XBc00L/cKzMB4=
 github.com/smartcontractkit/chainlink-common/x/config v0.0.0-20261207153019-dccb39086140 h1:dnv2wCGI4Eed7dNYwCbp7AwwaU4S6Jt6uTDgY98UtW8=
 github.com/smartcontractkit/chainlink-common/x/config v0.0.0-20261207153019-dccb39086140/go.mod h1:XD91mcyeryS26BXD27Cos5Dq4KeIHLoC3GMPD4sL8XU=
-github.com/smartcontractkit/chainlink-data-streams v1.2.0 h1:P7R+Yu3UjrPjmHY8zh3OK1X3AA3DRGoiGmJnRAwgMu8=
-github.com/smartcontractkit/chainlink-data-streams v1.2.0/go.mod h1:tOlRqX8S27VWEDkXToV1odeip75+nYgKAiXbA1L1rRc=
+github.com/smartcontractkit/chainlink-data-streams v1.2.1 h1:04De5VDK0ssVYSZHr0fNHpBaava6P8iqif5Ul32VLBo=
+github.com/smartcontractkit/chainlink-data-streams v1.2.1/go.mod h1:tOlRqX8S27VWEDkXToV1odeip75+nYgKAiXbA1L1rRc=
 github.com/smartcontractkit/chainlink-deployments-framework v0.126.0 h1:6ZZDfkbICoqDZtLnY5VlYxh27Dldeh8UmpIkW/FXQfo=
 github.com/smartcontractkit/chainlink-deployments-framework v0.126.0/go.mod h1:2CdkjRJmRt5WX3GE7ztY7NmQWtIjtaH5c/gcSjqfy5E=
-github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261209174038-be422c5c7ba5 h1:nBCl2QZ1VvZJxoBSsIu7U22hfKMa8lA8JDC4ZCYxus4=
-github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261209174038-be422c5c7ba5/go.mod h1:ETOrDCZAzHJeT4XIgqpcxatUGLFVVfnTN4PePTJ6FCY=
+github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261218192025-8bbfd4c929ae h1:LM5HixT58TbF7y6E08XS3P1QAYvH0JJ+FJJCFBvK3fI=
+github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261218192025-8bbfd4c929ae/go.mod h1:P4KAWCiiYbMQjie7WR/N349CKm9ZQmkY5R2Ovh7EdYk=
 github.com/smartcontractkit/chainlink-evm/contracts/cre/gobindings v0.0.0-20260403151002-2c91155b5501 h1:QJiXTG9CmaQAuMRn5JGi+Jhji7fSkehVnKpjc8oNJJY=
 github.com/smartcontractkit/chainlink-evm/contracts/cre/gobindings v0.0.0-20260403151002-2c91155b5501/go.mod h1:4cT1BeNF8DAn6In9zr3LayVCv1KzFeuxT7zcuNkfIb0=
 github.com/smartcontractkit/chainlink-evm/gethwrappers v0.0.0-20261005112317-b723176adfe8 h1:0fwJpbN4dMe8k+gGNRG4e0+FjZ6kmQw9k2whP4wAuyg=
