@@ -49,10 +49,10 @@ type observedState struct {
 // StateTombstone is a deleted workflow's durable record: the identity needed
 // to re-emit its level-0 fact with the T persisted when it was last emitted.
 type StateTombstone struct {
-	WorkflowID string
-	Owner      string
-	CreatedAt  uint64
-	StateObservedAt     int64
+	WorkflowID      string
+	Owner           string
+	CreatedAt       uint64
+	StateObservedAt int64
 }
 
 // stateTicker is the subset of *time.Ticker the re-emit loop uses; a test

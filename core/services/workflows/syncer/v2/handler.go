@@ -507,10 +507,10 @@ func (h *eventHandler) listStateTombstones(ctx context.Context) ([]StateTombston
 		tombs = append(
 			tombs,
 			StateTombstone{
-				WorkflowID: s.WorkflowID,
-				Owner:      s.WorkflowOwner,
-				CreatedAt:  uint64(s.RegisteredAt),
-				StateObservedAt:     s.StateObservedAt,
+				WorkflowID:      s.WorkflowID,
+				Owner:           s.WorkflowOwner,
+				CreatedAt:       uint64(s.RegisteredAt),
+				StateObservedAt: s.StateObservedAt,
 			},
 		) //nolint:gosec // G115: timestamp
 	}
@@ -1118,9 +1118,9 @@ func (h *eventHandler) createWorkflowSpec(
 		RegisteredAt: int64(
 			payload.CreatedAt,
 		), //nolint:gosec // G115: CreatedAt is a timestamp that cannot overflow int64
-		Source:       payload.Source,
-		StorageBytes: int64(len(decodedBinary)) + int64(len(config)),
-		StateObservedAt:       h.stateMeter.LastT(wfID),
+		Source:          payload.Source,
+		StorageBytes:    int64(len(decodedBinary)) + int64(len(config)),
+		StateObservedAt: h.stateMeter.LastT(wfID),
 	}
 
 	if _, err = h.workflowArtifactsStore.UpsertWorkflowSpec(ctx, entry); err != nil {
@@ -1511,8 +1511,9 @@ func (h *eventHandler) stopEngine(
 }
 
 // releaseSpecStorage soft-deletes the persisted spec row into a tombstone and,
-// iff a row actually transitioned to deleted, emits the -1 generation delta on both billing units
-// (workflow count and storage bytes). RowsAffected is the exactly-once gate: redeliveries
+// iff a row actually transitioned to deleted, emits the -1 generation delta on
+// the storage billing unit (workflow count is released by the state tombstone
+// flip). RowsAffected is the exactly-once gate: redeliveries
 // observe no row and emit nothing; a transient DELETE error returns before
 // emission so the retry emits when the delete lands. The event_id is derived
 // AFTER the delete from the row's persisted registered_at, so all nodes emit
@@ -1528,9 +1529,8 @@ func (h *eventHandler) releaseSpecStorage(ctx context.Context, workflowID, owner
 		if deletedSpec.RegisteredAt > 0 {
 			parts = append(parts, strconv.FormatInt(deletedSpec.RegisteredAt, 10))
 		}
-		h.specMeter.EmitSpecDelta(
+		h.specMeter.EmitStorageRelease(
 			ctx,
-			-1,
 			deletedSpec.StorageBytes,
 			workflowID,
 			owner,

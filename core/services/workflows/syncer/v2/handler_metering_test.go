@@ -341,10 +341,9 @@ func Test_meterRecords(t *testing.T) {
 		require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID}, "aabbccdd"))
 
 		records := emitter.Records()
-		require.Len(t, records, 2)
-		wantCountID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex())
-		requireSpecDelta(t, records[0], "-1", wfID.Hex(), wantCountID)
-		requireSpecBytesDelta(t, records[1], "-12", wfID.Hex(), meteringBytesEventID(wantCountID))
+		require.Len(t, records, 1)
+		wantBytesID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex())
+		requireSpecBytesDelta(t, records[0], "-12", wfID.Hex(), meteringBytesEventID(wantBytesID))
 	})
 
 	t.Run("no record when persisting a new spec fails", func(t *testing.T) {
@@ -405,10 +404,9 @@ func Test_meterRecords(t *testing.T) {
 		require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID}, "aabbccdd"))
 
 		records := emitter.Records()
-		require.Len(t, records, 2)
-		wantCountID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex())
-		requireSpecDelta(t, records[0], "-1", wfID.Hex(), wantCountID)
-		requireSpecBytesDelta(t, records[1], "-12", wfID.Hex(), meteringBytesEventID(wantCountID))
+		require.Len(t, records, 1)
+		wantBytesID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex())
+		requireSpecBytesDelta(t, records[0], "-12", wfID.Hex(), meteringBytesEventID(wantBytesID))
 	})
 
 	t.Run("emit failure never fails event handling", func(t *testing.T) {
@@ -595,10 +593,9 @@ func Test_meterRecords_RedeliveredDeleteEmitsExactlyOneDelta(t *testing.T) {
 	require.NoError(t, h.Handle(t.Context(), deleteEvent)) // redelivery
 
 	records := emitter.Records()
-	require.Len(t, records, 2, "redelivered delete must not emit a second -1 pair")
-	wantCountID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex())
-	requireSpecDelta(t, records[0], "-1", wfID.Hex(), wantCountID)
-	requireSpecBytesDelta(t, records[1], "-12", wfID.Hex(), meteringBytesEventID(wantCountID))
+	require.Len(t, records, 1, "redelivered delete must not emit a second -1 record")
+	wantBytesID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex())
+	requireSpecBytesDelta(t, records[0], "-12", wfID.Hex(), meteringBytesEventID(wantBytesID))
 }
 
 // Pause and activate are level-neutral: neither emits a metering delta on
@@ -760,13 +757,12 @@ func Test_meterRecords_FullLifecycleEmitsExactlyFourRecords(t *testing.T) {
 	require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID}, "aabbccdd"))
 
 	records := emitter.Records()
-	require.Len(t, records, 4, "exactly four records: +pair at register, -pair at delete")
+	require.Len(t, records, 3, "register pair plus the delete's storage release")
 	wantRegisterID := resourcemanager.EventID("workflow-spec-register", wfID.Hex(), strconv.FormatUint(createdAt, 10))
 	requireSpecDelta(t, records[0], "1", wfID.Hex(), wantRegisterID)
 	requireSpecBytesDelta(t, records[1], "12", wfID.Hex(), meteringBytesEventID(wantRegisterID))
 	wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), strconv.FormatUint(createdAt, 10))
-	requireSpecDelta(t, records[2], "-1", wfID.Hex(), wantDeleteID)
-	requireSpecBytesDelta(t, records[3], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
+	requireSpecBytesDelta(t, records[2], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
 }
 
 // A transient delete error returns before emission (no -1); a successful retry
@@ -795,16 +791,15 @@ func Test_meterRecords_TransientDeleteErrorThenRetryEmitsOnce(t *testing.T) {
 
 	err := h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID}, "aabbccdd")
 	require.ErrorIs(t, err, assert.AnError)
-	assert.Empty(t, emitter.Records()[2:], "failed delete must not emit a -pair")
+	assert.Empty(t, emitter.Records()[2:], "failed delete must not emit a storage release")
 
 	store.deleteErr = nil
 	require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID}, "aabbccdd"))
 
 	records := emitter.Records()
-	require.Len(t, records, 4, "exactly one -pair after successful retry")
+	require.Len(t, records, 3, "exactly one storage release after successful retry")
 	wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), "1")
-	requireSpecDelta(t, records[2], "-1", wfID.Hex(), wantDeleteID)
-	requireSpecBytesDelta(t, records[3], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
+	requireSpecBytesDelta(t, records[2], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
 }
 
 // A legacy row with RegisteredAt == 0 produces a delete event_id with no
@@ -825,10 +820,9 @@ func Test_meterRecords_LegacyRowDeleteUsesFallbackID(t *testing.T) {
 	require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: types.WorkflowID{88}}, "aabbccdd"))
 
 	records := emitter.Records()
-	require.Len(t, records, 2)
-	wantCountID := resourcemanager.EventID("workflow-spec-delete", types.WorkflowID{88}.Hex())
-	requireSpecDelta(t, records[0], "-1", types.WorkflowID{88}.Hex(), wantCountID)
-	requireSpecBytesDelta(t, records[1], "-12", types.WorkflowID{88}.Hex(), meteringBytesEventID(wantCountID))
+	require.Len(t, records, 1)
+	wantBytesID := resourcemanager.EventID("workflow-spec-delete", types.WorkflowID{88}.Hex())
+	requireSpecBytesDelta(t, records[0], "-12", types.WorkflowID{88}.Hex(), meteringBytesEventID(wantBytesID))
 }
 
 // Identical event sequences with RM nil / disabled / erroring emitter produce
@@ -914,13 +908,12 @@ func Test_meterRecords_SweepReleasesPausedTombstone(t *testing.T) {
 	require.NoError(t, h.Handle(t.Context(), Event{Name: WorkflowDeleted, Data: WorkflowDeletedEvent{WorkflowID: wfID}}))
 
 	records := emitter.Records()
-	require.Len(t, records, 4, "register +pair and sweep -pair")
+	require.Len(t, records, 3, "register +pair and sweep's storage release")
 	wantRegisterID := resourcemanager.EventID("workflow-spec-register", wfID.Hex(), strconv.FormatUint(createdAt, 10))
 	requireSpecDelta(t, records[0], "1", wfID.Hex(), wantRegisterID)
 	requireSpecBytesDelta(t, records[1], "12", wfID.Hex(), meteringBytesEventID(wantRegisterID))
 	wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), strconv.FormatUint(createdAt, 10))
-	requireSpecDelta(t, records[2], "-1", wfID.Hex(), wantDeleteID)
-	requireSpecBytesDelta(t, records[3], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
+	requireSpecBytesDelta(t, records[2], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
 }
 
 // A paused tombstone keeps reporting its registered storage level in snapshots
@@ -963,13 +956,12 @@ func Test_meterRecords_TombstoneSnapshotAndDeleteReleaseRegisteredBytes(t *testi
 	require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID}, "aabbccdd"))
 
 	records := emitter.Records()
-	require.Len(t, records, 4)
+	require.Len(t, records, 3)
 	wantRegisterID := resourcemanager.EventID("workflow-spec-register", wfID.Hex(), strconv.FormatUint(createdAt, 10))
 	requireSpecDelta(t, records[0], "1", wfID.Hex(), wantRegisterID)
 	requireSpecBytesDelta(t, records[1], "12", wfID.Hex(), meteringBytesEventID(wantRegisterID))
 	wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), strconv.FormatUint(createdAt, 10))
-	requireSpecDelta(t, records[2], "-1", wfID.Hex(), wantDeleteID)
-	requireSpecBytesDelta(t, records[3], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
+	requireSpecBytesDelta(t, records[2], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
 }
 
 // newTombstoneTestHandler builds a metering handler with a StateMeter wired to

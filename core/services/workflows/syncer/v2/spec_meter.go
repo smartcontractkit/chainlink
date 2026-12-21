@@ -138,14 +138,7 @@ func (sm *SpecMeter) EmitSpecDelta(ctx context.Context, delta, storageBytes int6
 	if sm == nil {
 		return
 	}
-	orgID := contexts.CREValue(ctx).Org
-	if orgID == "" && sm.orgResolver != nil && owner != "" {
-		if resolved, err := sm.orgResolver.Get(ctx, owner); err != nil {
-			sm.eng.Warnw("failed to resolve org ID for metering", "owner", owner, "err", err)
-		} else {
-			orgID = resolved
-		}
-	}
+	orgID := sm.resolveOrgID(ctx, owner)
 	// resource_id = workflow_id (the syncer meters one durable spec per workflow).
 	sm.rm.EmitDelta(ctx, sm.baseIdentity(), eventID, delta, resourcemanager.UtilizationFields{
 		ResourceType: meterResourceType,
@@ -157,6 +150,34 @@ func (sm *SpecMeter) EmitSpecDelta(ctx context.Context, delta, storageBytes int6
 		ResourceID:   workflowID,
 		OrgID:        orgID,
 	})
+}
+
+// EmitStorageRelease emits only the storage billing unit's release for a
+// deleted workflow; the count's release is owned by the state tombstone flip.
+func (sm *SpecMeter) EmitStorageRelease(ctx context.Context, storageBytes int64, workflowID, owner, eventID string) {
+	if sm == nil {
+		return
+	}
+	orgID := sm.resolveOrgID(ctx, owner)
+	sm.rm.EmitDelta(ctx, sm.baseIdentity(), resourcemanager.EventID(meterBytesEventNamespace, eventID), -storageBytes, resourcemanager.UtilizationFields{
+		ResourceType: meterResourceTypeBytes,
+		ResourceID:   workflowID,
+		OrgID:        orgID,
+	})
+}
+
+// resolveOrgID resolves the owner's org ID fail-open: the context's org wins,
+// then the org resolver; empty on failure.
+func (sm *SpecMeter) resolveOrgID(ctx context.Context, owner string) string {
+	orgID := contexts.CREValue(ctx).Org
+	if orgID == "" && sm.orgResolver != nil && owner != "" {
+		if resolved, err := sm.orgResolver.Get(ctx, owner); err != nil {
+			sm.eng.Warnw("failed to resolve org ID for metering", "owner", owner, "err", err)
+		} else {
+			orgID = resolved
+		}
+	}
+	return orgID
 }
 
 // baseIdentity returns the meter's identity with the workflow DON id folded in
