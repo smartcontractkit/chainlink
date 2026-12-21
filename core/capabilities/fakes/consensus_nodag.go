@@ -83,17 +83,7 @@ func NewFakeConsensusNoDAG(signers []ocr2key.KeyBundle, lggr logger.Logger, opts
 		fc.signersByEncoder[encoderStellar] = deterministicSigners(corekeys.Stellar, max(len(signers), 1))
 	}
 	fc.Service, fc.eng = services.NewEngine("fakeConsensusNoDAG", lggr)
-	fc.eng.OnStart(fc.start)
-	fc.eng.OnClose(fc.close)
 	return fc
-}
-
-func (fc *fakeConsensusNoDAG) start(ctx context.Context) error {
-	return nil
-}
-
-func (fc *fakeConsensusNoDAG) close() error {
-	return nil
 }
 
 // Simple bounces back the observation value, reshaping frequency_list fields

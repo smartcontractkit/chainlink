@@ -21,13 +21,11 @@ func NewPlugin(lggr logger.Logger) *Plugin {
 	return &Plugin{
 		Plugin:               loop.Plugin{Logger: lggr},
 		MedianProviderServer: reportingplugins.MedianProviderServer{},
-		stop:                 make(services.StopChan),
 	}
 }
 
 type Plugin struct {
 	loop.Plugin
-	stop services.StopChan
 	reportingplugins.MedianProviderServer
 }
 

@@ -73,10 +73,6 @@ func (s *Service) start(ctx context.Context) error {
 }
 
 // HealthReport returns the service health
-func (s *Service) HealthReport() map[string]error {
-	return map[string]error{ServiceName: s.Ready()}
-}
-
 // pollAllBridges polls all registered bridges using pagination
 func (s *Service) pollAllBridges(ctx context.Context) {
 	var allBridges []bridges.BridgeType

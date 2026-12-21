@@ -81,10 +81,6 @@ func (s *Service) start(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) HealthReport() map[string]error {
-	return map[string]error{ServiceName: s.Ready()}
-}
-
 // AfterJobStarted emits a create event when a job starts.
 func (s *Service) AfterJobStarted(ctx context.Context, jb job.Job) {
 	s.emit(ctx, jb, commonv1.CLJobInfoTrigger_CL_JOB_INFO_TRIGGER_CREATE, events.EmissionTrigger_EMISSION_TRIGGER_CREATE)

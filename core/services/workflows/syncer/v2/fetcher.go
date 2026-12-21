@@ -54,7 +54,7 @@ func NewFetcherService(lggr logger.Logger, wrapper gatewayConnector, storageClie
 	svc, eng := services.NewEngine("FetcherService", lggr)
 	s := &FetcherService{
 		Service:       svc,
-		lggr:          logger.Named(lggr, "FetcherService"),
+		lggr:          eng.SugaredLogger,
 		wrapper:       wrapper,
 		storageClient: storageClient,
 		selectorOpts:  selectorOpts,

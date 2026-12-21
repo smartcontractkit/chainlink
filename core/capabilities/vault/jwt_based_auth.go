@@ -164,7 +164,6 @@ func NewJWTBasedAuth(cfg JWTBasedAuthConfig, limitsFactory limits.Factory, lggr 
 	}
 	v.Service, v.eng = services.NewEngine("VaultJWTBasedAuth", v.lggr)
 	v.eng.OnStart(v.start)
-	v.eng.OnClose(v.close)
 
 	return v, nil
 }
@@ -175,10 +174,6 @@ func (v *jwtBasedAuth) start(context.Context) error {
 			v.lggr.Warnw("periodic JWKS refresh failed", "error", err)
 		}
 	})
-	return nil
-}
-
-func (v *jwtBasedAuth) close() error {
 	return nil
 }
 

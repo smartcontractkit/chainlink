@@ -142,18 +142,6 @@ func (m *localCapabilityManager) close() error {
 	return errors.Join(errs...)
 }
 
-func (m *localCapabilityManager) Ready() error {
-	return m.Service.Ready()
-}
-
-func (m *localCapabilityManager) HealthReport() map[string]error {
-	return map[string]error{m.Name(): m.Ready()}
-}
-
-func (m *localCapabilityManager) Name() string {
-	return m.lggr.Name()
-}
-
 // Reconcile compares running capabilities against the desired state from the registry.
 // It starts new capabilities, stops removed ones, and restarts those with changed config.
 // With the cutover on and no offchain payload applied, it leaves running capabilities untouched
