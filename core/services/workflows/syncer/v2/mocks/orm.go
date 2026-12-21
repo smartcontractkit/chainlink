@@ -504,17 +504,17 @@ func (_c *ORM_PruneWorkflowTombstones_Call) RunAndReturn(run func(context.Contex
 	return _c
 }
 
-// SaveWorkflowStateT provides a mock function with given fields: ctx, id, stateT
-func (_m *ORM) SaveWorkflowStateT(ctx context.Context, id string, stateT int64) error {
-	ret := _m.Called(ctx, id, stateT)
+// SaveWorkflowStateObservedAt provides a mock function with given fields: ctx, id, stateObservedAt
+func (_m *ORM) SaveWorkflowStateObservedAt(ctx context.Context, id string, stateObservedAt int64) error {
+	ret := _m.Called(ctx, id, stateObservedAt)
 
 	if len(ret) == 0 {
-		panic("no return value specified for SaveWorkflowStateT")
+		panic("no return value specified for SaveWorkflowStateObservedAt")
 	}
 
 	var r0 error
 	if rf, ok := ret.Get(0).(func(context.Context, string, int64) error); ok {
-		r0 = rf(ctx, id, stateT)
+		r0 = rf(ctx, id, stateObservedAt)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -522,20 +522,20 @@ func (_m *ORM) SaveWorkflowStateT(ctx context.Context, id string, stateT int64) 
 	return r0
 }
 
-// ORM_SaveWorkflowStateT_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveWorkflowStateT'
+// ORM_SaveWorkflowStateT_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveWorkflowStateObservedAt'
 type ORM_SaveWorkflowStateT_Call struct {
 	*mock.Call
 }
 
-// SaveWorkflowStateT is a helper method to define mock.On call
+// SaveWorkflowStateObservedAt is a helper method to define mock.On call
 //   - ctx context.Context
 //   - id string
-//   - stateT int64
-func (_e *ORM_Expecter) SaveWorkflowStateT(ctx interface{}, id interface{}, stateT interface{}) *ORM_SaveWorkflowStateT_Call {
-	return &ORM_SaveWorkflowStateT_Call{Call: _e.mock.On("SaveWorkflowStateT", ctx, id, stateT)}
+//   - stateObservedAt int64
+func (_e *ORM_Expecter) SaveWorkflowStateObservedAt(ctx interface{}, id interface{}, stateObservedAt interface{}) *ORM_SaveWorkflowStateT_Call {
+	return &ORM_SaveWorkflowStateT_Call{Call: _e.mock.On("SaveWorkflowStateObservedAt", ctx, id, stateObservedAt)}
 }
 
-func (_c *ORM_SaveWorkflowStateT_Call) Run(run func(ctx context.Context, id string, stateT int64)) *ORM_SaveWorkflowStateT_Call {
+func (_c *ORM_SaveWorkflowStateT_Call) Run(run func(ctx context.Context, id string, stateObservedAt int64)) *ORM_SaveWorkflowStateT_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		run(args[0].(context.Context), args[1].(string), args[2].(int64))
 	})

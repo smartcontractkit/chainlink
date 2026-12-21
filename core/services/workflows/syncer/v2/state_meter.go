@@ -52,7 +52,7 @@ type StateTombstone struct {
 	WorkflowID string
 	Owner      string
 	CreatedAt  uint64
-	StateT     int64
+	StateObservedAt     int64
 }
 
 // stateTicker is the subset of *time.Ticker the re-emit loop uses; a test
@@ -316,7 +316,7 @@ func (sm *StateMeter) reemitTombstones(ctx context.Context) {
 		return
 	}
 	for _, tb := range tombs {
-		if tb.StateT == 0 {
+		if tb.StateObservedAt == 0 {
 			continue
 		}
 		sm.mu.Lock()
@@ -328,7 +328,7 @@ func (sm *StateMeter) reemitTombstones(ctx context.Context) {
 		sm.emit(
 			ctx,
 			tb.WorkflowID,
-			observedState{level: 0, lastT: tb.StateT, owner: tb.Owner, createdAt: tb.CreatedAt},
+			observedState{level: 0, lastT: tb.StateObservedAt, owner: tb.Owner, createdAt: tb.CreatedAt},
 		)
 	}
 }

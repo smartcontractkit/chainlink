@@ -389,7 +389,7 @@ type WorkflowArtifactsStore interface {
 	DeleteWorkflowArtifactsBatch(ctx context.Context, workflowIDs []string) error
 	ListWorkflowTombstones(ctx context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error)
 	PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) error
-	SaveWorkflowStateT(ctx context.Context, workflowID string, stateT int64) error
+	SaveWorkflowStateObservedAt(ctx context.Context, workflowID string, stateObservedAt int64) error
 	SaveTriggerSubscriptions(ctx context.Context, workflowID string, payload []byte) error
 }
 
@@ -460,7 +460,7 @@ func NewEventHandler(
 
 	if eh.stateMeter != nil && eh.workflowArtifactsStore != nil {
 		eh.stateMeter.SetPersistence(
-			eh.workflowArtifactsStore.SaveWorkflowStateT,
+			eh.workflowArtifactsStore.SaveWorkflowStateObservedAt,
 			eh.listStateTombstones,
 		)
 	}
@@ -510,7 +510,7 @@ func (h *eventHandler) listStateTombstones(ctx context.Context) ([]StateTombston
 				WorkflowID: s.WorkflowID,
 				Owner:      s.WorkflowOwner,
 				CreatedAt:  uint64(s.RegisteredAt),
-				StateT:     s.StateT,
+				StateObservedAt:     s.StateObservedAt,
 			},
 		) //nolint:gosec // G115: timestamp
 	}
@@ -1120,7 +1120,7 @@ func (h *eventHandler) createWorkflowSpec(
 		), //nolint:gosec // G115: CreatedAt is a timestamp that cannot overflow int64
 		Source:       payload.Source,
 		StorageBytes: int64(len(decodedBinary)) + int64(len(config)),
-		StateT:       h.stateMeter.LastT(wfID),
+		StateObservedAt:       h.stateMeter.LastT(wfID),
 	}
 
 	if _, err = h.workflowArtifactsStore.UpsertWorkflowSpec(ctx, entry); err != nil {

@@ -22,14 +22,14 @@ type WorkflowSpecsDS interface {
 	GetWorkflowSpec(ctx context.Context, id string) (*job.WorkflowSpec, error)
 
 	// ListWorkflowSpecs returns the persisted, non-deleted workflow specs. It
-	// projects only identity columns, storage_bytes and state_t; other fields
+	// projects only identity columns, storage_bytes and state_observed_at; other fields
 	// are left zero to keep returned batch size small. Deleted tombstones are
 	// excluded so they neither meter nor get swept.
 	ListWorkflowSpecs(ctx context.Context) ([]*job.WorkflowSpec, error)
 
 	// DeleteWorkflowSpec soft-deletes the spec row for id: status becomes
 	// deleted, the payload is cleared and updated_at bumps, leaving a tombstone
-	// (state_t and storage_bytes kept) that ListWorkflowTombstones serves until
+	// (state_observed_at and storage_bytes kept) that ListWorkflowTombstones serves until
 	// PruneWorkflowTombstones removes it. Idempotent: a missing or already
 	// deleted row returns (nil, nil), not an error. The transitioned row
 	// (including storage_bytes) is returned so the caller can derive the
@@ -49,16 +49,16 @@ type WorkflowSpecsDS interface {
 	PauseWorkflowSpec(ctx context.Context, id string) error
 
 	// ListWorkflowTombstones returns deleted tombstones updated within ttl
-	// (workflow_id, workflow_owner, registered_at, state_t).
+	// (workflow_id, workflow_owner, registered_at, state_observed_at).
 	ListWorkflowTombstones(ctx context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error)
 
 	// PruneWorkflowTombstones hard-deletes deleted tombstones last updated
 	// more than ttl ago.
 	PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) error
 
-	// SaveWorkflowStateT records the time of the last state fact emitted for
+	// SaveWorkflowStateObservedAt records the time of the last state fact emitted for
 	// id. A missing row is a no-op.
-	SaveWorkflowStateT(ctx context.Context, id string, stateT int64) error
+	SaveWorkflowStateObservedAt(ctx context.Context, id string, stateObservedAt int64) error
 
 	// DeleteWorkflowSpecs deletes workflow specs for the given workflow IDs in a single query.
 	DeleteWorkflowSpecs(ctx context.Context, ids []string) error
@@ -113,7 +113,7 @@ func (orm *orm) UpsertWorkflowSpec(ctx context.Context, spec *job.WorkflowSpec) 
 			registered_at,
 			source,
 			storage_bytes,
-			state_t
+			state_observed_at
 		) VALUES (
 			:workflow,
 			:config,
@@ -131,7 +131,7 @@ func (orm *orm) UpsertWorkflowSpec(ctx context.Context, spec *job.WorkflowSpec) 
 			:registered_at,
 			:source,
 			:storage_bytes,
-			:state_t
+			:state_observed_at
 		) ON CONFLICT (workflow_id) DO UPDATE
 		SET
 			workflow = EXCLUDED.workflow,
@@ -149,7 +149,7 @@ func (orm *orm) UpsertWorkflowSpec(ctx context.Context, spec *job.WorkflowSpec) 
 			registered_at = EXCLUDED.registered_at,
 			source = EXCLUDED.source,
 			storage_bytes = EXCLUDED.storage_bytes,
-			state_t = EXCLUDED.state_t
+			state_observed_at = EXCLUDED.state_observed_at
 		RETURNING id
 	`
 
@@ -191,7 +191,7 @@ func (orm *orm) GetWorkflowSpec(ctx context.Context, id string) (*job.WorkflowSp
 // metering snapshot path.
 func (orm *orm) ListWorkflowSpecs(ctx context.Context) ([]*job.WorkflowSpec, error) {
 	query := `
-		SELECT workflow_id, workflow_owner, registered_at, source, storage_bytes, state_t
+		SELECT workflow_id, workflow_owner, registered_at, source, storage_bytes, state_observed_at
 		FROM workflow_specs_v2
 		WHERE status <> $1
 	`
@@ -210,7 +210,7 @@ func (orm *orm) DeleteWorkflowSpec(ctx context.Context, id string) (*job.Workflo
 		WHERE workflow_id = $1 AND status <> $2
 		RETURNING id, workflow, config, workflow_id, workflow_owner, workflow_name,
 			workflow_tag, status, binary_url, config_url, created_at, updated_at,
-			spec_type, attributes, registered_at, source, storage_bytes, state_t`
+			spec_type, attributes, registered_at, source, storage_bytes, state_observed_at`
 	var spec job.WorkflowSpec
 	err := orm.ds.GetContext(ctx, &spec, query, id, job.WorkflowSpecStatusDeleted)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -226,7 +226,7 @@ func (orm *orm) ListWorkflowTombstones(
 	ctx context.Context,
 	ttl time.Duration,
 ) ([]*job.WorkflowSpec, error) {
-	query := `SELECT workflow_id, workflow_owner, registered_at, state_t
+	query := `SELECT workflow_id, workflow_owner, registered_at, state_observed_at
 		FROM workflow_specs_v2
 		WHERE status = $1 AND updated_at >= now() - make_interval(secs => $2)`
 	var specs []*job.WorkflowSpec
@@ -243,9 +243,9 @@ func (orm *orm) PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) 
 	return err
 }
 
-func (orm *orm) SaveWorkflowStateT(ctx context.Context, id string, stateT int64) error {
-	query := `UPDATE workflow_specs_v2 SET state_t = $2 WHERE workflow_id = $1`
-	_, err := orm.ds.ExecContext(ctx, query, id, stateT)
+func (orm *orm) SaveWorkflowStateObservedAt(ctx context.Context, id string, stateObservedAt int64) error {
+	query := `UPDATE workflow_specs_v2 SET state_observed_at = $2 WHERE workflow_id = $1`
+	_, err := orm.ds.ExecContext(ctx, query, id, stateObservedAt)
 	return err
 }
 

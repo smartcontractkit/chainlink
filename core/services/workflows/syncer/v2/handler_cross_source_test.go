@@ -98,7 +98,7 @@ func (o *singleRowORM) ListWorkflowTombstones(context.Context, time.Duration) ([
 
 func (o *singleRowORM) PruneWorkflowTombstones(context.Context, time.Duration) error { return nil }
 
-func (o *singleRowORM) SaveWorkflowStateT(context.Context, string, int64) error { return nil }
+func (o *singleRowORM) SaveWorkflowStateObservedAt(context.Context, string, int64) error { return nil }
 
 func (o *singleRowORM) SaveTriggerSubscriptions(context.Context, string, []byte) error {
 	return nil

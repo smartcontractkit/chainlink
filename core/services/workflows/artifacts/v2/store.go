@@ -255,9 +255,9 @@ func (h *Store) PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) 
 	return h.orm.PruneWorkflowTombstones(ctx, ttl)
 }
 
-// SaveWorkflowStateT records the time of the last state fact emitted for the workflow.
-func (h *Store) SaveWorkflowStateT(ctx context.Context, workflowID string, stateT int64) error {
-	return h.orm.SaveWorkflowStateT(ctx, workflowID, stateT)
+// SaveWorkflowStateObservedAt records the time of the last state fact emitted for the workflow.
+func (h *Store) SaveWorkflowStateObservedAt(ctx context.Context, workflowID string, stateObservedAt int64) error {
+	return h.orm.SaveWorkflowStateObservedAt(ctx, workflowID, stateObservedAt)
 }
 
 func (h *Store) PauseWorkflowArtifacts(ctx context.Context, workflowID string) error {

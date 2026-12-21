@@ -1004,13 +1004,13 @@ func registerForTombstone(t *testing.T, h *eventHandler, createdAt uint64) {
 	}))
 }
 
-// Deleting soft-deletes the row into a tombstone keeping state_t, and the -1
+// Deleting soft-deletes the row into a tombstone keeping state_observed_at, and the -1
 // pair still fires exactly once (gated on the UPDATE actually transitioning).
 func Test_tombstone_SoftDeleteKeepsRowAndEmitsOnce(t *testing.T) {
 	t.Parallel()
 	h, store, _, stateIDs := newTombstoneTestHandler(t)
 	registerForTombstone(t, h, 456)
-	require.Positive(t, store.spec.StateT, "the level-1 T is persisted on the row")
+	require.Positive(t, store.spec.StateObservedAt, "the level-1 T is persisted on the row")
 
 	del := WorkflowDeletedEvent{WorkflowID: meteringwfID}
 	require.NoError(t, h.workflowDeletedEvent(t.Context(), del, "aabbccdd"))
@@ -1024,7 +1024,7 @@ func Test_tombstone_SoftDeleteKeepsRowAndEmitsOnce(t *testing.T) {
 
 	ids := stateIDs()
 	require.Len(t, ids, 2, "level 1 then a single level 0; the redelivered delete adds nothing")
-	assert.Equal(t, stateEventID(0, meteringwfID.Hex(), 456, store.spec.StateT), ids[1], "the persisted T is the level-0 fact's T")
+	assert.Equal(t, stateEventID(0, meteringwfID.Hex(), 456, store.spec.StateObservedAt), ids[1], "the persisted T is the level-0 fact's T")
 }
 
 // The tombstone keeps re-emitting level 0 with the saved T on the re-emit pass.
@@ -1040,7 +1040,7 @@ func Test_tombstone_ReemitsLevelZeroWithSavedT(t *testing.T) {
 
 	ids := stateIDs()
 	require.Len(t, ids, before+2)
-	want := stateEventID(0, meteringwfID.Hex(), 456, store.spec.StateT)
+	want := stateEventID(0, meteringwfID.Hex(), 456, store.spec.StateObservedAt)
 	assert.Equal(t, want, ids[before])
 	assert.Equal(t, want, ids[before+1])
 }

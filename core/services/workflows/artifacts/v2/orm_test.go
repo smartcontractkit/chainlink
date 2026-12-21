@@ -366,17 +366,17 @@ func Test_WorkflowTombstones(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
-	require.NoError(t, orm.SaveWorkflowStateT(ctx, "tomb-live", 1700000000))
-	require.NoError(t, orm.SaveWorkflowStateT(ctx, "tomb-old", 1700000001))
+	require.NoError(t, orm.SaveWorkflowStateObservedAt(ctx, "tomb-live", 1700000000))
+	require.NoError(t, orm.SaveWorkflowStateObservedAt(ctx, "tomb-old", 1700000001))
 	for _, id := range []string{"tomb-live", "tomb-old"} {
 		deleted, err := orm.DeleteWorkflowSpec(ctx, id)
 		require.NoError(t, err)
 		require.NotNil(t, deleted)
 	}
-	// Deleting keeps state_t.
+	// Deleting keeps state_observed_at.
 	live, err := orm.GetWorkflowSpec(ctx, "tomb-live")
 	require.NoError(t, err)
-	assert.Equal(t, int64(1700000000), live.StateT)
+	assert.Equal(t, int64(1700000000), live.StateObservedAt)
 
 	// Pausing a deleted tombstone must not resurrect it as paused.
 	require.NoError(t, orm.PauseWorkflowSpec(ctx, "tomb-live"))
@@ -397,7 +397,7 @@ func Test_WorkflowTombstones(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tombs, 1)
 	assert.Equal(t, "tomb-live", tombs[0].WorkflowID)
-	assert.Equal(t, int64(1700000000), tombs[0].StateT)
+	assert.Equal(t, int64(1700000000), tombs[0].StateObservedAt)
 
 	require.NoError(t, orm.PruneWorkflowTombstones(ctx, 24*time.Hour))
 	_, err = orm.GetWorkflowSpec(ctx, "tomb-old")

@@ -1350,8 +1350,8 @@ func (m *mockArtifactStore) PruneWorkflowTombstones(ctx context.Context, ttl tim
 	return m.artifactStore.PruneWorkflowTombstones(ctx, ttl)
 }
 
-func (m *mockArtifactStore) SaveWorkflowStateT(ctx context.Context, workflowID string, stateT int64) error {
-	return m.artifactStore.SaveWorkflowStateT(ctx, workflowID, stateT)
+func (m *mockArtifactStore) SaveWorkflowStateObservedAt(ctx context.Context, workflowID string, stateObservedAt int64) error {
+	return m.artifactStore.SaveWorkflowStateObservedAt(ctx, workflowID, stateObservedAt)
 }
 
 func (m *mockArtifactStore) SaveTriggerSubscriptions(ctx context.Context, workflowID string, payload []byte) error {
@@ -1710,9 +1710,9 @@ func (s *stubWorkflowArtifactsStore) PruneWorkflowTombstones(_ context.Context, 
 	return nil
 }
 
-func (s *stubWorkflowArtifactsStore) SaveWorkflowStateT(_ context.Context, workflowID string, stateT int64) error {
+func (s *stubWorkflowArtifactsStore) SaveWorkflowStateObservedAt(_ context.Context, workflowID string, stateObservedAt int64) error {
 	if s.spec != nil && s.spec.WorkflowID == workflowID {
-		s.spec.StateT = stateT
+		s.spec.StateObservedAt = stateObservedAt
 	}
 	return nil
 }
