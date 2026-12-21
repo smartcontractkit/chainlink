@@ -630,8 +630,8 @@ require (
 	github.com/smartcontractkit/chainlink-ccip/deployment v0.0.0-20261001213322-a2d686f610ca // indirect
 	github.com/smartcontractkit/chainlink-ccv v0.16.0 // indirect
 	github.com/smartcontractkit/chainlink-common/x/config v0.0.0-20261207153019-dccb39086140 // indirect
-	github.com/smartcontractkit/chainlink-data-streams v1.2.0 // indirect
-	github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261209174038-be422c5c7ba5 // indirect
+	github.com/smartcontractkit/chainlink-data-streams v1.2.1 // indirect
+	github.com/smartcontractkit/chainlink-evm v0.3.4-0.20261218192025-8bbfd4c929ae // indirect
 	github.com/smartcontractkit/chainlink-feeds v0.1.2-0.20250227211209-7cd000095135 // indirect
 	github.com/smartcontractkit/chainlink-framework/chains v0.0.0-20261009212658-df7dcfcb7a77 // indirect
 	github.com/smartcontractkit/chainlink-framework/metrics v0.0.0-20260814143946-b5a88c16af02 // indirect

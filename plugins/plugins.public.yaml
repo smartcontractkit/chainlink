@@ -43,7 +43,7 @@ plugins:
 
   streams:
     - moduleURI: "github.com/smartcontractkit/chainlink-data-streams"
-      gitRef: "v1.2.0"
+      gitRef: "v1.2.1"
       installPath: "./mercury/cmd/chainlink-mercury"
 
   ton:
@@ -58,7 +58,7 @@ plugins:
 
   evm:
     - moduleURI: "github.com/smartcontractkit/chainlink-evm"
-      gitRef: "v0.3.4-0.20261209174038-be422c5c7ba5"
+      gitRef: "v0.3.4-0.20261218192025-8bbfd4c929ae"
       installPath: "./pkg/cmd/chainlink-evm"
 
   capability-cron:
