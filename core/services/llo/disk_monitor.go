@@ -2,6 +2,7 @@ package llo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 )
@@ -52,8 +52,8 @@ type KeyValueStoreDiskMonitor struct {
 	digests map[string]struct{}
 }
 
-func NewKeyValueStoreDiskMonitor(lggr logger.Logger, dir string, externalJobID string) (*KeyValueStoreDiskMonitor, error) {
-	g, err := beholder.GetMeter().Int64Gauge(gaugeKeyValueStoreDiskUsageBytes)
+func NewKeyValueStoreDiskMonitor(lggr logger.Logger, meter metric.Meter, dir string, externalJobID string) (*KeyValueStoreDiskMonitor, error) {
+	g, err := meter.Int64Gauge(gaugeKeyValueStoreDiskUsageBytes)
 	if err != nil {
 		return nil, fmt.Errorf("int64 gauge %q: %w", gaugeKeyValueStoreDiskUsageBytes, err)
 	}
@@ -121,19 +121,28 @@ func (m *KeyValueStoreDiskMonitor) record(ctx context.Context, configDigest stri
 func keyValueStoreDiskUsage(dir string) (total int64, perDigest map[string]int64, err error) {
 	perDigest = map[string]int64{}
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if errors.Is(walkErr, fs.ErrNotExist) {
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
 			return nil
+		}
+		info, infoErr := d.Info()
+		if errors.Is(infoErr, fs.ErrNotExist) {
+			return nil
+		}
+		if infoErr != nil {
+			return infoErr
 		}
 		size := info.Size()
 		total += size
 
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return nil
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			return relErr
 		}
 		top, _, nested := strings.Cut(filepath.ToSlash(rel), "/")
 		if nested && strings.HasSuffix(top, keyValueDatabaseSuffix) {

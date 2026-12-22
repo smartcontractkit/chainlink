@@ -1917,7 +1917,7 @@ func (d *Delegate) newServicesLLO(
 				return nil, fmt.Errorf("failed to create LLO key value store directory: %w", err)
 			}
 			cfg.KeyValueDatabaseFactory = kvdb.NewPebbleKeyValueDatabaseFactory(fullPath)
-			if diskMonitor, err = llo.NewKeyValueStoreDiskMonitor(lggr, fullPath, jb.ExternalJobID.String()); err != nil {
+			if diskMonitor, err = llo.NewKeyValueStoreDiskMonitor(lggr, d.meter, fullPath, jb.ExternalJobID.String()); err != nil {
 				return nil, fmt.Errorf("failed to create LLO key value store disk monitor: %w", err)
 			}
 		}
