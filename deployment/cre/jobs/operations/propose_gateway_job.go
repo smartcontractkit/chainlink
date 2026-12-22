@@ -62,6 +62,9 @@ type GatewayService struct {
 	// matches the DonID in their GatewayConnector config. A non-sharded DON has a single shard.
 	ShardedDONs [][]string       `yaml:"shardedDONs"`
 	Auth0       *pkg.Auth0Config `yaml:"auth0,omitempty"`
+	// HTTPCapabilitiesNodeRateLimiter overrides the http-capabilities handler's node rate limiter
+	// (default globalRPS 500, globalBurst 100, perSenderRPS 100, perSenderBurst 100).
+	HTTPCapabilitiesNodeRateLimiter *pkg.NodeRateLimiter `yaml:"httpCapabilitiesNodeRateLimiter,omitempty"`
 }
 
 // allShardedDONs returns the service's ShardedDONs followed by its deprecated DONs,
@@ -206,6 +209,8 @@ func buildServiceCentricJob(deps ProposeGatewayJobDeps, input ProposeGatewayJobI
 			Handlers:    svc.Handlers,
 			DONs:        donNames,
 			Auth0:       svc.Auth0,
+
+			HTTPCapabilitiesNodeRateLimiter: svc.HTTPCapabilitiesNodeRateLimiter,
 		}
 	}
 
