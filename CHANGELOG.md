@@ -4,6 +4,12 @@
 
 ### Patch Changes
 
+- [#24430](https://github.com/smartcontractkit/chainlink/pull/24430) [`541620c`](https://github.com/smartcontractkit/chainlink/commit/541620cb5cd141ea5328743cf7140fbded83fdb2) - Fixed CRE Solana forwarder contract IDL #internal
+
+## 2.77.6
+
+### Patch Changes
+
 - Hotfix release from v2.77.0
 
 ## 2.77.0
