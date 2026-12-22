@@ -1,5 +1,89 @@
 # Changelog Chainlink Core
 
+## 2.78.0 - PREVIEW
+
+## added
+
+- [#22889](https://github.com/smartcontractkit/chainlink/pull/22889) [`bed1ad0`](https://github.com/smartcontractkit/chainlink/commit/bed1ad0faf4702e03ea5357693f306a910eda406) - #added Added OIDC login support to the CLI via the OAuth 2.0 device authorization grant (RFC 8628). When a node is configured with `AuthenticationMethod = 'oidc'`, `chainlink admin login` (with no credentials file) now performs a browser-based device flow against the identity provider, brokered by the node. The local email/password path is unchanged and remains available as a break-glass admin.
+  
+  #changed The OIDC authorization-code (operator UI) flow now always uses PKCE (RFC 7636). The OIDC `ClientSecret` is now optional: confidential clients still send it, while public clients (required for the device flow) rely on PKCE instead. Existing confidential-client deployments are unaffected.
+  
+  #changed Hardened OIDC device and auth-code flows: server-side PKCE verifier and OIDC nonce (the session cookie holds only the anti-CSRF state), email claim validation, orphan-session cleanup if cookie bind fails, and a stricter CLI `/oidc-enabled` probe. Browser login state and device-flow results are stored in Postgres so any replica can finish a login. The provider device code stays on the replica that started the flow and is not written to the database. Device-flow lifetime is capped at five minutes. A verification URI whose host does not match the configured provider is rejected. Groups the node does not know are ignored; the highest configured role group picks the role. A denied device login tells the CLI why, including when none of the user's groups map to a node role. OIDC API tokens cannot be created or used. Debug request logs redact the OIDC authorization code and state.
+  
+  #added `WebServer.OIDC.DeviceFlowAllowedCIDRs` lists the client networks (for example the operator VPN or bastion range) that may use the CLI device login. It defaults to empty, which turns the device login off; requests from outside the list get 403. Browser login is not affected. A device login request that carries `X-Forwarded-For`, `X-Real-IP` or `Forwarded` from a peer outside `TrustedProxyCIDRs` gets 403, so an unlisted proxy inside the allow-list does not let every caller behind it in.
+  
+  #added `WebServer.OIDC.TrustedProxyCIDRs` lists the load balancers and proxies in front of the node. The OIDC login routes believe `X-Forwarded-For` only from these hops and take the first address outside them as the client. It defaults to empty, which uses the socket peer and ignores the header.
+  
+  #changed The node no longer passes the identity provider's `verification_uri_complete` to the CLI, and the CLI no longer prints a pre-filled approval link. The operator types the user code at the identity provider, which removes the one-click approval a forwarded link would allow.
+  
+  #changed The CLI refuses device login unless `--remote-node-url` uses https (plain http only for localhost) and TLS verification is on, and refuses to show a verification URI that is not https. Note the CLI does not check the verification URI host itself; the node checks it against the configured provider.
+  
+  #changed Device-flow abuse limits: dedicated pre-auth rate limits on `/oidc-device/start` and `/oidc-device/poll`, keyed per IPv4 address or IPv6 /64, and on `/oidc-login`, keyed per IPv4 address or IPv6 /48. A device flow the CLI stops polling for 30 seconds (or three poll intervals, if longer) releases its slot and stops polling the identity provider. `/oidc-login` caps pending sign-ins at 50 per client and 10,000 in total, and answers 503 with `Retry-After` past either.
+  
+  #added `AUTH_DEVICE_FLOW_STARTED` audit event with the client IP, User-Agent and a handle fingerprint. Device-flow success and failure events carry the same fingerprint and the starting client IP; success also records the redeeming IP and `client_ip_mismatch` when the two differ.
+
+- [#24367](https://github.com/smartcontractkit/chainlink/pull/24367) [`b99fe40`](https://github.com/smartcontractkit/chainlink/commit/b99fe404104ec0ab2b5ae4d632e1d5aaa8aae453) - #added Map `confidential-http` and `confidential-workflows` capability IDs to their plugin commands so they can launch from the capabilities registry via `RegistryBasedLaunchAllowlist`.
+
+- [#24368](https://github.com/smartcontractkit/chainlink/pull/24368) [`f32cf6b`](https://github.com/smartcontractkit/chainlink/commit/f32cf6b502ad84e879bd289a9976f5fca3832640) - #added Standard capability v2 processes get the node's OCR networking and the capabilities registry's OCR3 configs, as the node's own oracles run them, and the node runs consensus v2 (`consensusv2`) instead of the legacy consensus plugin while `ConsensusV2ActivePeriod` is active.
+
+- [#24408](https://github.com/smartcontractkit/chainlink/pull/24408) [`3ce6549`](https://github.com/smartcontractkit/chainlink/commit/3ce65492eb6daec9188f100b4e186a300eda149b) - #added The Stellar plugin exposes each Stellar key's balance in XLM as the `node_balance{account, chainID, chainFamily="stellar"}` Prometheus gauge on `/plugins/stellar.<chainID>/metrics`, as the Solana and Aptos plugins do, so node operators can alert on low Stellar balances.
+
+## changed
+
+- [#22889](https://github.com/smartcontractkit/chainlink/pull/22889) [`bed1ad0`](https://github.com/smartcontractkit/chainlink/commit/bed1ad0faf4702e03ea5357693f306a910eda406) - #added Added OIDC login support to the CLI via the OAuth 2.0 device authorization grant (RFC 8628). When a node is configured with `AuthenticationMethod = 'oidc'`, `chainlink admin login` (with no credentials file) now performs a browser-based device flow against the identity provider, brokered by the node. The local email/password path is unchanged and remains available as a break-glass admin.
+  
+  #changed The OIDC authorization-code (operator UI) flow now always uses PKCE (RFC 7636). The OIDC `ClientSecret` is now optional: confidential clients still send it, while public clients (required for the device flow) rely on PKCE instead. Existing confidential-client deployments are unaffected.
+  
+  #changed Hardened OIDC device and auth-code flows: server-side PKCE verifier and OIDC nonce (the session cookie holds only the anti-CSRF state), email claim validation, orphan-session cleanup if cookie bind fails, and a stricter CLI `/oidc-enabled` probe. Browser login state and device-flow results are stored in Postgres so any replica can finish a login. The provider device code stays on the replica that started the flow and is not written to the database. Device-flow lifetime is capped at five minutes. A verification URI whose host does not match the configured provider is rejected. Groups the node does not know are ignored; the highest configured role group picks the role. A denied device login tells the CLI why, including when none of the user's groups map to a node role. OIDC API tokens cannot be created or used. Debug request logs redact the OIDC authorization code and state.
+  
+  #added `WebServer.OIDC.DeviceFlowAllowedCIDRs` lists the client networks (for example the operator VPN or bastion range) that may use the CLI device login. It defaults to empty, which turns the device login off; requests from outside the list get 403. Browser login is not affected. A device login request that carries `X-Forwarded-For`, `X-Real-IP` or `Forwarded` from a peer outside `TrustedProxyCIDRs` gets 403, so an unlisted proxy inside the allow-list does not let every caller behind it in.
+  
+  #added `WebServer.OIDC.TrustedProxyCIDRs` lists the load balancers and proxies in front of the node. The OIDC login routes believe `X-Forwarded-For` only from these hops and take the first address outside them as the client. It defaults to empty, which uses the socket peer and ignores the header.
+  
+  #changed The node no longer passes the identity provider's `verification_uri_complete` to the CLI, and the CLI no longer prints a pre-filled approval link. The operator types the user code at the identity provider, which removes the one-click approval a forwarded link would allow.
+  
+  #changed The CLI refuses device login unless `--remote-node-url` uses https (plain http only for localhost) and TLS verification is on, and refuses to show a verification URI that is not https. Note the CLI does not check the verification URI host itself; the node checks it against the configured provider.
+  
+  #changed Device-flow abuse limits: dedicated pre-auth rate limits on `/oidc-device/start` and `/oidc-device/poll`, keyed per IPv4 address or IPv6 /64, and on `/oidc-login`, keyed per IPv4 address or IPv6 /48. A device flow the CLI stops polling for 30 seconds (or three poll intervals, if longer) releases its slot and stops polling the identity provider. `/oidc-login` caps pending sign-ins at 50 per client and 10,000 in total, and answers 503 with `Retry-After` past either.
+  
+  #added `AUTH_DEVICE_FLOW_STARTED` audit event with the client IP, User-Agent and a handle fingerprint. Device-flow success and failure events carry the same fingerprint and the starting client IP; success also records the redeeming IP and `client_ip_mismatch` when the two differ.
+
+- [#24390](https://github.com/smartcontractkit/chainlink/pull/24390) [`a1afcf8`](https://github.com/smartcontractkit/chainlink/commit/a1afcf8ae154f19ecc252998956eaaf175527450) - #changed Clarify the error returned when a job spec is rejected because its capability is in `[Capabilities.Local] RegistryBasedLaunchAllowlist`: it now names the actual launch source (on-chain or offchain registry, depending on `UseOffchainRegistry`) and states the rejection is expected.
+
+- [#24396](https://github.com/smartcontractkit/chainlink/pull/24396) [`6d7dcbc`](https://github.com/smartcontractkit/chainlink/commit/6d7dcbcbb2603ff44596c3616e01c96646c4fa41) - #changed Standard capability v2 processes get their job config as a config file, passed with `--config`, instead of one `CL_<APP>_<KEY>` env var per key, so the config reaches them as written, nested values included. The files are in `psb_configs` under the node's `RootDir`, which the node empties when it starts, and each is removed when its process stops.
+
+- [#24362](https://github.com/smartcontractkit/chainlink/pull/24362) [`9280b16`](https://github.com/smartcontractkit/chainlink/commit/9280b16ac512b65e1312ae505ae506c7ca589ec9) - #changed WASM workflow `get_secrets` requests are limited to the Vault request batch size (`VaultRequestBatchSizeLimit`) and sized from the Vault identifier key, namespace and owner limits. Oversized requests are rejected before the host reads them.
+
+## updated
+
+- [#24387](https://github.com/smartcontractkit/chainlink/pull/24387) [`2e06f05`](https://github.com/smartcontractkit/chainlink/commit/2e06f0580c7745661651f48c9a067d8a2959c486) - #updated Add `capabilityMethod` (`WriteReport` or `other`) and `capabilityOutcome` labels and 45s/90s buckets to `platform_engine_capability_execution_time_seconds`, so write latency, including timeouts, can be alerted on per workflow.
+
+## bugfix
+
+- [#24373](https://github.com/smartcontractkit/chainlink/pull/24373) [`17967ea`](https://github.com/smartcontractkit/chainlink/commit/17967ea40b7727c29f050eefa0d7a2ff64e7f76e) - #bugfix Do not count capability calls cancelled because the workflow execution already ended as capability failures. They were reported as `Unavailable` system errors in `platform_engine_capabilities_failures_total`, paging on the per-workflow capability failure alerts.
+
+- [#24365](https://github.com/smartcontractkit/chainlink/pull/24365) [`0b15149`](https://github.com/smartcontractkit/chainlink/commit/0b15149864cc09c5fb92b9a520c2c3dba8fb9de8) - #bugfix Cap the workflow engine's user-log channel buffer at 10,000 entries. It was sized directly from LogEventLimit, so an effectively unbounded limit (e.g. MaxInt32 under `cre workflow simulate --limits none`) preallocated a ~16 GiB buffer per trigger subscription and per execution. The limit is still enforced per log line.
+
+- [#24418](https://github.com/smartcontractkit/chainlink/pull/24418) [`3f20977`](https://github.com/smartcontractkit/chainlink/commit/3f209775de841ec661993b93dec45e22a37e3adf) - #bugfix OIDC CLI device login: node shutdown now stops in-flight device-flow pollers and waits for them, and a device login started during shutdown is refused with 503.
+
+- [#24381](https://github.com/smartcontractkit/chainlink/pull/24381) [`655015d`](https://github.com/smartcontractkit/chainlink/commit/655015dcc6b24ab3853956f76403643d20cca37e) - #bugfix Secondary shard ACKs trigger events it caches for failover and no longer re-runs events the primary already finished
+
+## internal
+
+- [#24184](https://github.com/smartcontractkit/chainlink/pull/24184) [`07b9fa4`](https://github.com/smartcontractkit/chainlink/commit/07b9fa4ce8ff31e847e9ade990c10beab4f0187a) - #internal Minor bump to start next version
+
+- [#24409](https://github.com/smartcontractkit/chainlink/pull/24409) [`92a30d3`](https://github.com/smartcontractkit/chainlink/commit/92a30d3df4f4fd954308c0c510528ad926990fd4) - #internal Export the wasmtime compile cache size as `platform_workflow_wasmtime_cache_disk_usage_bytes`, next to the module cache one. Needed to size the cache limit and a persistent cache volume.
+
+- [#24372](https://github.com/smartcontractkit/chainlink/pull/24372) [`e5f7be6`](https://github.com/smartcontractkit/chainlink/commit/e5f7be645060c68061b8e0b53cd9007b07d11f59) - #internal Forward Telemetry resource attributes to the durable emitter chip ingress client as chainlink-resource-* headers
+
+- [#24366](https://github.com/smartcontractkit/chainlink/pull/24366) [`9dc0fe9`](https://github.com/smartcontractkit/chainlink/commit/9dc0fe9114c65532b0890ca9034110572baa90e2) - Added new OP refund tx type to the block history estimator #internal
+
+- [#24292](https://github.com/smartcontractkit/chainlink/pull/24292) [`843dab2`](https://github.com/smartcontractkit/chainlink/commit/843dab2dea88bcc0dccb8b6debdc535db8bb0a41) - #internal Do not report a delete for a workflow that is still in the registry when the orphan sweep releases its spec after a shard move
+
+- [#24333](https://github.com/smartcontractkit/chainlink/pull/24333) [`96d1c03`](https://github.com/smartcontractkit/chainlink/commit/96d1c03b3b4320cc4e61176fca3b59624eded78d) - #internal Add mixed-fleet Beholder domain telemetry e2e coverage, no-ack test-sink support, and shutdown tests.
+
+- [#24339](https://github.com/smartcontractkit/chainlink/pull/24339) [`dd995c5`](https://github.com/smartcontractkit/chainlink/commit/dd995c5c7201be76872141445da6e33b84e1353d) - #internal Report WorkflowPaused, not WorkflowDeleted, for a workflow that is paused and moved to another shard between two syncer ticks
+
 ## 2.77.0
 
 ### Minor Changes
@@ -1398,11 +1482,11 @@ For DONs running OCR3, make sure that release 2.23.0 or newer has been deployed 
 
 - [#15974](https://github.com/smartcontractkit/chainlink/pull/15974) [`111fe84ec6`](https://github.com/smartcontractkit/chainlink/commit/111fe84ec692dff5c5be0da5c3f079540044b682) - add solana chain reader config support to plugin creator, remove evm specific code #added
 
-- [#16076](https://github.com/smartcontractkit/chainlink/pull/16076) [`c253fcc1cc`](https://github.com/smartcontractkit/chainlink/commit/c253fcc1cc371db094eb51941048890ce9bcf08f) - #updated Use chainlink-common logger instead of the chainlink in evm/\*.
+- [#16076](https://github.com/smartcontractkit/chainlink/pull/16076) [`c253fcc1cc`](https://github.com/smartcontractkit/chainlink/commit/c253fcc1cc371db094eb51941048890ce9bcf08f) - #updated Use chainlink-common logger instead of the chainlink in evm/*.
 
 - [#15974](https://github.com/smartcontractkit/chainlink/pull/15974) [`111fe84ec6`](https://github.com/smartcontractkit/chainlink/commit/111fe84ec692dff5c5be0da5c3f079540044b682) - Add solana chain writer config initialization #added
 
-- [#16092](https://github.com/smartcontractkit/chainlink/pull/16092) [`bed6e57335`](https://github.com/smartcontractkit/chainlink/commit/bed6e573351d744c7e1c3484404f15555948edb7) - #updated Use chainlink-common logger instead of chainlink in /evm/client/\*.
+- [#16092](https://github.com/smartcontractkit/chainlink/pull/16092) [`bed6e57335`](https://github.com/smartcontractkit/chainlink/commit/bed6e573351d744c7e1c3484404f15555948edb7) - #updated Use chainlink-common logger instead of chainlink in /evm/client/*.
 
 - [#15972](https://github.com/smartcontractkit/chainlink/pull/15972) [`7ba8f9adf2`](https://github.com/smartcontractkit/chainlink/commit/7ba8f9adf2f6b48e45e0eae0bd968eb44fbb354b) - #updated Move chainlink/common to chainlink-framework/chains.
 
@@ -1530,7 +1614,7 @@ For DONs running OCR3, make sure that release 2.23.0 or newer has been deployed 
 
 - [#15271](https://github.com/smartcontractkit/chainlink/pull/15271) [`1231f1417e`](https://github.com/smartcontractkit/chainlink/commit/1231f1417e7fddeca190c2ab037e84c4858181df) - Updated the Solana TXM compute unit limit estimation feature to use the max 1.4M compute unit limit for simulation and enable SigVerify #updated
 
-- [#15321](https://github.com/smartcontractkit/chainlink/pull/15321) [`29eb7554a6`](https://github.com/smartcontractkit/chainlink/commit/29eb7554a62d46f17b7d64674ad01910a03023d1) - Removing ccip-tests/\* dependencies and moving ccip tests under a directory in smoke
+- [#15321](https://github.com/smartcontractkit/chainlink/pull/15321) [`29eb7554a6`](https://github.com/smartcontractkit/chainlink/commit/29eb7554a62d46f17b7d64674ad01910a03023d1) - Removing ccip-tests/* dependencies and moving ccip tests under a directory in smoke
 
 - [#15539](https://github.com/smartcontractkit/chainlink/pull/15539) [`49b77048d1`](https://github.com/smartcontractkit/chainlink/commit/49b77048d1b5480a07b9f77b32b005379c679c44) - Adding OCR3 promwrapper to LLO #internal
 
@@ -1896,8 +1980,8 @@ For DONs running OCR3, make sure that release 2.23.0 or newer has been deployed 
   Adding `LogBroadcasterEnabled` allows certain chains to completely disable the `LogBroadcaster` feature, which is an old feature (getting replaced by logPoller) that only few products are using it:
 
   - OCR1 Median
-  - \*OCR2 Median when ChainReader is disabled
-  - \*pre-OCR2 Keeper
+  - *OCR2 Median when ChainReader is disabled
+  - *pre-OCR2 Keeper
   - Flux Monitor
   - Direct RequestOCR1 Median
 
@@ -2353,7 +2437,7 @@ For DONs running OCR3, make sure that release 2.23.0 or newer has been deployed 
 
 - [#13495](https://github.com/smartcontractkit/chainlink/pull/13495) [`483ee6ae06`](https://github.com/smartcontractkit/chainlink/commit/483ee6ae06f608d150ab360e0a3ffe6895b39d52) Thanks [@pavel-raykov](https://github.com/pavel-raykov)! - #updated Fix verb formatting in the log outputs.
 
-- [#13599](https://github.com/smartcontractkit/chainlink/pull/13599) [`e0ce0795b4`](https://github.com/smartcontractkit/chainlink/commit/e0ce0795b44f27539611327efce7c7c004511daa) Thanks [@pavel-raykov](https://github.com/pavel-raykov)! - #internal Add loggercheck linter to verify that \*w logging methods have even number of args.
+- [#13599](https://github.com/smartcontractkit/chainlink/pull/13599) [`e0ce0795b4`](https://github.com/smartcontractkit/chainlink/commit/e0ce0795b44f27539611327efce7c7c004511daa) Thanks [@pavel-raykov](https://github.com/pavel-raykov)! - #internal Add loggercheck linter to verify that *w logging methods have even number of args.
 
 ## 2.13.0 - 2024-07-01
 
@@ -2690,7 +2774,7 @@ For DONs running OCR3, make sure that release 2.23.0 or newer has been deployed 
 
 - [#12412](https://github.com/smartcontractkit/chainlink/pull/12412) [`83c8688a14`](https://github.com/smartcontractkit/chainlink/commit/83c8688a14ac04111f999d132673ebaf6a364b4a) Thanks [@poopoothegorilla](https://github.com/poopoothegorilla)! - Bump grafana to 1.1.1
 
-- [#12248](https://github.com/smartcontractkit/chainlink/pull/12248) [`e1950769ee`](https://github.com/smartcontractkit/chainlink/commit/e1950769ee3ff2a40ca5772b9634c45f8be241cc) Thanks [@FelixFan1992](https://github.com/FelixFan1992)! - Add version support for automation registry 2.\*
+- [#12248](https://github.com/smartcontractkit/chainlink/pull/12248) [`e1950769ee`](https://github.com/smartcontractkit/chainlink/commit/e1950769ee3ff2a40ca5772b9634c45f8be241cc) Thanks [@FelixFan1992](https://github.com/FelixFan1992)! - Add version support for automation registry 2.*
 
 ## 2.10.0 - 2024-04-05
 
@@ -3266,8 +3350,8 @@ The following `AUDIT_LOGGER_*` environment variables below configure this option
 
 An optional list of HTTP headers to be added for every optional audit log event. If the above `AUDIT_LOGGER_FORWARD_TO_URL` is set, audit log events will be POSTed to that URL, and will include headers specified in this environment variable. One example use case is auth for example: `AUDIT_LOGGER_HEADERS="Authorization||{{token}}"`.
 
-Header keys and values are delimited on ||, and multiple headers can be added with a forward slash delimiter ('\\'). An example of multiple key value pairs:
-`AUDIT_LOGGER_HEADERS="Authorization||{{token}}\Some-Other-Header||{{token2}}"`
+Header keys and values are delimited on ||, and multiple headers can be added with a forward slash delimiter ('\'). An example of multiple key value pairs:
+`AUDIT_LOGGER_HEADERS="Authorization||{{token}}Some-Other-Header||{{token2}}"`
 
 ##### AUDIT_LOGGER_JSON_WRAPPER_KEY
 
@@ -3479,7 +3563,7 @@ If minConfirmations > 0 and failOnRevert=true then the ethtx task will error on 
 
 If `minConfirmations` is not set on the task, the chain default will be used which is usually 12 and always greater than 0.
 
-- `http` task now allows specification of request headers. Use like so: `foo [type=http headers="[\\"X-Header-1\\", \\"value1\\", \\"X-Header-2\\", \\"value2\\"]"]`.
+- `http` task now allows specification of request headers. Use like so: `foo [type=http headers="[\"X-Header-1\", \"value1\", \"X-Header-2\", \"value2\"]"]`.
 
 ### Fixed
 
@@ -3495,7 +3579,7 @@ If `minConfirmations` is not set on the task, the chain default will be used whi
 
 ### Fixed
 
-- Ensure failed EthSubscribe didn't register a (\*rpc.ClientSubscription)(nil) which would lead to a panic on Unsubscribe
+- Ensure failed EthSubscribe didn't register a (*rpc.ClientSubscription)(nil) which would lead to a panic on Unsubscribe
 - Fixes parsing of float values on job specs
 
 ## [1.4.0] - 2022-05-02
@@ -3520,7 +3604,7 @@ If `minConfirmations` is not set on the task, the chain default will be used whi
 ### Added
 
 - Added support for Keeper registry v1.2 in keeper jobs
-- Added disk rotating logs. Chainlink will now always log to disk at debug level. The default output directory for debug logs is Chainlink's root directory (ROOT_DIR) but can be configured by setting LOG_FILE_DIR. This makes it easier for node operators to report useful debugging information to Chainlink's team, since all the debug logs are conveniently located in one directory. Regular logging to STDOUT still works as before and respects the LOG_LEVEL env var. If you want to log in disk at a particular level, you can pipe STDOUT to disk. This automatic debug-logs-to-disk feature is enabled by default, and will remain enabled as long as the `LOG_FILE_MAX_SIZE` ENV var is set to a value greater than zero. The amount of disk space required for this feature to work can be calculated with the following formula: `LOG_FILE_MAX_SIZE` \* (`LOG_FILE_MAX_BACKUPS` + 1). If your disk doesn't have enough disk space, the logging will pause and the application will log Errors until space is available again. New environment variables related to this feature:
+- Added disk rotating logs. Chainlink will now always log to disk at debug level. The default output directory for debug logs is Chainlink's root directory (ROOT_DIR) but can be configured by setting LOG_FILE_DIR. This makes it easier for node operators to report useful debugging information to Chainlink's team, since all the debug logs are conveniently located in one directory. Regular logging to STDOUT still works as before and respects the LOG_LEVEL env var. If you want to log in disk at a particular level, you can pipe STDOUT to disk. This automatic debug-logs-to-disk feature is enabled by default, and will remain enabled as long as the `LOG_FILE_MAX_SIZE` ENV var is set to a value greater than zero. The amount of disk space required for this feature to work can be calculated with the following formula: `LOG_FILE_MAX_SIZE` * (`LOG_FILE_MAX_BACKUPS` + 1). If your disk doesn't have enough disk space, the logging will pause and the application will log Errors until space is available again. New environment variables related to this feature:
   - `LOG_FILE_MAX_SIZE` (default: 5120mb) - this env var allows you to override the log file's max size (in megabytes) before file rotation.
   - `LOG_FILE_MAX_AGE` (default: 0) - if `LOG_FILE_MAX_SIZE` is set, this env var allows you to override the log file's max age (in days) before file rotation. Keeping this config with the default value means not to remove old log files.
   - `LOG_FILE_MAX_BACKUPS` (default: 1) - if `LOG_FILE_MAX_SIZE` is set, this env var allows you to override the max amount of old log files to retain. Keeping this config with the default value means to retain 1 old log file at most (though `LOG_FILE_MAX_AGE` may still cause them to get deleted). If this is set to 0, the node will retain all old log files instead.
@@ -4463,7 +4547,7 @@ Note that it has no effect on FMv1 jobs. Node operators will need to upgrade to 
 - Task definitions in v2 jobs (those with TOML specs) now support quoting strings with angle brackets (which DOT already permitted). This is particularly useful when defining JSON blobs to post to external adapters. For example:
 
   ```
-  my_bridge [type=bridge name="my_bridge" requestData="{\\"hi\\": \\"hello\\"}"]
+  my_bridge [type=bridge name="my_bridge" requestData="{\"hi\": \"hello\"}"]
   ```
 
   ... can now be written as:
