@@ -1,5 +1,11 @@
 # Changelog Chainlink Core
 
+## 2.77.6
+
+### Patch Changes
+
+- Hotfix release from v2.77.0
+
 ## 2.77.0
 
 ### Minor Changes
