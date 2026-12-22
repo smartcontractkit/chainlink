@@ -73,10 +73,8 @@ func NewNurse(cfg Config, log logger.Logger) *Nurse {
 		checks:   make(map[string]CheckFunc),
 		chGather: make(chan gatherRequest, 1),
 	}
-	n.Service, n.eng = services.Config{
-		Name:  "Nurse",
-		Start: n.start,
-	}.NewServiceEngine(log)
+	n.Service, n.eng = services.NewEngine("Nurse", log)
+	n.eng.OnStart(n.start)
 
 	return n
 }

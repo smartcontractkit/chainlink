@@ -110,10 +110,8 @@ func NewNodePlatformBuildInfoService(cfg NodePlatformBuildInfoConfig) NodePlatfo
 		emitter: emitter,
 	}
 
-	s.Service, s.eng = commonservices.Config{
-		Name:  "NodePlatformBuildInfo",
-		Start: s.start,
-	}.NewServiceEngine(cfg.Lggr)
+	s.Service, s.eng = commonservices.NewEngine("NodePlatformBuildInfo", cfg.Lggr)
+	s.eng.OnStart(s.start)
 
 	return s
 }
@@ -303,10 +301,8 @@ func NewNodePlatformJobInfoService(cfg NodePlatformJobInfoConfig) NodePlatformJo
 		emitter: emitter,
 	}
 
-	s.Service, s.eng = commonservices.Config{
-		Name:  "NodePlatformJobInfo",
-		Start: s.start,
-	}.NewServiceEngine(cfg.Lggr)
+	s.Service, s.eng = commonservices.NewEngine("NodePlatformJobInfo", cfg.Lggr)
+	s.eng.OnStart(s.start)
 
 	return s
 }

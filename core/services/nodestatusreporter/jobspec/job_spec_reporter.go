@@ -63,10 +63,8 @@ func NewJobSpecReporter(
 		nodeVersion:  nodeVersion,
 		hostname:     hostname,
 	}
-	s.Service, s.eng = services.Config{
-		Name:  ServiceName,
-		Start: s.start,
-	}.NewServiceEngine(lggr)
+	s.Service, s.eng = services.NewEngine(ServiceName, lggr)
+	s.eng.OnStart(s.start)
 	return s
 }
 
@@ -81,10 +79,6 @@ func (s *Service) start(ctx context.Context) error {
 	s.eng.GoTick(ticker, s.pollAllJobs)
 
 	return nil
-}
-
-func (s *Service) HealthReport() map[string]error {
-	return map[string]error{ServiceName: s.Ready()}
 }
 
 // AfterJobStarted emits a create event when a job starts.

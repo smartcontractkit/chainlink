@@ -205,11 +205,9 @@ func newBaseEngine(cfg *EngineConfig, engineMode string) (*baseEngine, logger.Su
 // initServiceEngine installs the single services.Engine for this workflow engine.
 // start and close belong to the outer type that owns the lifecycle.
 func (e *baseEngine) initServiceEngine(lggr logger.SugaredLogger, name string, start func(context.Context) error, closeFn func() error) {
-	e.Service, e.srvcEng = services.Config{
-		Name:  name,
-		Start: start,
-		Close: closeFn,
-	}.NewServiceEngine(lggr)
+	e.Service, e.srvcEng = services.NewEngine(name, lggr)
+	e.srvcEng.OnStart(start)
+	e.srvcEng.OnClose(closeFn)
 }
 
 // ExecuteTrigger is the engine's public execution entry point. It performs no admission control, the caller is responsible for those.

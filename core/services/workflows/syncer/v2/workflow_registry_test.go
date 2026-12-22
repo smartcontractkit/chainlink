@@ -1171,10 +1171,8 @@ func Test_Start(t *testing.T) {
 			engineRegistry: &EngineRegistry{},
 			engineLimiters: limiters,
 		}
-		svc, eng := services.Config{
-			Name:  "EventHandler",
-			Close: h.close,
-		}.NewServiceEngine(lggr)
+		svc, eng := services.NewEngine("EventHandler", lggr)
+		eng.OnClose(h.close)
 		h.Service = svc
 		h.eng = eng
 		wr, err := NewWorkflowRegistry(

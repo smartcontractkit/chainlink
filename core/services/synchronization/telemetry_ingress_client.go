@@ -59,11 +59,9 @@ func NewTelemetryIngressClient(url *url.URL, serverPubKeyHex string, csaKeyStore
 		serverPubKeyHex: serverPubKeyHex,
 		chTelemetry:     make(chan TelemPayload, telemBufferSize),
 	}
-	c.Service, c.eng = services.Config{
-		Name:  "TelemetryIngressClient",
-		Start: c.start,
-		Close: c.close,
-	}.NewServiceEngine(lggr)
+	c.Service, c.eng = services.NewEngine("TelemetryIngressClient", lggr)
+	c.eng.OnStart(c.start)
+	c.eng.OnClose(c.close)
 	return c
 }
 

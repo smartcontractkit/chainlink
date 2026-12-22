@@ -76,11 +76,9 @@ func NewDon2DonSharedPeer(singletonPeerWrapper *ocrcommon.SingletonPeerWrapper, 
 		remotePeers:          make(map[ragetypes.PeerID]*remotePeer),
 		lggr:                 logger.Named(lggr, "Don2DonSharedPeer"),
 	}
-	sp.Service, sp.srvcEng = services.Config{
-		Name:  "Don2DonSharedPeer",
-		Start: sp.start,
-		Close: sp.close,
-	}.NewServiceEngine(sp.lggr)
+	sp.Service, sp.srvcEng = services.NewEngine("Don2DonSharedPeer", sp.lggr)
+	sp.srvcEng.OnStart(sp.start)
+	sp.srvcEng.OnClose(sp.close)
 	return sp
 }
 

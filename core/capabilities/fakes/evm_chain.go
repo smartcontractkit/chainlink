@@ -85,11 +85,9 @@ func NewFakeEvmChain(
 		logTriggerFilters:            make(map[string]*evmcappb.FilterLogTriggerRequest),
 		dryRunWrites:                 dryRunWrites,
 	}
-	fc.Service, fc.eng = services.Config{
-		Name:  "FakeEVMChain",
-		Start: fc.Start,
-		Close: fc.Close,
-	}.NewServiceEngine(lggr)
+	fc.Service, fc.eng = services.NewEngine("FakeEVMChain", lggr)
+	fc.eng.OnStart(fc.Start)
+	fc.eng.OnClose(fc.Close)
 	return fc
 }
 

@@ -422,26 +422,12 @@ func NewEventHandler(
 		eh.eventEmitter = events.DefaultEmitter()
 	}
 
-	eh.Service, eh.eng = services.Config{
-		Name: "EventHandler",
-		// The workflow store, the spec meter and the trigger coordinator are
-		// started and stopped alongside the handler.
-		NewSubServices: func(logger.Logger) []services.Service {
-			var subs []services.Service
-			if eh.workflowStore != nil {
-				subs = append(subs, eh.workflowStore)
-			}
-			if eh.specMeter != nil {
-				subs = append(subs, eh.specMeter)
-			}
-			if eh.triggerCoordinator != nil {
-				subs = append(subs, eh.triggerCoordinator)
-			}
-			return subs
-		},
-		Start: eh.start,
-		Close: eh.close,
-	}.NewServiceEngine(lggr)
+	eh.Service, eh.eng = services.NewEngine("EventHandler", lggr)
+	// The workflow store, the spec meter and the trigger coordinator are
+	// started and stopped alongside the handler.
+	eh.eng.AddSubServices(eh.workflowStore, eh.specMeter, eh.triggerCoordinator)
+	eh.eng.OnStart(eh.start)
+	eh.eng.OnClose(eh.close)
 
 	return eh, nil
 }

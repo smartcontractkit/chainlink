@@ -61,10 +61,8 @@ type transmissionReaper struct {
 // entries from the llo_mercury_transmit_queue table.
 func NewTransmissionReaper(ds sqlutil.DataSource, lggr logger.Logger, freq, maxAge time.Duration) services.Service {
 	t := &transmissionReaper{ds: ds, lggr: lggr, reapFreq: freq, maxAge: maxAge}
-	t.Service, t.eng = services.Config{
-		Name:  "LLOTransmissionReaper",
-		Start: t.start,
-	}.NewServiceEngine(lggr)
+	t.Service, t.eng = services.NewEngine("LLOTransmissionReaper", lggr)
+	t.eng.OnStart(t.start)
 	return t
 }
 

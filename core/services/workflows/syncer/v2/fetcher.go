@@ -33,7 +33,7 @@ var (
 
 // FetcherService is a service that fetches data from the gateway using the OutgoingConnectorHandler.
 type FetcherService struct {
-	services.StateMachine
+	services.Service
 	lggr          logger.Logger
 	och           *webapi.OutgoingConnectorHandler
 	wrapper       gatewayConnector
@@ -51,66 +51,57 @@ type gatewayConnector interface {
 }
 
 func NewFetcherService(lggr logger.Logger, wrapper gatewayConnector, storageClient storage.WorkflowClient, selectorOpts ...func(*gateway.RoundRobinSelector)) *FetcherService {
-	return &FetcherService{
-		lggr:          logger.Named(lggr, "FetcherService"),
+	svc, eng := services.NewEngine("FetcherService", lggr)
+	s := &FetcherService{
+		Service:       svc,
+		lggr:          eng.SugaredLogger,
 		wrapper:       wrapper,
 		storageClient: storageClient,
 		selectorOpts:  selectorOpts,
 	}
+	eng.OnStart(s.start)
+	eng.OnClose(s.close)
+	return s
 }
 
-func (s *FetcherService) Start(ctx context.Context) error {
-	return s.StartOnce("FetcherService", func() error {
-		if s.wrapper == nil {
-			return ErrNoGatewayConnector
-		}
-		if s.storageClient == nil {
-			return ErrNoStorageClient
-		}
+func (s *FetcherService) start(ctx context.Context) error {
+	if s.wrapper == nil {
+		return ErrNoGatewayConnector
+	}
+	if s.storageClient == nil {
+		return ErrNoStorageClient
+	}
 
-		connector := s.wrapper.GetGatewayConnector()
+	connector := s.wrapper.GetGatewayConnector()
 
-		outgoingConnectorLggr := logger.Named(s.lggr, "OutgoingConnectorHandler")
+	webAPIConfig := webapi.ServiceConfig{
+		OutgoingRateLimiter: ratelimit.RateLimiterConfig{
+			GlobalRPS:      webapi.DefaultGlobalRPS,
+			GlobalBurst:    webapi.DefaultGlobalBurst,
+			PerSenderRPS:   webapi.DefaultWorkflowRPS,
+			PerSenderBurst: webapi.DefaultWorkflowBurst,
+		},
+		RateLimiter: ratelimit.RateLimiterConfig{
+			GlobalRPS:      100.0,
+			GlobalBurst:    100,
+			PerSenderRPS:   100.0,
+			PerSenderBurst: 100,
+		},
+	}
 
-		webAPIConfig := webapi.ServiceConfig{
-			OutgoingRateLimiter: ratelimit.RateLimiterConfig{
-				GlobalRPS:      webapi.DefaultGlobalRPS,
-				GlobalBurst:    webapi.DefaultGlobalBurst,
-				PerSenderRPS:   webapi.DefaultWorkflowRPS,
-				PerSenderBurst: webapi.DefaultWorkflowBurst,
-			},
-			RateLimiter: ratelimit.RateLimiterConfig{
-				GlobalRPS:      100.0,
-				GlobalBurst:    100,
-				PerSenderRPS:   100.0,
-				PerSenderBurst: 100,
-			},
-		}
+	och, err := webapi.NewOutgoingConnectorHandler(connector,
+		webAPIConfig,
+		ghcapabilities.MethodWorkflowSyncer, s.lggr, s.selectorOpts...)
+	if err != nil {
+		return fmt.Errorf("could not create outgoing connector handler: %w", err)
+	}
 
-		och, err := webapi.NewOutgoingConnectorHandler(connector,
-			webAPIConfig,
-			ghcapabilities.MethodWorkflowSyncer, outgoingConnectorLggr, s.selectorOpts...)
-		if err != nil {
-			return fmt.Errorf("could not create outgoing connector handler: %w", err)
-		}
-
-		s.och = och
-		return och.Start(ctx)
-	})
+	s.och = och
+	return och.Start(ctx)
 }
 
-func (s *FetcherService) Close() error {
-	return s.StopOnce("FetcherService", func() error {
-		return s.och.Close()
-	})
-}
-
-func (s *FetcherService) HealthReport() map[string]error {
-	return map[string]error{s.Name(): s.Healthy()}
-}
-
-func (s *FetcherService) Name() string {
-	return s.lggr.Name()
+func (s *FetcherService) close() error {
+	return s.och.Close()
 }
 
 // RetrieveURL gets an ephemeral endpoint to download the given artifact from the storage service.

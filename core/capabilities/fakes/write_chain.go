@@ -45,10 +45,8 @@ func (wc *fakeWriteChain) Execute(ctx context.Context, request commonCap.Capabil
 
 func NewFakeWriteChain(lggr logger.Logger, targetID string) *fakeWriteChain {
 	wc := &fakeWriteChain{targetID: targetID}
-	wc.Service, wc.eng = services.Config{
-		Name:  "fakeWriteChain",
-		Start: wc.start,
-	}.NewServiceEngine(lggr)
+	wc.Service, wc.eng = services.NewEngine("fakeWriteChain", lggr)
+	wc.eng.OnStart(wc.start)
 	return wc
 }
 

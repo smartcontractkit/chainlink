@@ -202,10 +202,8 @@ func NewDomainManager(src DomainEmitterSource, csaPubKeyHex string, lggr logger.
 	}
 
 	m.ctx, m.cancel = context.WithCancel(context.Background())
-	m.Service, m.eng = services.Config{
-		Name:  "DomainManager",
-		Close: func() error { m.cancel(); return nil },
-	}.NewServiceEngine(lggr)
+	m.Service, m.eng = services.NewEngine("DomainManager", lggr)
+	m.eng.OnClose(func() error { m.cancel(); return nil })
 	return m, nil
 }
 

@@ -51,10 +51,8 @@ func NewBridgeStatusReporter(
 		httpClient: httpClient,
 		emitter:    emitter,
 	}
-	s.Service, s.eng = services.Config{
-		Name:  ServiceName,
-		Start: s.start,
-	}.NewServiceEngine(lggr)
+	s.Service, s.eng = services.NewEngine(ServiceName, lggr)
+	s.eng.OnStart(s.start)
 	return s
 }
 
@@ -75,10 +73,6 @@ func (s *Service) start(ctx context.Context) error {
 }
 
 // HealthReport returns the service health
-func (s *Service) HealthReport() map[string]error {
-	return map[string]error{ServiceName: s.Ready()}
-}
-
 // pollAllBridges polls all registered bridges using pagination
 func (s *Service) pollAllBridges(ctx context.Context) {
 	var allBridges []bridges.BridgeType

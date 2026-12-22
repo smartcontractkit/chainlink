@@ -47,7 +47,7 @@ type rateLimitedError struct{ error }
 var _ connector.GatewayConnectorHandler = &OutgoingConnectorHandler{}
 
 type OutgoingConnectorHandler struct {
-	services.StateMachine
+	services.Service
 	gc                  connector.GatewayConnector
 	method              string
 	lggr                logger.Logger
@@ -79,7 +79,9 @@ func NewOutgoingConnectorHandler(gc connector.GatewayConnector, config ServiceCo
 		return nil, err
 	}
 
-	return &OutgoingConnectorHandler{
+	svc, eng := services.NewEngine("OutgoingConnectorHandler", lgger)
+	c := &OutgoingConnectorHandler{
+		Service:             svc,
 		gc:                  gc,
 		method:              method,
 		responses:           newResponses(),
@@ -88,7 +90,9 @@ func NewOutgoingConnectorHandler(gc connector.GatewayConnector, config ServiceCo
 		lggr:                lgger,
 		selectorOpts:        opts,
 		metrics:             m,
-	}, nil
+	}
+	eng.OnStart(c.start)
+	return c, nil
 }
 
 // HandleSingleNodeRequest sends a request to first available gateway node and blocks until response is received
@@ -380,24 +384,8 @@ func (c *OutgoingConnectorHandler) ID(context.Context) (string, error) {
 	return c.Name(), nil
 }
 
-func (c *OutgoingConnectorHandler) Start(ctx context.Context) error {
-	return c.StartOnce("OutgoingConnectorHandler", func() error {
-		return c.gc.AddHandler(ctx, []string{c.method}, c)
-	})
-}
-
-func (c *OutgoingConnectorHandler) Close() error {
-	return c.StopOnce("OutgoingConnectorHandler", func() error {
-		return nil
-	})
-}
-
-func (c *OutgoingConnectorHandler) HealthReport() map[string]error {
-	return map[string]error{c.Name(): c.Healthy()}
-}
-
-func (c *OutgoingConnectorHandler) Name() string {
-	return c.lggr.Name()
+func (c *OutgoingConnectorHandler) start(ctx context.Context) error {
+	return c.gc.AddHandler(ctx, []string{c.method}, c)
 }
 
 func incomingRateLimiterConfigDefaults(config ratelimit.RateLimiterConfig) ratelimit.RateLimiterConfig {

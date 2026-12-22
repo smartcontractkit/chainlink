@@ -21,13 +21,11 @@ func NewPlugin(lggr logger.Logger) *Plugin {
 	return &Plugin{
 		Plugin:               loop.Plugin{Logger: lggr},
 		MedianProviderServer: reportingplugins.MedianProviderServer{},
-		stop:                 make(services.StopChan),
 	}
 }
 
 type Plugin struct {
 	loop.Plugin
-	stop services.StopChan
 	reportingplugins.MedianProviderServer
 }
 
@@ -40,7 +38,7 @@ func (e *PipelineNotFoundError) Error() string {
 }
 
 func (p *Plugin) NewValidationService(ctx context.Context) (core.ValidationService, error) {
-	s := &reportingPluginValidationService{Service: services.Config{Name: "ValidationService"}.NewService(p.Logger)}
+	s := &reportingPluginValidationService{Service: services.New("ValidationService", p.Logger)}
 	p.SubService(s)
 	return s, nil
 }
@@ -82,7 +80,7 @@ func (p *Plugin) NewReportingPluginFactory(
 		return nil, err
 	}
 	s := &reportingPluginFactoryService{
-		Service:                services.Config{Name: "ReportingPluginFactory"}.NewService(p.Logger),
+		Service:                services.New("ReportingPluginFactory", p.Logger),
 		ReportingPluginFactory: f,
 	}
 	p.SubService(s)

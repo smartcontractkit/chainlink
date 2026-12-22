@@ -89,11 +89,9 @@ func NewSpecMeter(
 		orgResolver: orgResolver,
 		specs:       specs,
 	}
-	sm.Service, sm.eng = services.Config{
-		Name:  "SpecMeter",
-		Start: sm.start,
-		Close: sm.close,
-	}.NewServiceEngine(lggr)
+	sm.Service, sm.eng = services.NewEngine("SpecMeter", lggr)
+	sm.eng.OnStart(sm.start)
+	sm.eng.OnClose(sm.close)
 	return sm, nil
 }
 
