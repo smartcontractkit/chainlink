@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 	"google.golang.org/protobuf/proto"
 
 	ragetypes "github.com/smartcontractkit/libocr/ragep2p/types"
@@ -933,6 +935,30 @@ func TestShardFailoverManager_SystemErrorReplay_ExecutesWithTenantContext(t *tes
 		"replayed event ran without the workflow tenant on the context")
 }
 
+func TestShardFailoverManager_SystemErrorReplay_WaitsForExecutionSlot(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	m := newTimeoutBasedFailoverManager(t, eng, nil, nil, &switchableShardResolver{ownerDON: 1, found: true})
+	limiter := limits.GlobalResourcePoolLimiter(1)
+	m.cfg.Failover.ExecutionConcurrency = limiter
+	require.NoError(t, limiter.Use(t.Context(), 1))
+
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+	m.HandleExecutionStatusUpdate(&ringpb.ExecutionStatusUpdate{
+		WorkflowId:     "wf-1",
+		TriggerEventId: "evt-1",
+		ExecutionId:    "exec-1",
+		Status:         ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR,
+	})
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, eng.executedIDs(), "the SYSTEM_ERROR replay ran without an execution slot")
+
+	require.NoError(t, limiter.Free(t.Context(), 1))
+	m.replayWG.Wait()
+	assert.Equal(t, []string{"evt-1"}, eng.executedIDs())
+}
+
 // blockingEngine blocks ExecuteTrigger until ctx is done.
 type blockingEngine struct {
 	recordingEngine
@@ -1196,6 +1222,49 @@ func TestShardFailoverManager_TimeoutBasedFailover_FreesSlotWhenEventLeftCache(t
 	assert.Equal(t, 1, used)
 	assert.Equal(t, 1, freed, "slot leaked when the event left the cache before it was popped")
 	assert.Empty(t, eng.executedIDs())
+}
+
+type countingShardResolver struct {
+	switchableShardResolver
+	calls atomic.Int32
+}
+
+func (r *countingShardResolver) ResolveShard(ctx context.Context, workflowID, owner string) (uint32, bool, error) {
+	r.calls.Add(1)
+	return r.switchableShardResolver.ResolveShard(ctx, workflowID, owner)
+}
+
+func TestShardFailoverManager_TimeoutBasedFailover_ChecksOwnershipOncePerPass(t *testing.T) {
+	t.Parallel()
+
+	eng := &recordingEngine{}
+	m := newConcurrencyTestManager(t, eng, &countingLimiter{}, "evt-1", "evt-2", "evt-3")
+	resolver := &countingShardResolver{switchableShardResolver: switchableShardResolver{ownerDON: 1, found: true}}
+	m.cfg.ShardResolver = resolver
+
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	require.Eventually(t, func() bool {
+		return len(eng.executedIDs()) == 3
+	}, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, int32(1), resolver.calls.Load(), "ownership must be looked up once per pass, not once per due event")
+
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Equal(t, int32(1), resolver.calls.Load(), "a pass with no due events must not look up ownership")
+}
+
+func TestNewShardFailoverManager_WarnsOnNilExecutionConcurrency(t *testing.T) {
+	t.Parallel()
+
+	lggr, logs := logger.TestObserved(t, zapcore.WarnLevel)
+	NewShardFailoverManager(ShardFailoverManagerConfig{Logger: lggr})
+	assert.Len(t, logs.FilterMessageSnippet("ExecutionConcurrency").All(), 1)
+
+	lggr, logs = logger.TestObserved(t, zapcore.WarnLevel)
+	NewShardFailoverManager(ShardFailoverManagerConfig{
+		Failover: FailoverConfig{ExecutionConcurrency: limits.GlobalResourcePoolLimiter(1)},
+		Logger:   lggr,
+	})
+	assert.Empty(t, logs.FilterMessageSnippet("ExecutionConcurrency").All())
 }
 
 func TestShardFailoverManager_TimeoutBasedFailover_FreesSlotWhenContextCancelled(t *testing.T) {

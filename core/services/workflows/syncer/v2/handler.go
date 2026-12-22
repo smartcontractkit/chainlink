@@ -1115,7 +1115,11 @@ func (h *eventHandler) newEngine(ctx context.Context, workflowID, owner string, 
 				TimeoutBasedFailoverGate:   h.engineLimiters.TimeoutBasedFailover,
 				TimeoutBasedFailoverWindow: h.engineLimiters.TimeoutBasedFailoverWindow,
 				Communicator:               h.getShardFailoverComm(),
-				ExecutionConcurrency:       h.engineLimiters.ExecutionConcurrency,
+				// Failover calls ExecuteTrigger directly, skipping the trigger queue, so it takes
+				// these slots itself without double counting. Revisit if failover events ever go
+				// through the queue.
+				ExecutionConcurrency: h.engineLimiters.ExecutionConcurrency,
+				CacheLimit:           h.engineLimiters.TriggerEventQueueLimit,
 			},
 			Logger: h.lggr,
 		})

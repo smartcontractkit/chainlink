@@ -7,10 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
-
-	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -21,7 +17,6 @@ import (
 	ringpb "github.com/smartcontractkit/chainlink-protos/ring/go"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/sharding"
-	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/shardorchestrator"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/events"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/monitoring"
@@ -35,8 +30,6 @@ import (
 const cachedExpiry = 10 * time.Minute
 
 const timeoutBasedFailoverTick = time.Second
-
-const failoverAutoExecutionTotalMetric = "failover_auto_execution_total"
 
 var _ triggers.Admitter = (*ShardFailoverManager)(nil)
 
@@ -71,8 +64,6 @@ type ShardFailoverManager struct {
 
 	engine v2.WorkflowEngine
 	cfg    ShardFailoverManagerConfig
-
-	autoExecCounter metric.Int64Counter
 
 	// deferred is this manager's share of the node-wide deferred-events total, under
 	// deferredOutcome. Only the timeout-based failover loop and close touch it.
@@ -141,6 +132,9 @@ type FailoverConfig struct {
 	// ExecutionConcurrency bounds in-flight timeout-based failover executions; due events
 	// over the limit stay cached for a later tick. A nil limiter leaves them unbounded.
 	ExecutionConcurrency limits.ResourcePoolLimiter[int]
+	// CacheLimit caps the cached trigger events; when full, the oldest is evicted.
+	// A nil limiter leaves the cache unbounded.
+	CacheLimit limits.BoundLimiter[int]
 }
 
 // NewShardFailoverManager creates a manager that is not yet wired to an engine.
@@ -152,13 +146,8 @@ func NewShardFailoverManager(cfg ShardFailoverManagerConfig) *ShardFailoverManag
 		finished: make(map[string]time.Time),
 	}
 	if m.cfg.Failover.ExecutionConcurrency == nil {
+		m.cfg.Logger.Warnw("shard failover: no ExecutionConcurrency limiter, timeout-based failover executions are unbounded", "workflowID", cfg.WorkflowID)
 		m.cfg.Failover.ExecutionConcurrency = limits.UnlimitedResourcePoolLimiter[int]()
-	}
-	autoExecCounter, err := beholder.GetMeter().Int64Counter(failoverAutoExecutionTotalMetric)
-	if err != nil {
-		m.cfg.Logger.Warnw("shard failover: failed to register failover_auto_execution_total counter", "err", err)
-	} else {
-		m.autoExecCounter = autoExecCounter
 	}
 	m.Service, m.eng = services.Config{
 		Name:  "ShardFailoverManager",
@@ -345,8 +334,21 @@ func (m *ShardFailoverManager) replay(ctx context.Context, msg *ringpb.Execution
 		"triggerEventID", msg.TriggerEventId,
 		"workflowID", msg.WorkflowId,
 		"executionID", msg.ExecutionId)
+	execCtx := m.replayExecCtx(ctx)
+	free, err := m.cfg.Failover.ExecutionConcurrency.Wait(execCtx, 1)
+	if err != nil {
+		m.cfg.Logger.Errorw("failover: failed to acquire execution concurrency, cached trigger event not replayed",
+			"triggerEventID", msg.TriggerEventId,
+			"workflowID", msg.WorkflowId,
+			"executionID", msg.ExecutionId,
+			"err", err)
+		shardFailoverMetrics().RecordReplay(context.Background(), monitoring.ShardFailoverReplayFailed)
+		return
+	}
+	defer free()
+
 	replayStart := time.Now()
-	err := m.engine.ExecuteTrigger(m.replayExecCtx(ctx), event)
+	err = m.engine.ExecuteTrigger(execCtx, event)
 	outcome := monitoring.ShardFailoverReplaySucceeded
 	if err != nil {
 		outcome = monitoring.ShardFailoverReplayFailed
@@ -432,14 +434,26 @@ func shardFailoverMetrics() *monitoring.ShardFailoverMetrics {
 func (m *ShardFailoverManager) cacheEvent(ctx context.Context, event triggers.CoordinatedEvent) {
 	eventID := event.Event.Event.ID
 	failoverAt := m.timeoutBasedFailoverDeadline(ctx)
+	limit := m.cacheLimit(ctx)
 	m.mu.Lock()
 	if _, done := m.finished[eventID]; done {
 		m.mu.Unlock()
 		return
 	}
 	_, alreadyCached := m.cache[eventID]
+	var evicted []string
+	for !alreadyCached && limit > 0 && len(m.cache) >= limit {
+		evicted = append(evicted, m.evictOldestCachedEvent())
+	}
 	m.cache[eventID] = cachedEvent{event: event, cachedAt: time.Now(), failoverAt: failoverAt}
 	m.mu.Unlock()
+	if len(evicted) > 0 {
+		shardFailoverMetrics().RecordCacheExit(ctx, monitoring.ShardFailoverCacheExitEvicted, int64(len(evicted)))
+		m.cfg.Logger.Debugw("secondary shard: failover cache full, evicted oldest cached trigger events",
+			"evictedEventIDs", evicted,
+			"limit", limit,
+			"workflowID", m.cfg.WorkflowID)
+	}
 	// A redelivered event ID overwrites its own entry; recounting it would
 	// inflate the cached counter and the node-wide total.
 	if !alreadyCached {
@@ -452,6 +466,41 @@ func (m *ShardFailoverManager) cacheEvent(ctx context.Context, event triggers.Co
 		"workflowID", m.cfg.WorkflowID,
 		"triggerIndex", event.TriggerIndex,
 		"failoverAt", failoverAt)
+}
+
+// evictOldestCachedEvent removes the entry cached first and returns its event ID.
+// The caller holds m.mu and makes sure the cache is not empty.
+func (m *ShardFailoverManager) evictOldestCachedEvent() string {
+	var oldestID string
+	var oldestAt time.Time
+	for id, ce := range m.cache {
+		if oldestID == "" || ce.cachedAt.Before(oldestAt) {
+			oldestID, oldestAt = id, ce.cachedAt
+		}
+	}
+	delete(m.cache, oldestID)
+	return oldestID
+}
+
+// cacheLimit reads the cache cap for this workflow, or 0 for no cap. It falls
+// back to the cresettings default if the limiter has no usable value.
+func (m *ShardFailoverManager) cacheLimit(ctx context.Context) int {
+	if m.cfg.Failover.CacheLimit == nil {
+		return 0
+	}
+	fallback := cresettings.Default.PerWorkflow.TriggerEventQueueLimit.DefaultValue
+	limit, err := m.cfg.Failover.CacheLimit.Limit(contexts.WithCRE(ctx, m.engine.Tenant()))
+	if err != nil {
+		if !limits.IsErrRecoverable(err) {
+			m.cfg.Logger.Warnw("secondary shard: failed to read failover cache limit, using the default", "default", fallback, "err", err)
+			return fallback
+		}
+		m.cfg.Logger.Errorw("secondary shard: failed to read failover cache limit; continuing with the value the limiter returned", "err", err)
+	}
+	if limit <= 0 {
+		return fallback
+	}
+	return limit
 }
 
 // timeoutBasedFailoverDeadline returns the instant after which this node may execute a
@@ -520,12 +569,17 @@ func (m *ShardFailoverManager) executeDueTimeoutBasedFailovers(ctx context.Conte
 	deferred, deferredOutcome := int64(0), m.deferredOutcome
 	defer func() { m.setDeferredEvents(ctx, deferredOutcome, deferred) }()
 
-	for i, c := range due {
-		if m.cfg.Failover.TimeoutBasedFailoverGate.AllowErr(ctx) != nil {
-			return
-		}
+	if len(due) == 0 {
+		return
+	}
+	if m.cfg.Failover.TimeoutBasedFailoverGate.AllowErr(ctx) != nil {
+		deferred, deferredOutcome = int64(len(due)), monitoring.ShardFailoverAutoDeferredGateClosed
+		return
+	}
 
-		switch m.checkShardOwnership(ctx) {
+	verdict := m.checkShardOwnership(ctx)
+	for i, c := range due {
+		switch verdict {
 		case shardownership.DenyNotOwner:
 			execCtx := m.replayExecCtx(ctx)
 			if err := m.cfg.Failover.ExecutionConcurrency.Use(execCtx, 1); err != nil {
@@ -548,13 +602,6 @@ func (m *ShardFailoverManager) executeDueTimeoutBasedFailovers(ctx context.Conte
 				"myShardIndex", m.cfg.MyShardIndex,
 				"workflowID", m.cfg.WorkflowID,
 				"triggerIndex", event.TriggerIndex)
-			if m.autoExecCounter != nil {
-				m.autoExecCounter.Add(ctx, 1,
-					metric.WithAttributes(
-						attribute.String(platform.KeyWorkflowID, m.cfg.WorkflowID),
-						attribute.String(platform.KeyOrganizationID, m.engine.Tenant().Org),
-					))
-			}
 			// Async: ExecuteTrigger blocks for the execution's duration, and
 			// serializing due events would prevent concurrent executions of
 			// this workflow.
@@ -575,6 +622,8 @@ func (m *ShardFailoverManager) executeDueTimeoutBasedFailovers(ctx context.Conte
 					"workflowID", m.cfg.WorkflowID)
 			}
 		case shardownership.DenyOrchestratorError:
+			deferred, deferredOutcome = int64(len(due)-i), monitoring.ShardFailoverAutoDeferredOrchestratorError
+			return
 		}
 	}
 }
