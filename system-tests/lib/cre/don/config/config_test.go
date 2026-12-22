@@ -324,3 +324,14 @@ func mustSemVer(v string) *semver.Version {
 	}
 	return ver
 }
+
+func TestAddWorkerNodeConfig_ConfidentialWorkflowsNotAllowlistedWithoutGate(t *testing.T) {
+	t.Parallel()
+	don := capabilitiesDonMetadata()
+	don.Flags = append(don.Flags, cre.ConfidentialWorkflowsCapability)
+	don.RegistryBasedLaunchAllowlist = []string{"cron-trigger@1.0.0"}
+	config, err := addWorkerNodeConfig(corechainlink.Config{}, nil, testPeeringData(), capabilitiesCommonInputs("chip-router:50051"), don, &cre.NodeMetadata{Index: 0, Roles: []string{cre.WorkerNode}})
+	require.NoError(t, err)
+	// Without the offchain registry gate the capability keeps running from its job spec.
+	assert.Equal(t, []string{"cron-trigger@1.0.0"}, config.Capabilities.Local.RegistryBasedLaunchAllowlist)
+}
