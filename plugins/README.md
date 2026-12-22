@@ -52,3 +52,20 @@ The simplest change to monitor LOOPPs is to add a service discovery to the scrap
 
 
 See the Prometheus documentation for full details [https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_sd_config]
+
+## Remote plugin manifests
+
+Plugins built from other repositories are listed in two manifests and installed with `loopinstall`:
+
+- [plugins.public.yaml](plugins.public.yaml): plugins built from public repositories.
+- [plugins.private.yaml](plugins.private.yaml): plugins built from private repositories. Empty on `develop`.
+
+Both manifests install into the same directory. [scripts/check_plugin_manifests.sh](scripts/check_plugin_manifests.sh) runs in CI and fails if a plugin is defined in both.
+
+### Adding a public plugin from a new repository
+
+Before adding a plugin from a repository that is not already used in `plugins.public.yaml`, contact the Release Engineering team.
+
+### Moving a plugin to the private manifest
+
+Remove the entry from `plugins.public.yaml` and add it to `plugins.private.yaml` in the same change. Do not leave it in both.
