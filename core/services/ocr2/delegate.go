@@ -1905,6 +1905,9 @@ func (d *Delegate) newServicesLLO(
 	// only the staging instance needs them, but they are per job. The store
 	// directory stays per job too, since the key-value database is created per
 	// config digest and so the instances cannot collide inside it.
+	// The disk monitor only runs for the on-disk pebble store. An injected
+	// factory has no directory to measure.
+	var diskMonitor *llo.KeyValueStoreDiskMonitor
 	if pluginCfg.AnyV31() {
 		cfg.BinaryNetworkEndpoint2Factory = d.lloEndpoint2Factory()
 		cfg.KeyValueDatabaseFactory = d.lloKeyValueDatabaseFactory
@@ -1914,12 +1917,18 @@ func (d *Delegate) newServicesLLO(
 				return nil, fmt.Errorf("failed to create LLO key value store directory: %w", err)
 			}
 			cfg.KeyValueDatabaseFactory = kvdb.NewPebbleKeyValueDatabaseFactory(fullPath)
+			if diskMonitor, err = llo.NewKeyValueStoreDiskMonitor(lggr, d.meter, fullPath, jb.ExternalJobID.String()); err != nil {
+				return nil, fmt.Errorf("failed to create LLO key value store disk monitor: %w", err)
+			}
 		}
 	}
 
 	oracle, err := llo.NewDelegate(cfg)
 	if err != nil {
 		return nil, err
+	}
+	if diskMonitor != nil {
+		return []job.ServiceCtx{provider, oracle, diskMonitor}, nil
 	}
 	return []job.ServiceCtx{provider, oracle}, nil
 }
