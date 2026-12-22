@@ -56,7 +56,18 @@ func TestParity(t *testing.T) {
 
 			p31, db, bbf := buildV31(t, defs, benchN, benchF)
 			seq31 := warmV31(t, p31, db, bbf, benchN, w.numChannels)
-			reports31, _ := v31Round(t, p31, db, bbf, seq31, benchN)
+			// v31 gathers stream values on the pump goroutine, so an individual
+			// round can observe no values if no fresh snapshot is parked (the
+			// same reason warmV31 loops). Advance, syncing with the pump between
+			// rounds, until it reaches the steady state the benchmark measures.
+			var reports31 []ocr3types.ReportPlus[llotypes.ReportInfo]
+			for range warmupRounds(w.numChannels) {
+				reports31, _ = v31RoundSynced(t, p31, db, bbf, seq31, benchN)
+				seq31++
+				if len(reports31) >= w.numChannels {
+					break
+				}
+			}
 
 			require.NotEmpty(t, reports30, "v30 produced no reports")
 			require.Len(t, reports30, w.numChannels, "v30 should report every channel")
