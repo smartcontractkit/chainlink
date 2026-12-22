@@ -39,7 +39,7 @@ const (
 
 	// pinnedWorkflowDonConfigVersion mirrors v2's pin to 1, so config updates on
 	// the registry don't force forwarder contract updates.
-	pinnedWorkflowDonConfigVersion = 1
+	pinnedWorkflowDonConfigVersion = types.PinnedWorkflowDonConfigVersion
 )
 
 // RegistrationParams is the per-workflow metadata RegisterTriggers needs to

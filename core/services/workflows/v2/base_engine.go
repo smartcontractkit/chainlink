@@ -67,7 +67,7 @@ var (
 // Pin config version to 1 to avoid updating forwarder contracts on every single config update.
 // Config Version set in CapabilitiesRegistry is included in every report but is irrelevant
 // to validation on the forwarder side. What matters is DON ID and the set of signer public keys.
-const pinnedWorkflowDonConfigVersion = 1
+const pinnedWorkflowDonConfigVersion = types.PinnedWorkflowDonConfigVersion
 
 // keyEngineMode and its values label only the active-executions gauge, distinguishing
 // legacy from coordinated executions.
