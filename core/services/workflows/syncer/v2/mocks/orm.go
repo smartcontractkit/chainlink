@@ -4,6 +4,7 @@ package mocks
 
 import (
 	context "context"
+	time "time"
 
 	job "github.com/smartcontractkit/chainlink/v2/core/services/job"
 	mock "github.com/stretchr/testify/mock"
@@ -393,6 +394,160 @@ func (_c *ORM_UpsertWorkflowSpec_Call) Return(_a0 int64, _a1 error) *ORM_UpsertW
 }
 
 func (_c *ORM_UpsertWorkflowSpec_Call) RunAndReturn(run func(context.Context, *job.WorkflowSpec) (int64, error)) *ORM_UpsertWorkflowSpec_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListWorkflowTombstones provides a mock function with given fields: ctx, ttl
+func (_m *ORM) ListWorkflowTombstones(ctx context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error) {
+	ret := _m.Called(ctx, ttl)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListWorkflowTombstones")
+	}
+
+	var r0 []*job.WorkflowSpec
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, time.Duration) ([]*job.WorkflowSpec, error)); ok {
+		return rf(ctx, ttl)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, time.Duration) []*job.WorkflowSpec); ok {
+		r0 = rf(ctx, ttl)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*job.WorkflowSpec)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, time.Duration) error); ok {
+		r1 = rf(ctx, ttl)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ORM_ListWorkflowTombstones_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListWorkflowTombstones'
+type ORM_ListWorkflowTombstones_Call struct {
+	*mock.Call
+}
+
+// ListWorkflowTombstones is a helper method to define mock.On call
+//   - ctx context.Context
+//   - ttl time.Duration
+func (_e *ORM_Expecter) ListWorkflowTombstones(ctx interface{}, ttl interface{}) *ORM_ListWorkflowTombstones_Call {
+	return &ORM_ListWorkflowTombstones_Call{Call: _e.mock.On("ListWorkflowTombstones", ctx, ttl)}
+}
+
+func (_c *ORM_ListWorkflowTombstones_Call) Run(run func(ctx context.Context, ttl time.Duration)) *ORM_ListWorkflowTombstones_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(time.Duration))
+	})
+	return _c
+}
+
+func (_c *ORM_ListWorkflowTombstones_Call) Return(_a0 []*job.WorkflowSpec, _a1 error) *ORM_ListWorkflowTombstones_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *ORM_ListWorkflowTombstones_Call) RunAndReturn(run func(context.Context, time.Duration) ([]*job.WorkflowSpec, error)) *ORM_ListWorkflowTombstones_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PruneWorkflowTombstones provides a mock function with given fields: ctx, ttl
+func (_m *ORM) PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) error {
+	ret := _m.Called(ctx, ttl)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PruneWorkflowTombstones")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, time.Duration) error); ok {
+		r0 = rf(ctx, ttl)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// ORM_PruneWorkflowTombstones_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PruneWorkflowTombstones'
+type ORM_PruneWorkflowTombstones_Call struct {
+	*mock.Call
+}
+
+// PruneWorkflowTombstones is a helper method to define mock.On call
+//   - ctx context.Context
+//   - ttl time.Duration
+func (_e *ORM_Expecter) PruneWorkflowTombstones(ctx interface{}, ttl interface{}) *ORM_PruneWorkflowTombstones_Call {
+	return &ORM_PruneWorkflowTombstones_Call{Call: _e.mock.On("PruneWorkflowTombstones", ctx, ttl)}
+}
+
+func (_c *ORM_PruneWorkflowTombstones_Call) Run(run func(ctx context.Context, ttl time.Duration)) *ORM_PruneWorkflowTombstones_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(time.Duration))
+	})
+	return _c
+}
+
+func (_c *ORM_PruneWorkflowTombstones_Call) Return(_a0 error) *ORM_PruneWorkflowTombstones_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *ORM_PruneWorkflowTombstones_Call) RunAndReturn(run func(context.Context, time.Duration) error) *ORM_PruneWorkflowTombstones_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SaveWorkflowStateObservedAt provides a mock function with given fields: ctx, id, stateObservedAt
+func (_m *ORM) SaveWorkflowStateObservedAt(ctx context.Context, id string, stateObservedAt int64) error {
+	ret := _m.Called(ctx, id, stateObservedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveWorkflowStateObservedAt")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, int64) error); ok {
+		r0 = rf(ctx, id, stateObservedAt)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// ORM_SaveWorkflowStateT_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveWorkflowStateObservedAt'
+type ORM_SaveWorkflowStateT_Call struct {
+	*mock.Call
+}
+
+// SaveWorkflowStateObservedAt is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id string
+//   - stateObservedAt int64
+func (_e *ORM_Expecter) SaveWorkflowStateObservedAt(ctx interface{}, id interface{}, stateObservedAt interface{}) *ORM_SaveWorkflowStateT_Call {
+	return &ORM_SaveWorkflowStateT_Call{Call: _e.mock.On("SaveWorkflowStateObservedAt", ctx, id, stateObservedAt)}
+}
+
+func (_c *ORM_SaveWorkflowStateT_Call) Run(run func(ctx context.Context, id string, stateObservedAt int64)) *ORM_SaveWorkflowStateT_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(int64))
+	})
+	return _c
+}
+
+func (_c *ORM_SaveWorkflowStateT_Call) Return(_a0 error) *ORM_SaveWorkflowStateT_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *ORM_SaveWorkflowStateT_Call) RunAndReturn(run func(context.Context, string, int64) error) *ORM_SaveWorkflowStateT_Call {
 	_c.Call.Return(run)
 	return _c
 }

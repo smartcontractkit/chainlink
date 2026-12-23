@@ -206,7 +206,10 @@ func WithTriggerCoordinator(tc triggers.Coordinator) func(*eventHandler) {
 
 // WithUsageMetering enables compute usage records on the engines, delivered
 // through emitter; dep is the node's [Metering] dimensions.
-func WithUsageMetering(dep resourcemanager.DeploymentIdentity, emitter resourcemanager.Emitter) func(*eventHandler) {
+func WithUsageMetering(
+	dep resourcemanager.DeploymentIdentity,
+	emitter resourcemanager.Emitter,
+) func(*eventHandler) {
 	return func(e *eventHandler) {
 		e.meterRecordsEnabled = true
 		e.meteringIdentity = dep
@@ -233,7 +236,10 @@ func WithStateMeter(sm *StateMeter) func(*eventHandler) {
 	}
 }
 
-func WithShardExecutionGuard(client shardorchestrator.ClientInterface, shardingEnabled bool) func(*eventHandler) {
+func WithShardExecutionGuard(
+	client shardorchestrator.ClientInterface,
+	shardingEnabled bool,
+) func(*eventHandler) {
 	return func(e *eventHandler) {
 		e.shardOrchestratorClient = client
 		e.shardingEnabled = shardingEnabled
@@ -264,7 +270,9 @@ func WithDispatcher(dispatcher remotetypes.Dispatcher) func(*eventHandler) {
 	}
 }
 
-func WithShardDonLookup(lookup func(ctx context.Context, shardID uint32) *commoncap.DON) func(*eventHandler) {
+func WithShardDonLookup(
+	lookup func(ctx context.Context, shardID uint32) *commoncap.DON,
+) func(*eventHandler) {
 	return func(e *eventHandler) {
 		e.shardDonLookup = lookup
 	}
@@ -291,7 +299,9 @@ func WithDebugMode(debugMode bool) func(*eventHandler) {
 		e.lggr.Infow("Setting debug mode for workflow syncer", "debugMode", debugMode)
 		e.debugMode = debugMode
 		if debugMode {
-			e.lggr.Errorw("WARNING: Debug mode is enabled for workflow syncer, this is not suitable for production")
+			e.lggr.Errorw(
+				"WARNING: Debug mode is enabled for workflow syncer, this is not suitable for production",
+			)
 			e.tracer = otel.Tracer("workflow_syncer")
 		} else {
 			// set to no-op just in case a real tracer was initialised elsewhere
@@ -313,7 +323,10 @@ func WithSecretsFetcher(sf v2.SecretsFetcher) func(*eventHandler) {
 }
 
 // WithLocalSecretOverrides wires [CRE.LocalSecretOverrides]: per-workflow-owner name->secret map
-func WithLocalSecretOverrides(lggr logger.Logger, perOwner map[string]map[string]string) func(*eventHandler) {
+func WithLocalSecretOverrides(
+	lggr logger.Logger,
+	perOwner map[string]map[string]string,
+) func(*eventHandler) {
 	return func(e *eventHandler) {
 		if len(perOwner) == 0 {
 			return
@@ -326,9 +339,13 @@ func WithLocalSecretOverrides(lggr logger.Logger, perOwner map[string]map[string
 		for owner := range e.localSecretOverrides {
 			owners = append(owners, owner)
 		}
-		lggr.Warnw("Per-owner local secret overrides are active; vault is used for secret IDs not listed under each owner",
-			"numOwners", len(e.localSecretOverrides),
-			"owners", owners)
+		lggr.Warnw(
+			"Per-owner local secret overrides are active; vault is used for secret IDs not listed under each owner",
+			"numOwners",
+			len(e.localSecretOverrides),
+			"owners",
+			owners,
+		)
 	}
 }
 
@@ -360,13 +377,19 @@ func WithModuleEngineVersion(v string) func(*eventHandler) {
 }
 
 type WorkflowArtifactsStore interface {
-	FetchWorkflowArtifacts(ctx context.Context, workflowID, binaryIdentifier, configIdentifier string) ([]byte, []byte, error)
+	FetchWorkflowArtifacts(
+		ctx context.Context,
+		workflowID, binaryIdentifier, configIdentifier string,
+	) ([]byte, []byte, error)
 	GetWorkflowSpec(ctx context.Context, workflowID string) (*job.WorkflowSpec, error)
 	ListWorkflowSpecs(ctx context.Context) ([]*job.WorkflowSpec, error)
 	UpsertWorkflowSpec(ctx context.Context, spec *job.WorkflowSpec) (int64, error)
 	DeleteWorkflowArtifacts(ctx context.Context, workflowID string) (*job.WorkflowSpec, error)
 	PauseWorkflowArtifacts(ctx context.Context, workflowID string) error
 	DeleteWorkflowArtifactsBatch(ctx context.Context, workflowIDs []string) error
+	ListWorkflowTombstones(ctx context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error)
+	PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) error
+	SaveWorkflowStateObservedAt(ctx context.Context, workflowID string, stateObservedAt int64) error
 	SaveTriggerSubscriptions(ctx context.Context, workflowID string, payload []byte) error
 }
 
@@ -435,6 +458,13 @@ func NewEventHandler(
 		eh.eventEmitter = events.DefaultEmitter()
 	}
 
+	if eh.stateMeter != nil && eh.workflowArtifactsStore != nil {
+		eh.stateMeter.SetPersistence(
+			eh.workflowArtifactsStore.SaveWorkflowStateObservedAt,
+			eh.listStateTombstones,
+		)
+	}
+
 	eh.Service, eh.eng = services.Config{
 		Name: "EventHandler",
 		// The workflow store, the spec meter and the trigger coordinator are
@@ -460,6 +490,31 @@ func NewEventHandler(
 	}.NewServiceEngine(lggr)
 
 	return eh, nil
+}
+
+// listStateTombstones prunes tombstones past their TTL, then lists the live
+// ones for the state meter's re-emit pass.
+func (h *eventHandler) listStateTombstones(ctx context.Context) ([]StateTombstone, error) {
+	if err := h.workflowArtifactsStore.PruneWorkflowTombstones(ctx, tombstoneTTL); err != nil {
+		h.lggr.Warnw("failed to prune workflow tombstones", "err", err)
+	}
+	specs, err := h.workflowArtifactsStore.ListWorkflowTombstones(ctx, tombstoneTTL)
+	if err != nil {
+		return nil, err
+	}
+	tombs := make([]StateTombstone, 0, len(specs))
+	for _, s := range specs {
+		tombs = append(
+			tombs,
+			StateTombstone{
+				WorkflowID:      s.WorkflowID,
+				Owner:           s.WorkflowOwner,
+				CreatedAt:       uint64(s.RegisteredAt),
+				StateObservedAt: s.StateObservedAt,
+			},
+		) //nolint:gosec // G115: timestamp
+	}
+	return tombs, nil
 }
 
 func (h *eventHandler) start(context.Context) error {
@@ -535,7 +590,13 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		wfOwner := hex.EncodeToString(payload.WorkflowOwner)
 		orgID, ferr := h.fetchOrganizationID(ctx, wfOwner)
 		if ferr != nil {
-			h.lggr.Warnw("Failed to get organization from linking service", "workflowOwner", wfOwner, "error", ferr)
+			h.lggr.Warnw(
+				"Failed to get organization from linking service",
+				"workflowOwner",
+				wfOwner,
+				"error",
+				ferr,
+			)
 		}
 		ctx = contexts.WithCRE(ctx, contexts.CRE{Org: orgID, Owner: wfOwner, Workflow: wfID})
 
@@ -566,15 +627,40 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		}()
 		err = h.workflowActivatedEvent(ctx, payload)
 		if err != nil {
-			h.lggr.Errorw("failed to handle workflow activated event", "error", err, "workflowID", wfID)
+			h.lggr.Errorw(
+				"failed to handle workflow activated event",
+				"error",
+				err,
+				"workflowID",
+				wfID,
+			)
 			if !event.ShardTransition {
-				logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow activated event: %v", customerFacingError(err)), h.lggr)
+				logCustMsg(
+					ctx,
+					cma,
+					fmt.Sprintf(
+						"failed to handle workflow activated event: %v",
+						customerFacingError(err),
+					),
+					h.lggr,
+				)
 			}
 			return err
 		}
 
-		h.lggr.Debugw("handled event (WorkflowActivated)", "workflowID", wfID, "workflowName", payload.WorkflowName, "workflowOwner", hex.EncodeToString(payload.WorkflowOwner),
-			"workflowTag", payload.WorkflowTag, "type", event.Name)
+		h.lggr.Debugw(
+			"handled event (WorkflowActivated)",
+			"workflowID",
+			wfID,
+			"workflowName",
+			payload.WorkflowName,
+			"workflowOwner",
+			hex.EncodeToString(payload.WorkflowOwner),
+			"workflowTag",
+			payload.WorkflowTag,
+			"type",
+			event.Name,
+		)
 		return nil
 	case WorkflowPaused:
 		payload, ok := event.Data.(WorkflowPausedEvent)
@@ -586,7 +672,13 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		wfOwner := hex.EncodeToString(payload.WorkflowOwner)
 		orgID, ferr := h.fetchOrganizationID(ctx, wfOwner)
 		if ferr != nil {
-			h.lggr.Warnw("Failed to get organization from linking service", "workflowOwner", wfOwner, "error", ferr)
+			h.lggr.Warnw(
+				"Failed to get organization from linking service",
+				"workflowOwner",
+				wfOwner,
+				"error",
+				ferr,
+			)
 		}
 		ctx = contexts.WithCRE(ctx, contexts.CRE{Org: orgID, Owner: wfOwner, Workflow: wfID})
 
@@ -625,8 +717,19 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 			return err
 		}
 
-		h.lggr.Debugw("handled event (WorkflowPaused)", "workflowID", wfID, "workflowName", payload.WorkflowName, "workflowOwner", hex.EncodeToString(payload.WorkflowOwner),
-			"workflowTag", payload.WorkflowTag, "type", event.Name)
+		h.lggr.Debugw(
+			"handled event (WorkflowPaused)",
+			"workflowID",
+			wfID,
+			"workflowName",
+			payload.WorkflowName,
+			"workflowOwner",
+			hex.EncodeToString(payload.WorkflowOwner),
+			"workflowTag",
+			payload.WorkflowTag,
+			"type",
+			event.Name,
+		)
 		return nil
 	case WorkflowDeleted:
 		payload, ok := event.Data.(WorkflowDeletedEvent)
@@ -639,7 +742,8 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		// Get workflow spec from database to get owner and name info for organization lookup,
 		// and to check if the spec exists to determine if a MeterRecord is warranted.
 		var wfOwner, wfName, orgID string
-		if spec, gerr := h.workflowArtifactsStore.GetWorkflowSpec(ctx, wfID); gerr == nil && spec != nil {
+		if spec, gerr := h.workflowArtifactsStore.GetWorkflowSpec(ctx, wfID); gerr == nil &&
+			spec != nil {
 			wfOwner = spec.WorkflowOwner
 			wfName = spec.WorkflowName
 		} else if gerr != nil && !errors.Is(gerr, sql.ErrNoRows) {
@@ -647,7 +751,13 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 		}
 		if wfOwner != "" {
 			if resolvedOrgID, orgErr := h.fetchOrganizationID(ctx, wfOwner); orgErr != nil {
-				h.lggr.Warnw("Failed to get organization from linking service", "workflowOwner", wfOwner, "error", orgErr)
+				h.lggr.Warnw(
+					"Failed to get organization from linking service",
+					"workflowOwner",
+					wfOwner,
+					"error",
+					orgErr,
+				)
 			} else {
 				orgID = resolvedOrgID
 			}
@@ -686,12 +796,29 @@ func (h *eventHandler) Handle(ctx context.Context, event Event) error {
 			case errors.Is(herr, ErrDrainInProgress):
 				logCustMsg(ctx, cma, fmt.Sprintf("workflow deletion deferred: %v", herr), h.lggr)
 			default:
-				logCustMsg(ctx, cma, fmt.Sprintf("failed to handle workflow deleted event: %v", herr), h.lggr)
+				logCustMsg(
+					ctx,
+					cma,
+					fmt.Sprintf("failed to handle workflow deleted event: %v", herr),
+					h.lggr,
+				)
 			}
 			return herr
 		}
 
-		h.lggr.Debugw("handled event (WorkflowDeleted)", "workflowID", wfID, "workflowName", wfName, "workflowOwner", wfOwner, "organizationID", orgID, "type", event.Name)
+		h.lggr.Debugw(
+			"handled event (WorkflowDeleted)",
+			"workflowID",
+			wfID,
+			"workflowName",
+			wfName,
+			"workflowOwner",
+			wfOwner,
+			"organizationID",
+			orgID,
+			"type",
+			event.Name,
+		)
 		return nil
 	default:
 		return fmt.Errorf("event type unsupported: %v", event.Name)
@@ -717,7 +844,10 @@ func (h *eventHandler) workflowTagBackfillActive(ctx context.Context) bool {
 	if h.featureFlags == nil || h.featureFlags.WorkflowTagBackfill == nil {
 		return false
 	}
-	return h.featureFlags.WorkflowTagBackfill.Check(ctx, commonconfig.Timestamp(time.Now().Unix())) == nil
+	return h.featureFlags.WorkflowTagBackfill.Check(
+		ctx,
+		commonconfig.Timestamp(time.Now().Unix()),
+	) == nil
 }
 
 // workflowRegisteredEvent handles the WorkflowRegisteredEvent event type.
@@ -740,7 +870,13 @@ func (h *eventHandler) workflowRegisteredEvent(
 
 	// State fact: the registry's level for this workflow (1 active / 0 paused).
 	// Emits only on change; the meter stores its own observation.
-	h.stateMeter.EmitLevel(ctx, payload.WorkflowID.Hex(), hex.EncodeToString(payload.WorkflowOwner), payload.CreatedAt, levelFromStatus(payload.Status))
+	h.stateMeter.EmitLevel(
+		ctx,
+		payload.WorkflowID.Hex(),
+		hex.EncodeToString(payload.WorkflowOwner),
+		payload.CreatedAt,
+		levelFromStatus(payload.Status),
+	)
 
 	// First, let's synchronize the database state.
 	// We need to handle three cases:
@@ -748,15 +884,26 @@ func (h *eventHandler) workflowRegisteredEvent(
 	// - existing registration that has been updated with new artifacts, and potentially also the status
 	// - existing registration that has been updated with a new status
 	spec, err := h.workflowArtifactsStore.GetWorkflowSpec(ctx, payload.WorkflowID.Hex())
+	// A deleted tombstone is a fresh registration of the same workflow ID.
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows) || (err == nil && spec.Status == job.WorkflowSpecStatusDeleted):
 		newSpec, innerErr := h.createWorkflowSpec(ctx, payload)
 		if innerErr != nil {
 			return innerErr
 		}
 
-		h.specMeter.EmitSpecDelta(ctx, 1, newSpec.StorageBytes, payload.WorkflowID.Hex(), hex.EncodeToString(payload.WorkflowOwner),
-			resourcemanager.EventID("workflow-spec-register", payload.WorkflowID.Hex(), strconv.FormatUint(payload.CreatedAt, 10)))
+		h.specMeter.EmitSpecDelta(
+			ctx,
+			1,
+			newSpec.StorageBytes,
+			payload.WorkflowID.Hex(),
+			hex.EncodeToString(payload.WorkflowOwner),
+			resourcemanager.EventID(
+				"workflow-spec-register",
+				payload.WorkflowID.Hex(),
+				strconv.FormatUint(payload.CreatedAt, 10),
+			),
+		)
 
 		spec = newSpec
 	case err != nil:
@@ -769,8 +916,18 @@ func (h *eventHandler) workflowRegisteredEvent(
 		}
 		// A different spec's artifacts were persisted under this key: the newly
 		// stored spec is a fresh durable resource, so emit a +1 delta.
-		h.specMeter.EmitSpecDelta(ctx, 1, newSpec.StorageBytes, payload.WorkflowID.Hex(), hex.EncodeToString(payload.WorkflowOwner),
-			resourcemanager.EventID("workflow-spec-register", payload.WorkflowID.Hex(), strconv.FormatUint(payload.CreatedAt, 10)))
+		h.specMeter.EmitSpecDelta(
+			ctx,
+			1,
+			newSpec.StorageBytes,
+			payload.WorkflowID.Hex(),
+			hex.EncodeToString(payload.WorkflowOwner),
+			resourcemanager.EventID(
+				"workflow-spec-register",
+				payload.WorkflowID.Hex(),
+				strconv.FormatUint(payload.CreatedAt, 10),
+			),
+		)
 
 		spec = newSpec
 	case status == job.WorkflowSpecStatusActive && spec.Workflow == "":
@@ -793,7 +950,9 @@ func (h *eventHandler) workflowRegisteredEvent(
 	// backfill registered_at, source, workflow_tag when necessary
 	backfill := false
 	if spec.RegisteredAt == 0 && payload.CreatedAt > 0 {
-		spec.RegisteredAt = int64(payload.CreatedAt) //nolint:gosec // G115: CreatedAt is a timestamp that cannot overflow int64
+		spec.RegisteredAt = int64(
+			payload.CreatedAt,
+		) //nolint:gosec // G115: CreatedAt is a timestamp that cannot overflow int64
 		backfill = true
 	}
 	if spec.Source == "" && payload.Source != "" {
@@ -819,7 +978,13 @@ func (h *eventHandler) workflowRegisteredEvent(
 	}
 	if backfill {
 		if _, err := h.workflowArtifactsStore.UpsertWorkflowSpec(ctx, spec); err != nil {
-			h.lggr.Warnw("failed to backfill registered_at/source/workflow_tag", "workflowID", spec.WorkflowID, "err", err)
+			h.lggr.Warnw(
+				"failed to backfill registered_at/source/workflow_tag",
+				"workflowID",
+				spec.WorkflowID,
+				"err",
+				err,
+			)
 		} else if tagBackfilled {
 			reason := "refreshed"
 			if tagBefore == "" {
@@ -854,7 +1019,11 @@ func (h *eventHandler) workflowRegisteredEvent(
 			_, isDraining = drainable.DrainStartedAt()
 		}
 		if isDrainable && isDraining {
-			h.lggr.Infow("engine is draining, replacing with a new engine", "workflowID", payload.WorkflowID.Hex())
+			h.lggr.Infow(
+				"engine is draining, replacing with a new engine",
+				"workflowID",
+				payload.WorkflowID.Hex(),
+			)
 		}
 
 		// This is the happy-path, we're done.
@@ -888,7 +1057,10 @@ func toSpecStatus(s uint8) job.WorkflowSpecStatus {
 	}
 }
 
-func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowRegisteredEvent) (*job.WorkflowSpec, error) {
+func (h *eventHandler) createWorkflowSpec(
+	ctx context.Context,
+	payload WorkflowRegisteredEvent,
+) (*job.WorkflowSpec, error) {
 	ctx, span := h.tracer.Start(ctx, "fetch_artifacts",
 		trace.WithAttributes(
 			attribute.String("component", "workflow_syncer"),
@@ -900,12 +1072,23 @@ func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowR
 	owner := hex.EncodeToString(payload.WorkflowOwner)
 	orgID, err := h.fetchOrganizationID(ctx, owner)
 	if err != nil {
-		h.lggr.Warnw("Failed to get organization from linking service", "workflowOwner", owner, "error", err)
+		h.lggr.Warnw(
+			"Failed to get organization from linking service",
+			"workflowOwner",
+			owner,
+			"error",
+			err,
+		)
 	}
 	ctx = contexts.WithCRE(ctx, contexts.CRE{Org: orgID, Owner: owner, Workflow: wfID})
 
 	// With Workflow Registry contract v2 the BinaryURL and ConfigURL are expected to be identifiers that put through the Storage Service.
-	decodedBinary, config, err := h.workflowArtifactsStore.FetchWorkflowArtifacts(ctx, wfID, payload.BinaryURL, payload.ConfigURL)
+	decodedBinary, config, err := h.workflowArtifactsStore.FetchWorkflowArtifacts(
+		ctx,
+		wfID,
+		payload.BinaryURL,
+		payload.ConfigURL,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -932,9 +1115,12 @@ func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowR
 		BinaryURL:     payload.BinaryURL,
 		ConfigURL:     payload.ConfigURL,
 		Attributes:    payload.Attributes,
-		RegisteredAt:  int64(payload.CreatedAt), //nolint:gosec // G115: CreatedAt is a timestamp that cannot overflow int64
-		Source:        payload.Source,
-		StorageBytes:  int64(len(decodedBinary)) + int64(len(config)),
+		RegisteredAt: int64(
+			payload.CreatedAt,
+		), //nolint:gosec // G115: CreatedAt is a timestamp that cannot overflow int64
+		Source:          payload.Source,
+		StorageBytes:    int64(len(decodedBinary)) + int64(len(config)),
+		StateObservedAt: h.stateMeter.LastT(wfID),
 	}
 
 	if _, err = h.workflowArtifactsStore.UpsertWorkflowSpec(ctx, entry); err != nil {
@@ -945,23 +1131,42 @@ func (h *eventHandler) createWorkflowSpec(ctx context.Context, payload WorkflowR
 }
 
 // fetchOrganizationID fetches the organization ID for the given workflow owner using the OrgResolver
-func (h *eventHandler) fetchOrganizationID(ctx context.Context, workflowOwner string) (string, error) {
+func (h *eventHandler) fetchOrganizationID(
+	ctx context.Context,
+	workflowOwner string,
+) (string, error) {
 	if h.orgResolver == nil {
 		return "", errors.New("org resolver is not available")
 	}
 
 	organizationID, err := h.orgResolver.Get(ctx, workflowOwner)
 	if err != nil {
-		h.lggr.Warnw("Failed to get organization ID from org resolver", "workflowOwner", workflowOwner, "error", err)
+		h.lggr.Warnw(
+			"Failed to get organization ID from org resolver",
+			"workflowOwner",
+			workflowOwner,
+			"error",
+			err,
+		)
 		return "", err
 	}
 
 	if organizationID == "" {
-		h.lggr.Warnw("No organization ID returned from org resolver", "workflowOwner", workflowOwner)
+		h.lggr.Warnw(
+			"No organization ID returned from org resolver",
+			"workflowOwner",
+			workflowOwner,
+		)
 		return "", errors.New("no organization ID returned from org resolver")
 	}
 
-	h.lggr.Debugw("Successfully retrieved organization ID from org resolver", "workflowOwner", workflowOwner, "organizationId", organizationID)
+	h.lggr.Debugw(
+		"Successfully retrieved organization ID from org resolver",
+		"workflowOwner",
+		workflowOwner,
+		"organizationId",
+		organizationID,
+	)
 	return organizationID, nil
 }
 
@@ -977,11 +1182,25 @@ func (h *eventHandler) useCoordinatedEngine(ctx context.Context, workflowID stri
 	if h.triggerCoordinator == nil || h.featureFlags == nil {
 		return false
 	}
-	return h.coordinatedEngineFlagOpen(ctx, workflowID, "CoordinatedEngineEnabled", h.featureFlags.CoordinatedEngineGlobal) ||
-		h.coordinatedEngineFlagOpen(ctx, workflowID, "PerWorkflow.CoordinatedEngineEnabled", h.featureFlags.CoordinatedEngine)
+	return h.coordinatedEngineFlagOpen(
+		ctx,
+		workflowID,
+		"CoordinatedEngineEnabled",
+		h.featureFlags.CoordinatedEngineGlobal,
+	) ||
+		h.coordinatedEngineFlagOpen(
+			ctx,
+			workflowID,
+			"PerWorkflow.CoordinatedEngineEnabled",
+			h.featureFlags.CoordinatedEngine,
+		)
 }
 
-func (h *eventHandler) coordinatedEngineFlagOpen(ctx context.Context, workflowID, key string, flag limits.GateLimiter) bool {
+func (h *eventHandler) coordinatedEngineFlagOpen(
+	ctx context.Context,
+	workflowID, key string,
+	flag limits.GateLimiter,
+) bool {
 	if flag == nil {
 		return false
 	}
@@ -997,14 +1216,29 @@ func (h *eventHandler) coordinatedEngineFlagOpen(ctx context.Context, workflowID
 // evictFeatureFlags drops the per-workflow flag state kept for a closed engine.
 func (h *eventHandler) evictFeatureFlags(workflowID string) {
 	if err := h.featureFlags.EvictWorkflow(workflowID); err != nil {
-		h.lggr.Errorw("Failed to evict workflow from feature flags", "workflowID", workflowID, "err", err)
+		h.lggr.Errorw(
+			"Failed to evict workflow from feature flags",
+			"workflowID",
+			workflowID,
+			"err",
+			err,
+		)
 	}
 }
 
 // buildEngineConfig builds the module stack (local WASM module plus the
 // confidential module) and the EngineConfig that the legacy and the
 // coordinated engine share.
-func (h *eventHandler) buildEngineConfig(ctx context.Context, workflowID, owner string, name types.WorkflowName, tag string, config, binary []byte, binaryURL string, cachedTriggerSubs []byte, initDone chan<- error) (*v2.EngineConfig, error) {
+func (h *eventHandler) buildEngineConfig(
+	ctx context.Context,
+	workflowID, owner string,
+	name types.WorkflowName,
+	tag string,
+	config, binary []byte,
+	binaryURL string,
+	cachedTriggerSubs []byte,
+	initDone chan<- error,
+) (*v2.EngineConfig, error) {
 	lggr := logger.Named(h.lggr, "WorkflowEngine.Module")
 	lggr = logger.With(lggr, "workflowID", workflowID, "workflowName", name, "workflowOwner", owner)
 
@@ -1045,8 +1279,29 @@ func (h *eventHandler) buildEngineConfig(ctx context.Context, workflowID, owner 
 	// enclave). Triggers without a TEE requirement continue to run locally.
 	binaryHash := v2.ComputeBinaryHash(binary)
 	confLggr := logger.Named(h.lggr, "WorkflowEngine.ConfidentialModule")
-	confLggr = logger.With(confLggr, "workflowID", workflowID, "workflowName", name, "workflowOwner", owner)
-	confidential, err := v2.NewConfidentialModule(h.capRegistry, h.executionHandlers, binaryURL, binaryHash, workflowID, owner, name.String(), tag, h.fetchOrganizationID, h.engineLimiters.ConfidentialWorkflowsEnabled, h.engineLimiters.Settings, confLggr)
+	confLggr = logger.With(
+		confLggr,
+		"workflowID",
+		workflowID,
+		"workflowName",
+		name,
+		"workflowOwner",
+		owner,
+	)
+	confidential, err := v2.NewConfidentialModule(
+		h.capRegistry,
+		h.executionHandlers,
+		binaryURL,
+		binaryHash,
+		workflowID,
+		owner,
+		name.String(),
+		tag,
+		h.fetchOrganizationID,
+		h.engineLimiters.ConfidentialWorkflowsEnabled,
+		h.engineLimiters.Settings,
+		confLggr,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create confidential module: %w", err)
 	}
@@ -1060,7 +1315,10 @@ func (h *eventHandler) buildEngineConfig(ctx context.Context, workflowID, owner 
 	)
 	cfg := h.newV2EngineConfig(ctx, selectingModule, workflowID, owner, tag, sdkName, name, config)
 
-	cfg.CachedTriggerSubscriptions = h.parseCachedTriggerSubscriptions(workflowID, cachedTriggerSubs)
+	cfg.CachedTriggerSubscriptions = h.parseCachedTriggerSubscriptions(
+		workflowID,
+		cachedTriggerSubs,
+	)
 	h.wireTriggerSubscriptionCacheHook(cfg, workflowID)
 
 	h.wireInitDoneHook(cfg, initDone)
@@ -1084,8 +1342,28 @@ func (h *eventHandler) getShardFailoverComm() *sharding.ShardFailoverCommunicato
 // The coordinated engine registers no triggers itself:
 // tryCoordinatedEngineCreate hands it to the coordinator once it is in the
 // registry, and the coordinator calls Subscribe to obtain its subscriptions.
-func (h *eventHandler) newEngine(ctx context.Context, workflowID, owner string, name types.WorkflowName, tag string, config, binary []byte, binaryURL string, cachedTriggerSubs []byte, initDone chan<- error) (v2.WorkflowEngine, error) {
-	cfg, err := h.buildEngineConfig(ctx, workflowID, owner, name, tag, config, binary, binaryURL, cachedTriggerSubs, initDone)
+func (h *eventHandler) newEngine(
+	ctx context.Context,
+	workflowID, owner string,
+	name types.WorkflowName,
+	tag string,
+	config, binary []byte,
+	binaryURL string,
+	cachedTriggerSubs []byte,
+	initDone chan<- error,
+) (v2.WorkflowEngine, error) {
+	cfg, err := h.buildEngineConfig(
+		ctx,
+		workflowID,
+		owner,
+		name,
+		tag,
+		config,
+		binary,
+		binaryURL,
+		cachedTriggerSubs,
+		initDone,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1153,7 +1431,13 @@ func (h *eventHandler) createEngineModule(
 			h.metrics.recordModuleStore(ctx, time.Since(storeStart), storeErr == nil)
 		}
 		if storeErr != nil {
-			h.lggr.Warnw("Failed to cache module binary to disk, LRU eviction disabled for this workflow", "workflowID", workflowID, "err", storeErr)
+			h.lggr.Warnw(
+				"Failed to cache module binary to disk, LRU eviction disabled for this workflow",
+				"workflowID",
+				workflowID,
+				"err",
+				storeErr,
+			)
 		} else {
 			evictable := NewEvictableModule(module, moduleConfig, h.moduleStore, workflowID, h.moduleEngineVersion, nil, h.cacheMetrics, int64(len(binary)))
 			h.moduleLRU.Register(workflowID, evictable)
@@ -1167,22 +1451,36 @@ func (h *eventHandler) createEngineModule(
 // stopEngine drains (returning ErrDrainInProgress while executions remain) and
 // closes the engine for workflowID if one is registered.
 // Returns the drainable handle (nil-able) for drain-completed metrics.
-func (h *eventHandler) stopEngine(ctx context.Context, workflowID types.WorkflowID) (DrainableService, error) {
+func (h *eventHandler) stopEngine(
+	ctx context.Context,
+	workflowID types.WorkflowID,
+) (DrainableService, error) {
 	e, ok := h.engineRegistry.Get(workflowID)
 	var drainable DrainableService
 	if ok {
 		// on coordinated engines, stop coordinator ingress before draining,
 		// so the drain can actually reach zero active executions.
 		if e.Coordinated() && h.triggerCoordinator != nil {
-			if err := h.triggerCoordinator.UnregisterTriggers(ctx, workflowID.Hex()); err != nil && !errors.Is(err, triggers.ErrWorkflowNotCoordinated) {
-				h.lggr.Errorw("Failed to unregister triggers via coordinator", "workflowID", workflowID.String(), "err", err)
+			if err := h.triggerCoordinator.UnregisterTriggers(ctx, workflowID.Hex()); err != nil &&
+				!errors.Is(err, triggers.ErrWorkflowNotCoordinated) {
+				h.lggr.Errorw(
+					"Failed to unregister triggers via coordinator",
+					"workflowID",
+					workflowID.String(),
+					"err",
+					err,
+				)
 			}
 		}
 
 		var isDrainable bool
 		if drainable, isDrainable = e.Service.(DrainableService); isDrainable {
 			if started := drainable.Drain(); started {
-				h.lggr.Infow("initiated drain for workflow in workflow engine", "workflowID", workflowID.String())
+				h.lggr.Infow(
+					"initiated drain for workflow in workflow engine",
+					"workflowID",
+					workflowID.String(),
+				)
 				if h.metrics != nil {
 					h.metrics.incrementDrainStarted(ctx)
 				}
@@ -1195,11 +1493,16 @@ func (h *eventHandler) stopEngine(ctx context.Context, workflowID types.Workflow
 				h.lggr.Infow("workflow deletion deferred: active executions still running",
 					"workflowID", workflowID.String(),
 					"activeExecutions", active)
-				return nil, fmt.Errorf("%w: %d active executions still running", ErrDrainInProgress, active)
+				return nil, fmt.Errorf(
+					"%w: %d active executions still running",
+					ErrDrainInProgress,
+					active,
+				)
 			}
 		}
 
-		if innerErr := e.Close(); innerErr != nil && !errors.Is(innerErr, services.ErrAlreadyStopped) {
+		if innerErr := e.Close(); innerErr != nil &&
+			!errors.Is(innerErr, services.ErrAlreadyStopped) {
 			return nil, fmt.Errorf("failed to close workflow engine: %w", innerErr)
 		}
 		h.evictFeatureFlags(workflowID.Hex())
@@ -1207,9 +1510,10 @@ func (h *eventHandler) stopEngine(ctx context.Context, workflowID types.Workflow
 	return drainable, nil
 }
 
-// releaseSpecStorage deletes the persisted spec row and, iff a row was
-// actually removed, emits the -1 generation delta on both billing units
-// (workflow count and storage bytes). RowsAffected is the exactly-once gate: redeliveries
+// releaseSpecStorage soft-deletes the persisted spec row into a tombstone and,
+// iff a row actually transitioned to deleted, emits the -1 generation delta on
+// the storage billing unit (workflow count is released by the state tombstone
+// flip). RowsAffected is the exactly-once gate: redeliveries
 // observe no row and emit nothing; a transient DELETE error returns before
 // emission so the retry emits when the delete lands. The event_id is derived
 // AFTER the delete from the row's persisted registered_at, so all nodes emit
@@ -1225,7 +1529,13 @@ func (h *eventHandler) releaseSpecStorage(ctx context.Context, workflowID, owner
 		if deletedSpec.RegisteredAt > 0 {
 			parts = append(parts, strconv.FormatInt(deletedSpec.RegisteredAt, 10))
 		}
-		h.specMeter.EmitSpecDelta(ctx, -1, deletedSpec.StorageBytes, workflowID, owner, resourcemanager.EventID("workflow-spec-delete", parts...))
+		h.specMeter.EmitStorageRelease(
+			ctx,
+			deletedSpec.StorageBytes,
+			workflowID,
+			owner,
+			resourcemanager.EventID("workflow-spec-delete", parts...),
+		)
 	}
 	h.cleanupModuleCache(workflowID)
 	return nil
@@ -1255,9 +1565,16 @@ func (h *eventHandler) workflowPausedEvent(
 	if err := h.workflowArtifactsStore.PauseWorkflowArtifacts(ctx, workflowID); err != nil {
 		return fmt.Errorf("failed to pause workflow artifacts: %w", err)
 	}
-	h.stateMeter.EmitLevel(ctx, workflowID, hex.EncodeToString(payload.WorkflowOwner), payload.CreatedAt, 0)
+	h.stateMeter.EmitLevel(
+		ctx,
+		workflowID,
+		hex.EncodeToString(payload.WorkflowOwner),
+		payload.CreatedAt,
+		0,
+	)
 	h.cleanupModuleCache(workflowID)
-	if _, err := h.engineRegistry.Pop(payload.WorkflowID); err != nil && !errors.Is(err, ErrNotFound) {
+	if _, err := h.engineRegistry.Pop(payload.WorkflowID); err != nil &&
+		!errors.Is(err, ErrNotFound) {
 		return err
 	}
 	return nil
@@ -1277,8 +1594,8 @@ func (h *eventHandler) workflowDeletedEvent(
 	if err = h.releaseSpecStorage(ctx, workflowID, owner); err != nil {
 		return err
 	}
-	// State fact: deletion is level 0 (one-shot; the tombstone re-emit is
-	// added with tombstone persistence).
+	// State fact: deletion is level 0, emitted once here; the tombstone row
+	// then keeps it re-emitted until pruned.
 	h.stateMeter.EmitDeleted(ctx, workflowID)
 	_, err = h.engineRegistry.Pop(payload.WorkflowID)
 	if errors.Is(err, ErrNotFound) {
@@ -1314,8 +1631,15 @@ func (h *eventHandler) tryEngineCleanup(ctx context.Context, workflowID types.Wo
 	// stopEngine's coordinator handling, or trigger registrations are left
 	// orphaned on this path alone.
 	if e.Coordinated() && h.triggerCoordinator != nil {
-		if err := h.triggerCoordinator.UnregisterTriggers(ctx, workflowID.Hex()); err != nil && !errors.Is(err, triggers.ErrWorkflowNotCoordinated) {
-			h.lggr.Errorw("Failed to unregister triggers via coordinator", "workflowID", workflowID.String(), "err", err)
+		if err := h.triggerCoordinator.UnregisterTriggers(ctx, workflowID.Hex()); err != nil &&
+			!errors.Is(err, triggers.ErrWorkflowNotCoordinated) {
+			h.lggr.Errorw(
+				"Failed to unregister triggers via coordinator",
+				"workflowID",
+				workflowID.String(),
+				"err",
+				err,
+			)
 		}
 	}
 
@@ -1343,7 +1667,13 @@ func (h *eventHandler) cleanupModuleCache(workflowID string) {
 	}
 	if h.moduleStore != nil {
 		if err := h.moduleStore.DeleteModule(workflowID); err != nil {
-			h.lggr.Warnw("Failed to delete cached module binary", "workflowID", workflowID, "err", err)
+			h.lggr.Warnw(
+				"Failed to delete cached module binary",
+				"workflowID",
+				workflowID,
+				"err",
+				err,
+			)
 		}
 	}
 }
@@ -1364,7 +1694,11 @@ type engineInputs struct {
 //
 // The CoordinatedEngine flag is read here, once, and decides between the legacy
 // and the coordinated creation path.
-func (h *eventHandler) tryEngineCreate(ctx context.Context, spec *job.WorkflowSpec, source string) error {
+func (h *eventHandler) tryEngineCreate(
+	ctx context.Context,
+	spec *job.WorkflowSpec,
+	source string,
+) error {
 	ctx, span := h.tracer.Start(ctx, "engine_create",
 		trace.WithAttributes(
 			attribute.String("component", "workflow_syncer"),
@@ -1379,7 +1713,18 @@ func (h *eventHandler) tryEngineCreate(ctx context.Context, spec *job.WorkflowSp
 	}
 
 	initDone := make(chan error, 1)
-	engine, err := h.engineFactory(ctx, spec.WorkflowID, spec.WorkflowOwner, in.workflowName, spec.WorkflowTag, in.config, in.binary, spec.BinaryURL, spec.TriggerSubscriptions, initDone)
+	engine, err := h.engineFactory(
+		ctx,
+		spec.WorkflowID,
+		spec.WorkflowOwner,
+		in.workflowName,
+		spec.WorkflowTag,
+		in.config,
+		in.binary,
+		spec.BinaryURL,
+		spec.TriggerSubscriptions,
+		initDone,
+	)
 	if err != nil {
 		return fmt.Errorf("failed to create workflow engine: %w", err)
 	}
@@ -1392,7 +1737,14 @@ func (h *eventHandler) tryEngineCreate(ctx context.Context, spec *job.WorkflowSp
 
 // tryLegacyEngineCreate finishes creation for an engine that registers its own
 // triggers while it starts, so it is done once the engine is in the registry.
-func (h *eventHandler) tryLegacyEngineCreate(ctx context.Context, spec *job.WorkflowSpec, source string, in *engineInputs, engine v2.WorkflowEngine, initDone <-chan error) error {
+func (h *eventHandler) tryLegacyEngineCreate(
+	ctx context.Context,
+	spec *job.WorkflowSpec,
+	source string,
+	in *engineInputs,
+	engine v2.WorkflowEngine,
+	initDone <-chan error,
+) error {
 	if err := h.startEngine(ctx, spec.WorkflowID, engine, initDone); err != nil {
 		return err
 	}
@@ -1404,7 +1756,14 @@ func (h *eventHandler) tryLegacyEngineCreate(ctx context.Context, spec *job.Work
 }
 
 // tryCoordinatedEngineCreate finishes creation for an engine that registers no triggers itself.
-func (h *eventHandler) tryCoordinatedEngineCreate(ctx context.Context, spec *job.WorkflowSpec, source string, in *engineInputs, engine v2.WorkflowEngine, initDone <-chan error) error {
+func (h *eventHandler) tryCoordinatedEngineCreate(
+	ctx context.Context,
+	spec *job.WorkflowSpec,
+	source string,
+	in *engineInputs,
+	engine v2.WorkflowEngine,
+	initDone <-chan error,
+) error {
 	if err := h.startEngine(ctx, spec.WorkflowID, engine, initDone); err != nil {
 		return err
 	}
@@ -1415,10 +1774,22 @@ func (h *eventHandler) tryCoordinatedEngineCreate(ctx context.Context, spec *job
 
 	cleanup := func(location string) {
 		if _, innerErr := h.engineRegistry.Pop(in.wid); innerErr != nil {
-			h.lggr.Warnw(fmt.Sprintf("Failed to pop engine from registry after %s failure", location), "workflowID", in.wid.Hex(), "err", innerErr)
+			h.lggr.Warnw(
+				fmt.Sprintf("Failed to pop engine from registry after %s failure", location),
+				"workflowID",
+				in.wid.Hex(),
+				"err",
+				innerErr,
+			)
 		}
 		if innerErr := engine.Close(); innerErr != nil {
-			h.lggr.Warnw(fmt.Sprintf("Failed to close engine after %s failure", location), "workflowID", in.wid.Hex(), "err", innerErr)
+			h.lggr.Warnw(
+				fmt.Sprintf("Failed to close engine after %s failure", location),
+				"workflowID",
+				in.wid.Hex(),
+				"err",
+				innerErr,
+			)
 		}
 	}
 
@@ -1435,26 +1806,39 @@ func (h *eventHandler) tryCoordinatedEngineCreate(ctx context.Context, spec *job
 	}
 	donID := localNode.WorkflowDON.ID
 
-	triggerIDs, err := h.triggerCoordinator.RegisterTriggers(ctx, engine, triggers.RegistrationParams{
-		WorkflowOwner:                 spec.WorkflowOwner,
-		WorkflowName:                  in.workflowName,
-		WorkflowTag:                   spec.WorkflowTag,
-		WorkflowDonID:                 donID,
-		WorkflowRegistryChainSelector: h.workflowRegistryChainSelector,
-		WorkflowRegistryAddress:       h.workflowRegistryAddress,
-	})
+	triggerIDs, err := h.triggerCoordinator.RegisterTriggers(
+		ctx,
+		engine,
+		triggers.RegistrationParams{
+			WorkflowOwner:                 spec.WorkflowOwner,
+			WorkflowName:                  in.workflowName,
+			WorkflowTag:                   spec.WorkflowTag,
+			WorkflowDonID:                 donID,
+			WorkflowRegistryChainSelector: h.workflowRegistryChainSelector,
+			WorkflowRegistryAddress:       h.workflowRegistryAddress,
+		},
+	)
 	if err != nil {
 		cleanup("trigger registration")
 		return fmt.Errorf("failed to register triggers via coordinator: %w", err)
 	}
-	h.lggr.Infow("Registered triggers via coordinator", "workflowID", in.wid.Hex(), "triggerIDs", triggerIDs)
+	h.lggr.Infow(
+		"Registered triggers via coordinator",
+		"workflowID",
+		in.wid.Hex(),
+		"triggerIDs",
+		triggerIDs,
+	)
 	return nil
 }
 
 // prepareEngineInputs decodes and validates the spec before any engine is
 // built: the binary, owner and name must decode, and the workflow ID must
 // match the one derived from the stored artifacts.
-func (h *eventHandler) prepareEngineInputs(ctx context.Context, spec *job.WorkflowSpec) (*engineInputs, error) {
+func (h *eventHandler) prepareEngineInputs(
+	ctx context.Context,
+	spec *job.WorkflowSpec,
+) (*engineInputs, error) {
 	// Ensure the capabilities registry is ready before creating any Engine instances.
 	// This should be guaranteed by the Workflow Registry Syncer.
 	if err := h.ensureCapRegistryReady(ctx); err != nil {
@@ -1473,7 +1857,13 @@ func (h *eventHandler) prepareEngineInputs(ctx context.Context, spec *job.Workfl
 		return nil, nonRetryable(fmt.Errorf("failed to decode owner: %w", err))
 	}
 	configBytes := []byte(spec.Config)
-	wid, err := verifyWorkflowID(ownerBytes, spec.WorkflowName, decodedBinary, configBytes, spec.WorkflowID)
+	wid, err := verifyWorkflowID(
+		ownerBytes,
+		spec.WorkflowName,
+		decodedBinary,
+		configBytes,
+		spec.WorkflowID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1498,7 +1888,12 @@ func (h *eventHandler) prepareEngineInputs(ctx context.Context, spec *job.Workfl
 	}, nil
 }
 
-func verifyWorkflowID(owner []byte, name string, binary, config []byte, workflowID string) (types.WorkflowID, error) {
+func verifyWorkflowID(
+	owner []byte,
+	name string,
+	binary, config []byte,
+	workflowID string,
+) (types.WorkflowID, error) {
 	// Workflow Registry version >2 no longer handles secrets
 	hash, err := pkgworkflows.GenerateWorkflowID(owner, name, binary, config, "")
 	if err != nil {
@@ -1509,7 +1904,9 @@ func verifyWorkflowID(owner []byte, name string, binary, config []byte, workflow
 		return types.WorkflowID{}, nonRetryable(fmt.Errorf("invalid workflow id: %w", err))
 	}
 	if !types.WorkflowID(hash).Equal(wid) {
-		return types.WorkflowID{}, nonRetryable(fmt.Errorf("workflowID mismatch: %s != %s", types.WorkflowID(hash).Hex(), wid.Hex()))
+		return types.WorkflowID{}, nonRetryable(
+			fmt.Errorf("workflowID mismatch: %s != %s", types.WorkflowID(hash).Hex(), wid.Hex()),
+		)
 	}
 	return wid, nil
 }
@@ -1518,7 +1915,12 @@ func verifyWorkflowID(owner []byte, name string, binary, config []byte, workflow
 // (including trigger subscriptions), so we don't emit workflowActivated events
 // before the engine initializes successfully. The engine is closed if
 // initialization fails or ctx is cancelled first.
-func (h *eventHandler) startEngine(ctx context.Context, workflowID string, engine services.Service, initDone <-chan error) error {
+func (h *eventHandler) startEngine(
+	ctx context.Context,
+	workflowID string,
+	engine services.Service,
+	initDone <-chan error,
+) error {
 	if err := engine.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start workflow engine: %w", err)
 	}
@@ -1527,14 +1929,29 @@ func (h *eventHandler) startEngine(ctx context.Context, workflowID string, engin
 	case <-ctx.Done():
 		// Context cancelled while waiting for initialization
 		if closeErr := engine.Close(); closeErr != nil {
-			h.lggr.Errorw("failed to close engine after context cancellation", "error", closeErr, "workflowID", workflowID)
+			h.lggr.Errorw(
+				"failed to close engine after context cancellation",
+				"error",
+				closeErr,
+				"workflowID",
+				workflowID,
+			)
 		}
-		return fmt.Errorf("context cancelled while waiting for engine initialization: %w", ctx.Err())
+		return fmt.Errorf(
+			"context cancelled while waiting for engine initialization: %w",
+			ctx.Err(),
+		)
 	case initErr := <-initDone:
 		if initErr != nil {
 			// Engine initialization failed (e.g., trigger subscription failed)
 			if closeErr := engine.Close(); closeErr != nil {
-				h.lggr.Errorw("failed to close engine after initialization failure", "error", closeErr, "workflowID", workflowID)
+				h.lggr.Errorw(
+					"failed to close engine after initialization failure",
+					"error",
+					closeErr,
+					"workflowID",
+					workflowID,
+				)
 			}
 			return fmt.Errorf("engine initialization failed: %w", initErr)
 		}
@@ -1544,20 +1961,35 @@ func (h *eventHandler) startEngine(ctx context.Context, workflowID string, engin
 
 // registryAddFailed closes an engine the registry refused and returns the
 // error to report. Both creation paths share it.
-func (h *eventHandler) registryAddFailed(wid types.WorkflowID, source string, engine services.Service, err error) error {
+func (h *eventHandler) registryAddFailed(
+	wid types.WorkflowID,
+	source string,
+	engine services.Service,
+	err error,
+) error {
 	if closeErr := engine.Close(); closeErr != nil {
-		return fmt.Errorf("failed to close workflow engine: %w during invariant violation: %w", closeErr, err)
+		return fmt.Errorf(
+			"failed to close workflow engine: %w during invariant violation: %w",
+			closeErr,
+			err,
+		)
 	}
 
 	// Check for WorkflowID collision across sources
 	if errors.Is(err, ErrAlreadyExists) {
 		existingEntry, found := h.engineRegistry.Get(wid)
 		if found {
-			h.lggr.Warnw("WorkflowID collision detected: workflow already exists from different source",
-				"workflowID", wid.Hex(),
-				"attemptedSource", source,
-				"existingSource", existingEntry.Source,
-				"hint", "Each workflow ID should only be registered from a single source. Check your workflow configurations for duplicates.")
+			h.lggr.Warnw(
+				"WorkflowID collision detected: workflow already exists from different source",
+				"workflowID",
+				wid.Hex(),
+				"attemptedSource",
+				source,
+				"existingSource",
+				existingEntry.Source,
+				"hint",
+				"Each workflow ID should only be registered from a single source. Check your workflow configurations for duplicates.",
+			)
 		}
 	}
 
@@ -1572,7 +2004,13 @@ func (h *eventHandler) overrideFetcherForOwner(owner string) v2.SecretsFetcher {
 	}
 	key, err := v2.LocalSecretOverrideOwnerKey(owner)
 	if err != nil {
-		h.lggr.Errorw("invalid workflow owner for local secret overrides", "owner", owner, "err", err)
+		h.lggr.Errorw(
+			"invalid workflow owner for local secret overrides",
+			"owner",
+			owner,
+			"err",
+			err,
+		)
 		return nil
 	}
 	overrides := h.localSecretOverrides[key]
@@ -1658,13 +2096,22 @@ func (h *eventHandler) wireInitDoneHook(cfg *v2.EngineConfig, initDone chan<- er
 	}
 }
 
-func (h *eventHandler) parseCachedTriggerSubscriptions(workflowID string, payload []byte) []*sdkpb.TriggerSubscription {
+func (h *eventHandler) parseCachedTriggerSubscriptions(
+	workflowID string,
+	payload []byte,
+) []*sdkpb.TriggerSubscription {
 	if !h.cachedTriggerSubscriptionsEnabled || len(payload) == 0 {
 		return nil
 	}
 	var req sdkpb.TriggerSubscriptionRequest
 	if err := proto.Unmarshal(payload, &req); err != nil {
-		h.lggr.Warnw("failed to unmarshal cached trigger subscriptions; falling back to WASM Subscribe", "workflowID", workflowID, "err", err)
+		h.lggr.Warnw(
+			"failed to unmarshal cached trigger subscriptions; falling back to WASM Subscribe",
+			"workflowID",
+			workflowID,
+			"err",
+			err,
+		)
 		return nil
 	}
 	return req.Subscriptions
@@ -1682,7 +2129,13 @@ func (h *eventHandler) wireTriggerSubscriptionCacheHook(cfg *v2.EngineConfig, wo
 		if !fromCache {
 			payload, err := proto.Marshal(&sdkpb.TriggerSubscriptionRequest{Subscriptions: subs})
 			if err != nil {
-				h.lggr.Errorw("failed to marshal trigger subscriptions for caching", "workflowID", workflowID, "err", err)
+				h.lggr.Errorw(
+					"failed to marshal trigger subscriptions for caching",
+					"workflowID",
+					workflowID,
+					"err",
+					err,
+				)
 			} else {
 				// best-effort, non-blocking save to the DB
 				go func() {
@@ -1705,7 +2158,8 @@ func (h *eventHandler) wireTriggerSubscriptionCacheHook(cfg *v2.EngineConfig, wo
 func logCustMsg(ctx context.Context, cma custmsg.MessageEmitter, msg string, log logger.Logger) {
 	err := cma.Emit(ctx, msg)
 	if err != nil {
-		logger.Helper(log, 1).Errorf("failed to send custom message with msg: %s, err: %v", msg, err)
+		logger.Helper(log, 1).
+			Errorf("failed to send custom message with msg: %s, err: %v", msg, err)
 	}
 }
 
@@ -1729,7 +2183,13 @@ func (h *eventHandler) EmitActivationAbandoned(
 	wfOwner := hex.EncodeToString(payload.WorkflowOwner)
 	orgID, ferr := h.fetchOrganizationID(ctx, wfOwner)
 	if ferr != nil {
-		h.lggr.Warnw("Failed to get organization from linking service", "workflowOwner", wfOwner, "error", ferr)
+		h.lggr.Warnw(
+			"Failed to get organization from linking service",
+			"workflowOwner",
+			wfOwner,
+			"error",
+			ferr,
+		)
 	}
 
 	h.emitterMu.RLock()

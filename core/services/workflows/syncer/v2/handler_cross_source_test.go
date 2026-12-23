@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
@@ -90,6 +91,14 @@ func (o *singleRowORM) DeleteWorkflowSpecs(ctx context.Context, ids []string) er
 	}
 	return nil
 }
+
+func (o *singleRowORM) ListWorkflowTombstones(context.Context, time.Duration) ([]*job.WorkflowSpec, error) {
+	return nil, nil
+}
+
+func (o *singleRowORM) PruneWorkflowTombstones(context.Context, time.Duration) error { return nil }
+
+func (o *singleRowORM) SaveWorkflowStateObservedAt(context.Context, string, int64) error { return nil }
 
 func (o *singleRowORM) SaveTriggerSubscriptions(context.Context, string, []byte) error {
 	return nil

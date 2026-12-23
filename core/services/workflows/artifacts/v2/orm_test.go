@@ -177,7 +177,7 @@ func Test_UpsertWorkflowSpec(t *testing.T) {
 
 func Test_DeleteWorkflowSpec(t *testing.T) {
 	t.Parallel()
-	t.Run("deletes a workflow spec by ID", func(t *testing.T) {
+	t.Run("soft-deletes a workflow spec by ID into a tombstone", func(t *testing.T) {
 		t.Parallel()
 		db := pgtest.NewSqlxDB(t)
 		ctx := t.Context()
@@ -216,9 +216,9 @@ func Test_DeleteWorkflowSpec(t *testing.T) {
 		assert.Equal(t, spec.WorkflowOwner, deletedSpec.WorkflowOwner)
 		assert.Equal(t, spec.WorkflowName, deletedSpec.WorkflowName)
 		assert.Equal(t, spec.WorkflowTag, deletedSpec.WorkflowTag)
-		assert.Equal(t, spec.Workflow, deletedSpec.Workflow)
-		assert.Equal(t, spec.Config, deletedSpec.Config)
-		assert.Equal(t, spec.Status, deletedSpec.Status)
+		assert.Empty(t, deletedSpec.Workflow, "payload must be cleared")
+		assert.Empty(t, deletedSpec.Config, "config must be cleared")
+		assert.Equal(t, job.WorkflowSpecStatusDeleted, deletedSpec.Status)
 		assert.Equal(t, spec.BinaryURL, deletedSpec.BinaryURL)
 		assert.Equal(t, spec.ConfigURL, deletedSpec.ConfigURL)
 		assert.Equal(t, spec.SpecType, deletedSpec.SpecType)
@@ -226,11 +226,17 @@ func Test_DeleteWorkflowSpec(t *testing.T) {
 		assert.Equal(t, "ContractWorkflowSource", deletedSpec.Source)
 		assert.Equal(t, int64(12), deletedSpec.StorageBytes)
 
-		// Verify the record is deleted from the database
+		// The row stays as a deleted tombstone, keeping the registration identity.
 		var dbSpec job.WorkflowSpec
-		err = db.Get(&dbSpec, `SELECT * FROM workflow_specs_v2 WHERE id = $1`, id)
-		require.Error(t, err)
-		require.Equal(t, sql.ErrNoRows, err)
+		require.NoError(t, db.Get(&dbSpec, `SELECT * FROM workflow_specs_v2 WHERE id = $1`, id))
+		assert.Equal(t, job.WorkflowSpecStatusDeleted, dbSpec.Status)
+		assert.Empty(t, dbSpec.Workflow)
+		assert.Equal(t, int64(12), dbSpec.StorageBytes)
+
+		// Idempotent: an already-deleted row does not transition again.
+		again, err := orm.DeleteWorkflowSpec(ctx, spec.WorkflowID)
+		require.NoError(t, err)
+		assert.Nil(t, again)
 	})
 
 	t.Run("returns false for non-existent workflow spec", func(t *testing.T) {
@@ -337,6 +343,69 @@ func Test_PauseWorkflowSpec(t *testing.T) {
 
 		require.NoError(t, orm.PauseWorkflowSpec(t.Context(), "non-existent-workflow-id"))
 	})
+}
+
+func Test_WorkflowTombstones(t *testing.T) {
+	t.Parallel()
+	db := pgtest.NewSqlxDB(t)
+	ctx := t.Context()
+	orm := &orm{ds: db, lggr: logger.TestLogger(t)}
+
+	for _, id := range []string{"tomb-live", "tomb-old", "tomb-kept"} {
+		_, err := orm.UpsertWorkflowSpec(ctx, &job.WorkflowSpec{
+			Workflow:      "binary",
+			Config:        "config",
+			WorkflowID:    id,
+			WorkflowOwner: "owner",
+			WorkflowName:  "wf",
+			Status:        job.WorkflowSpecStatusActive,
+			CreatedAt:     time.Now(),
+			SpecType:      job.WASMFile,
+			RegisteredAt:  100,
+			StorageBytes:  12,
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, orm.SaveWorkflowStateObservedAt(ctx, "tomb-live", 1700000000))
+	require.NoError(t, orm.SaveWorkflowStateObservedAt(ctx, "tomb-old", 1700000001))
+	for _, id := range []string{"tomb-live", "tomb-old"} {
+		deleted, err := orm.DeleteWorkflowSpec(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, deleted)
+	}
+	// Deleting keeps state_observed_at.
+	live, err := orm.GetWorkflowSpec(ctx, "tomb-live")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1700000000), live.StateObservedAt)
+
+	// Pausing a deleted tombstone must not resurrect it as paused.
+	require.NoError(t, orm.PauseWorkflowSpec(ctx, "tomb-live"))
+	live, err = orm.GetWorkflowSpec(ctx, "tomb-live")
+	require.NoError(t, err)
+	assert.Equal(t, job.WorkflowSpecStatusDeleted, live.Status)
+
+	// ListWorkflowSpecs (snapshot + orphan sweep) never sees deleted rows.
+	specs, err := orm.ListWorkflowSpecs(ctx)
+	require.NoError(t, err)
+	require.Len(t, specs, 1)
+	assert.Equal(t, "tomb-kept", specs[0].WorkflowID)
+
+	_, err = db.ExecContext(ctx, `UPDATE workflow_specs_v2 SET updated_at = now() - interval '25 hours' WHERE workflow_id = 'tomb-old'`)
+	require.NoError(t, err)
+
+	tombs, err := orm.ListWorkflowTombstones(ctx, 24*time.Hour)
+	require.NoError(t, err)
+	require.Len(t, tombs, 1)
+	assert.Equal(t, "tomb-live", tombs[0].WorkflowID)
+	assert.Equal(t, int64(1700000000), tombs[0].StateObservedAt)
+
+	require.NoError(t, orm.PruneWorkflowTombstones(ctx, 24*time.Hour))
+	_, err = orm.GetWorkflowSpec(ctx, "tomb-old")
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	_, err = orm.GetWorkflowSpec(ctx, "tomb-live")
+	require.NoError(t, err)
+	_, err = orm.GetWorkflowSpec(ctx, "tomb-kept")
+	require.NoError(t, err)
 }
 
 func Test_ListWorkflowSpecs(t *testing.T) {

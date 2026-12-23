@@ -1342,6 +1342,18 @@ func (m *mockArtifactStore) DeleteWorkflowArtifactsBatch(ctx context.Context, wo
 	return m.artifactStore.DeleteWorkflowArtifactsBatch(ctx, workflowIDs)
 }
 
+func (m *mockArtifactStore) ListWorkflowTombstones(ctx context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error) {
+	return m.artifactStore.ListWorkflowTombstones(ctx, ttl)
+}
+
+func (m *mockArtifactStore) PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) error {
+	return m.artifactStore.PruneWorkflowTombstones(ctx, ttl)
+}
+
+func (m *mockArtifactStore) SaveWorkflowStateObservedAt(ctx context.Context, workflowID string, stateObservedAt int64) error {
+	return m.artifactStore.SaveWorkflowStateObservedAt(ctx, workflowID, stateObservedAt)
+}
+
 func (m *mockArtifactStore) SaveTriggerSubscriptions(ctx context.Context, workflowID string, payload []byte) error {
 	return m.artifactStore.SaveTriggerSubscriptions(ctx, workflowID, payload)
 }
@@ -1672,9 +1684,37 @@ func (s *stubWorkflowArtifactsStore) DeleteWorkflowArtifacts(context.Context, st
 	if s.spec == nil {
 		return nil, nil
 	}
+	if s.spec.Status == job.WorkflowSpecStatusDeleted {
+		return nil, nil
+	}
+	s.spec.Status = job.WorkflowSpecStatusDeleted
+	s.spec.Workflow = ""
+	s.spec.Config = ""
+	s.spec.UpdatedAt = time.Now()
 	deleted := *s.spec
-	s.spec = nil
 	return &deleted, nil
+}
+
+func (s *stubWorkflowArtifactsStore) ListWorkflowTombstones(_ context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error) {
+	if s.spec == nil || s.spec.Status != job.WorkflowSpecStatusDeleted || time.Since(s.spec.UpdatedAt) > ttl {
+		return nil, nil
+	}
+	cp := *s.spec
+	return []*job.WorkflowSpec{&cp}, nil
+}
+
+func (s *stubWorkflowArtifactsStore) PruneWorkflowTombstones(_ context.Context, ttl time.Duration) error {
+	if s.spec != nil && s.spec.Status == job.WorkflowSpecStatusDeleted && time.Since(s.spec.UpdatedAt) > ttl {
+		s.spec = nil
+	}
+	return nil
+}
+
+func (s *stubWorkflowArtifactsStore) SaveWorkflowStateObservedAt(_ context.Context, workflowID string, stateObservedAt int64) error {
+	if s.spec != nil && s.spec.WorkflowID == workflowID {
+		s.spec.StateObservedAt = stateObservedAt
+	}
+	return nil
 }
 
 func (s *stubWorkflowArtifactsStore) PauseWorkflowArtifacts(context.Context, string) error {
@@ -2386,7 +2426,10 @@ var _ server.ClientCapability = &confidentialCap{}
 func assertStubState(t *testing.T, s *stubWorkflowArtifactsStore, exists bool, status job.WorkflowSpecStatus, artifactsEmpty bool, registeredAt int64) {
 	t.Helper()
 	if !exists {
-		assert.Nil(t, s.spec, "spec should not exist")
+		// A deleted workflow leaves a tombstone row, never a live spec.
+		if s.spec != nil {
+			assert.Equal(t, job.WorkflowSpecStatusDeleted, s.spec.Status, "spec should not be live")
+		}
 		return
 	}
 	require.NotNil(t, s.spec, "spec should exist")
@@ -2733,16 +2776,15 @@ func Test_handler_SourceParity_PauseActivateCycle(t *testing.T) {
 			require.NoError(t, h.workflowDeletedEvent(t.Context(), WorkflowDeletedEvent{WorkflowID: wfID, Source: source}, "aabbccdd"))
 			assertStubState(t, store, false, "", true, 0)
 
-			// Both sources produce identical metering: one +pair at register,
-			// one -pair at delete, same ids per billing unit.
+			// Both sources produce identical metering: a +pair at register and
+			// the delete's storage release, same ids per billing unit.
 			records := emitter.Records()
-			require.Len(t, records, 4)
+			require.Len(t, records, 3)
 			wantRegisterID := resourcemanager.EventID("workflow-spec-register", wfID.Hex(), strconv.FormatUint(createdAt, 10))
 			requireSpecDelta(t, records[0], "1", wfID.Hex(), wantRegisterID)
 			requireSpecBytesDelta(t, records[1], "12", wfID.Hex(), meteringBytesEventID(wantRegisterID))
 			wantDeleteID := resourcemanager.EventID("workflow-spec-delete", wfID.Hex(), strconv.FormatUint(createdAt, 10))
-			requireSpecDelta(t, records[2], "-1", wfID.Hex(), wantDeleteID)
-			requireSpecBytesDelta(t, records[3], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
+			requireSpecBytesDelta(t, records[2], "-12", wfID.Hex(), meteringBytesEventID(wantDeleteID))
 		})
 	}
 }

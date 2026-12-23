@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jonboulle/clockwork"
 
@@ -238,10 +239,25 @@ func (h *Store) SaveTriggerSubscriptions(ctx context.Context, workflowID string,
 	return h.orm.SaveTriggerSubscriptions(ctx, workflowID, payload)
 }
 
-// DeleteWorkflowArtifacts removes the workflow spec from the database. If not
-// found, returns (nil, nil).
+// DeleteWorkflowArtifacts soft-deletes the workflow spec into a tombstone and
+// returns it. If not found or already deleted, returns (nil, nil).
 func (h *Store) DeleteWorkflowArtifacts(ctx context.Context, workflowID string) (*job.WorkflowSpec, error) {
 	return h.orm.DeleteWorkflowSpec(ctx, workflowID)
+}
+
+// ListWorkflowTombstones returns deleted tombstones updated within ttl.
+func (h *Store) ListWorkflowTombstones(ctx context.Context, ttl time.Duration) ([]*job.WorkflowSpec, error) {
+	return h.orm.ListWorkflowTombstones(ctx, ttl)
+}
+
+// PruneWorkflowTombstones removes deleted tombstones older than ttl.
+func (h *Store) PruneWorkflowTombstones(ctx context.Context, ttl time.Duration) error {
+	return h.orm.PruneWorkflowTombstones(ctx, ttl)
+}
+
+// SaveWorkflowStateObservedAt records the time of the last state fact emitted for the workflow.
+func (h *Store) SaveWorkflowStateObservedAt(ctx context.Context, workflowID string, stateObservedAt int64) error {
+	return h.orm.SaveWorkflowStateObservedAt(ctx, workflowID, stateObservedAt)
 }
 
 func (h *Store) PauseWorkflowArtifacts(ctx context.Context, workflowID string) error {
