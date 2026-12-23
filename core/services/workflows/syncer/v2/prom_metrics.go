@@ -38,4 +38,8 @@ var (
 		Name: "platform_workflow_module_cache_disk_usage_bytes",
 		Help: "Total on-disk bytes under the module cache directory",
 	})
+	promWasmtimeCacheDiskUsageBytes = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "platform_workflow_wasmtime_cache_disk_usage_bytes",
+		Help: "Total on-disk bytes under the wasmtime compile cache directory",
+	})
 )

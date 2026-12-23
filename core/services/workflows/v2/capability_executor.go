@@ -232,7 +232,11 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 	executionDuration := executionEnd.Sub(executionStart)
 	c.executionProfile.recordStepEnd(meteringRef, executionEnd, err != nil)
 
-	c.base.metrics.With(platform.KeyCapabilityID, request.Id).UpdateCapabilityExecutionDurationHistogram(ctx, executionDuration.Seconds())
+	c.base.metrics.With(
+		platform.KeyCapabilityID, request.Id,
+		platform.KeyCapabilityMethod, request.Method,
+		platform.KeyCapabilityOutcome, capabilityCallOutcome(err),
+	).UpdateCapabilityExecutionDurationHistogram(ctx, executionDuration.Seconds())
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			// The WASM host cancelled the execution context, which it does when the guest returns
@@ -278,6 +282,16 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 			Payload: capResp.Payload,
 		},
 	}, nil
+}
+
+func capabilityCallOutcome(err error) string {
+	if err == nil {
+		return platform.ValueCapabilityOutcomeSuccess
+	}
+	if capabilityError, ok := errors.AsType[caperrors.Error](err); ok && capabilityError.Origin() == caperrors.OriginUser {
+		return platform.ValueCapabilityOutcomeUserError
+	}
+	return platform.ValueCapabilityOutcomeSystemError
 }
 
 // runWithGetSecretsEvents runs fn (a Vault get-secrets call) and emits a

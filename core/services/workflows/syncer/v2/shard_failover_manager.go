@@ -286,6 +286,7 @@ func (m *ShardFailoverManager) forwardExecutionStatus(workflowID string, executi
 	if secondaryDon == nil {
 		m.cfg.Logger.Warnw("failover: primary cannot resolve secondary DON, skipping status update",
 			"workflowID", workflowID, "myShardIndex", m.cfg.MyShardIndex)
+		shardFailoverMetrics().RecordStatusUpdateSent(context.Background(), monitoring.ShardFailoverStatusUpdateNoSecondary)
 		return
 	}
 	execStatus := mapExecutionStatus(status, errClass)
@@ -361,9 +362,12 @@ func (m *ShardFailoverManager) replay(ctx context.Context, msg *ringpb.Execution
 }
 
 // replayExecCtx stamps the workflow's tenant identity onto the replay context,
-// matching the engine's queue path (capability calls fail without it).
+// matching the engine's queue path (capability calls fail without it), and
+// marks the context as a failover replay so the engine's started/finished
+// counters attribute the execution to failover rather than a trigger.
 func (m *ShardFailoverManager) replayExecCtx(parent context.Context) context.Context {
-	return contexts.WithCRE(parent, m.engine.Tenant())
+	ctx := contexts.WithCRE(parent, m.engine.Tenant())
+	return monitoring.ContextWithExecutionOrigin(ctx, monitoring.ExecutionOriginFailoverReplay)
 }
 
 // checkShardOwnership performs a dynamic per-trigger shard ownership check.

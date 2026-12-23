@@ -174,8 +174,38 @@ func (s *Shell) getPage(requestURI string, page int, model any) (err error) {
 }
 
 // RemoteLogin creates a cookie session to run remote commands.
+//
+// With no credentials file and an OIDC-enabled node, login runs the browser
+// device authorization flow against the identity provider. A supplied
+// credentials file always uses the local email/password path (the OIDC
+// break-glass admin), so automation and recovery keep working unchanged.
 func (s *Shell) RemoteLogin(c *cli.Context) error {
 	lggr := s.Logger.Named("RemoteLogin")
+
+	// The probe needs a node to ask. Without a host in RemoteNodeURL there is
+	// nothing to probe and nothing the password path could reach either, so the
+	// configured authenticator decides on its own.
+	oidcEnabled := false
+	if c.String("file") == "" && s.clientOpts.RemoteNodeURL.Host != "" {
+		enabled, err := ProbeNodeOIDC(s.ctx(), s.clientOpts, lggr)
+		if err != nil {
+			// Do not fall back to the password prompt: see ProbeNodeOIDC.
+			return s.errorOut(errors.Wrap(err, "could not tell whether this node uses OIDC login; retry, or log in with a credentials file (-f)"))
+		}
+		oidcEnabled = enabled
+	}
+	if oidcEnabled {
+		auth := NewOIDCDeviceCookieAuthenticator(s.clientOpts, s.cookieStore, os.Stdout, lggr)
+		if err := auth.Login(s.ctx()); err != nil {
+			return s.errorOut(err)
+		}
+		if err := s.checkRemoteBuildCompatibility(lggr, c.Bool("bypass-version-check"), static.Version, static.Sha); err != nil {
+			return s.errorOut(err)
+		}
+		fmt.Println("Successfully Logged In.")
+		return nil
+	}
+
 	sessionRequest, err := s.buildSessionRequest(c.String("file"))
 	if err != nil {
 		return s.errorOut(err)
@@ -494,7 +524,9 @@ func (s *Shell) checkRemoteBuildCompatibility(lggr logger.Logger, onlyWarn bool,
 		lggr.Warnw("Got error json parsing bytes from remote version response. Remote node version is unknown and CLI may behave in unexpected ways.", "bytes", b, "err", err)
 		return nil
 	}
-	remoteVersion, remoteSha := remoteBuildInfo["version"], remoteBuildInfo["commitSHA"]
+	// The node is not trusted to write to the operator's terminal: these
+	// strings end up in warnings and in IncompatibleError.
+	remoteVersion, remoteSha := nodeDisplayString(remoteBuildInfo["version"]), nodeDisplayString(remoteBuildInfo["commitSHA"])
 
 	remoteSemverUnset := remoteVersion == static.Unset || remoteVersion == "" || remoteSha == static.Unset || remoteSha == ""
 	cliRemoteSemverMismatch := remoteVersion != cliVersion || remoteSha != cliSha
@@ -534,6 +566,22 @@ func (s *Shell) Health(c *cli.Context) error {
 	}
 	fmt.Println(string(b))
 	return nil
+}
+
+// nodeDisplayString returns s unchanged when it is short printable ASCII, the
+// shape of a version or commit hash, and truncated and quoted as ASCII
+// otherwise. maxLen caps the input, not the output: escaping can make the
+// result up to about four times longer, which only matters for display and is
+// still bounded.
+func nodeDisplayString(s string) string {
+	const maxLen = 100
+	if len(s) <= maxLen && printableASCII(s) {
+		return s
+	}
+	if len(s) > maxLen {
+		s = s[:maxLen]
+	}
+	return strconv.QuoteToASCII(s)
 }
 
 // IncompatibleError is returned when the cli and remote versions are not compatible.

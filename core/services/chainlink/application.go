@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -636,7 +637,7 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 	case sessions.OIDCAuth:
 		var err2 error
 		authenticationProvider, err2 = oidcauth.NewOIDCAuthenticator(
-			opts.DS, cfg.WebServer().OIDC(), globalLogger, auditLogger,
+			opts.DS, cfg.WebServer().OIDC(), cfg.Insecure().DevWebServer(), globalLogger, auditLogger,
 		)
 		if err2 != nil {
 			return nil, errors.Wrap(err2, "NewApplication: failed to initialize OIDC Authentication module")
@@ -763,6 +764,11 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 	delegates[job.FluxMonitor] = &job.DeprecatedDelegate{Type: job.FluxMonitor}
 
 	delegates[job.CRESettings] = cresettings.NewDelegate(globalLogger, atomicSettings, shardAssignmentSettings, offchainCapRegistry)
+	psbConfigDir, err := standardcapabilities.NewConfigDir(cfg.RootDir())
+	if err != nil {
+		return nil, fmt.Errorf("failed to prepare the standard capabilities config dir: %w", err)
+	}
+
 	// If peer wrapper is initialized, Oracle Factory dependency will be available to standard capabilities
 	stdcapDelegate, err := standardcapabilities.NewDelegate(
 		globalLogger,
@@ -784,6 +790,7 @@ func NewApplication(ctx context.Context, opts ApplicationOpts) (Application, err
 		safeExternalRegistryChainID(cfg),
 		localShardIndex(cfg.Sharding()),
 		limitsFactory,
+		psbConfigDir,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create standard capabilities delegate: %w", err)
@@ -1109,6 +1116,12 @@ func (app *Node) stop() (err error) {
 			}
 		}()
 		app.logger.Info("Gracefully exiting...")
+
+		// Before the services: device-login pollers still write audit events.
+		if c, ok := app.authenticationProvider.(io.Closer); ok {
+			app.logger.Debug("Closing authentication provider...")
+			err = stderrors.Join(err, c.Close())
+		}
 
 		// Stop services in the reverse order from which they were started
 		for _, service := range slices.Backward(app.srvcs) {

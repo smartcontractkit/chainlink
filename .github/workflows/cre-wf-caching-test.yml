@@ -142,7 +142,7 @@ jobs:
           gotestsum \
             --jsonfile=/tmp/gotest.log \
             --junitfile=/tmp/junit-report.xml \
-            --format=github-actions \
+            --format=standard-verbose \
             -- \
             -v -run "^Test_V2_CRE_CacheSoak$" \
             -timeout 4h20m \

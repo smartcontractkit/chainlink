@@ -559,6 +559,8 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 
 	triggerEvent := event.Event.Event
 
+	executionOrigin := monitoring.ExecutionOriginFromContext(ctx)
+
 	// Disallow duplicate executions. This comes first, before anything with a cost or a side effect (like requesting DON
 	// time), because events are started more than once on purpose by the consensus queue, and the repeats must be cheap.
 	_, addErr := e.cfg.ExecutionsStore.Add(ctx, nil, executionID, e.cfg.WorkflowID, store.StatusStarted)
@@ -612,7 +614,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 		executionStatus = store.StatusErrored
 		_ = e.cfg.EventEmitter.EmitExecutionStartedEvent(ctx, loggerLabels, triggerEvent.ID, executionID)
 		_ = e.cfg.EventEmitter.EmitExecutionFinishedEvent(ctx, loggerLabels, store.StatusErrored, executionID, cause, class, lggr)
-		e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, store.StatusErrored)
+		e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, store.StatusErrored, executionOrigin)
 	}
 
 	e.metrics.UpdateTotalWorkflowsGauge(ctx, executingWorkflows.Add(1))
@@ -701,7 +703,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 	if err != nil {
 		e.lggr.Errorf("failed to ACK trigger event (eventID=%s): %v", triggerEvent.ID, err)
 	}
-	e.metrics.With("workflowID", e.cfg.WorkflowID, "workflowName", e.cfg.WorkflowName.String()).IncrementWorkflowExecutionStartedCounter(ctx)
+	e.metrics.With("workflowID", e.cfg.WorkflowID, "workflowName", e.cfg.WorkflowName.String()).IncrementWorkflowExecutionStartedCounter(ctx, executionOrigin)
 
 	// Track execution error (and its user/system classification) for deferred
 	// event emission. Set alongside executionStatus at each outcome site below.
@@ -840,7 +842,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 		} else {
 			e.metrics.UpdateWorkflowErrorDurationHistogram(ctx, executionDuration.Seconds())
 		}
-		e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, executionStatus)
+		e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, executionStatus, executionOrigin)
 		executionLogger.Errorw("Workflow execution failed with module execution error", "status", executionStatus, "durationMs", executionDuration.Milliseconds(), "err", execErr)
 		return nil // not an error from the caller's perspective. Execution ran, just failed. This is already captured by the deferred lifecycle hook e.cfg.Hooks.OnExecutionError(execErr.Error())
 	}
@@ -856,7 +858,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 		execErrClass = events.ErrorClassificationUser
 		e.metrics.UpdateWorkflowErrorDurationHistogram(ctx, executionDuration.Seconds())
 		e.metrics.With("workflowID", e.cfg.WorkflowID, "workflowName", e.cfg.WorkflowName.String()).IncrementWorkflowExecutionFailedCounter(ctx)
-		e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, executionStatus)
+		e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, executionStatus, executionOrigin)
 		executionLogger.Errorw("Workflow execution failed", "status", executionStatus, "durationMs", executionDuration.Milliseconds(), "error", result.GetError())
 		return nil // not an error from the caller's perspective. Execution ran, just returned an error. This is already captured by the deferred lifecycle hook e.cfg.Hooks.OnExecutionError(execErr.Error())
 	}
@@ -865,7 +867,7 @@ func (e *baseEngine) startExecution(ctx context.Context, event triggers.Coordina
 	executionLogger.Infow("Workflow execution finished successfully", "durationMs", executionDuration.Milliseconds())
 	e.metrics.UpdateWorkflowCompletedDurationHistogram(ctx, executionDuration.Seconds())
 	e.metrics.With("workflowID", e.cfg.WorkflowID, "workflowName", e.cfg.WorkflowName.String()).IncrementWorkflowExecutionSucceededCounter(ctx)
-	e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, executionStatus)
+	e.metrics.IncrementWorkflowExecutionFinishedCounter(ctx, executionStatus, executionOrigin)
 	e.cfg.Hooks.OnResultReceived(result)
 	return nil
 }

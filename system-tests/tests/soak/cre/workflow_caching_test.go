@@ -109,6 +109,12 @@ func Test_V2_CRE_CacheSoak(t *testing.T) {
 		Float64("timeout_minutes", timeout.Minutes()).
 		Msg("Waiting for first workflow execution...")
 	t_helpers.WatchWorkflowLogs(t, testLogger, userLogsCh, baseMessageCh, t_helpers.WorkflowEngineInitErrorLog, "Amazing workflow user log", timeout)
+
+	// Nothing reads the sink channels during the soak. Without draining, Publish blocks
+	// once they fill up and the test process leaks memory until the host runs out.
+	t.Cleanup(t_helpers.StartChannelDrainers(userLogsCh))
+	t.Cleanup(t_helpers.StartChannelDrainers(baseMessageCh))
+
 	testLogger.Info().Dur("duration", soakDuration).Msg("First workflow execution confirmed, running cache soak...")
 
 	t_helpers.AssertNodeLogs(t, testEnv, "Module cache enabled")

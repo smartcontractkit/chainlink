@@ -478,6 +478,15 @@ func addWorkerNodeConfig(
 		}
 	}
 
+	// With the offchain registry gate on, confidential workflows launch from their payload entry (the API
+	// keys are sealed to the running nodes, so the environment delivers it once they are up), not a job spec.
+	// Without the gate they keep running from the job spec, so they are not allowlisted.
+	if donMetadata.HasFlag(cre.ConfidentialWorkflowsCapability) && donMetadata.UsesOffchainRegistry() {
+		if !slices.Contains(existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist, confidentialWorkflowsAllowlistPattern) {
+			existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist = append(existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist, confidentialWorkflowsAllowlistPattern)
+		}
+	}
+
 	// EVM, Aptos, Stellar and Solana chain capabilities are launched from their registry spec_config, not job specs.
 	for _, id := range chainCapabilityAllowlistEntries(donMetadata, commonInputs) {
 		if !slices.Contains(existingConfig.Capabilities.Local.RegistryBasedLaunchAllowlist, id) {
@@ -884,6 +893,9 @@ func chainCapabilityAllowlistEntries(donMetadata *cre.DonMetadata, inputs *commo
 
 	return entries
 }
+
+// confidentialWorkflowsAllowlistPattern matches the confidential workflows capability at any version.
+const confidentialWorkflowsAllowlistPattern = "^confidential-workflows@"
 
 // exactCapabilityIDPattern anchors a capability ID so the allowlist (a regex) matches only it.
 func exactCapabilityIDPattern(id string) string {

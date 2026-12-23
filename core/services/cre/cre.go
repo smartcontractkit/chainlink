@@ -997,6 +997,13 @@ func newWorkflowRegistrySyncerV2(
 
 		lggr.Infow("Module cache disk monitor enabled", "cacheDir", fileStore.CacheDir())
 
+		wdm, wdmErr := syncerV2.NewWasmtimeCacheDiskMonitor(lggr, syncerV2.WorkflowModuleCacheDiskMonitorTickInterval)
+		if wdmErr != nil {
+			lggr.Warnw("Wasmtime cache disk monitor disabled", "err", wdmErr)
+		} else {
+			srvcs = append(srvcs, wdm)
+		}
+
 		if cacheEnabled {
 			cm, cmErr := syncerV2.NewCacheMetrics()
 			if cmErr != nil {

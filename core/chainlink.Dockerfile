@@ -98,6 +98,9 @@ ARG COMMIT_SHA
 ARG VERSION_TAG
 ARG CL_IS_PROD_BUILD=true
 
+# wasmtime names its compile cache dir after the mtime of the running binary. A fixed
+# mtime (the value itself doesn't matter) keeps that cache valid across images that
+# ship the same wasmtime version.
 RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
     --mount=type=cache,id=go-build-cache,target=/root/.cache/go-build \
     mkdir -p /gobins && \
@@ -105,7 +108,8 @@ RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
           GOBIN=/gobins make install-chainlink-dev; \
     else \
           GOBIN=/gobins make install-chainlink; \
-    fi
+    fi && \
+    touch -d @0 /gobins/chainlink
 
 ##
 # Final Image

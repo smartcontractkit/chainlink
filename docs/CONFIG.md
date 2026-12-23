@@ -605,6 +605,8 @@ ReadClaim = 'NodeReadOnly' # Default
 SessionTimeout = '15m0s' # Default
 UserAPITokenEnabled = false # Default
 UserAPITokenDuration = '240h0m0s' # Default
+DeviceFlowAllowedCIDRs = [] # Default
+TrustedProxyCIDRs = [] # Default
 ```
 Optional OIDC config if WebServer.AuthenticationMethod is set to 'oidc'
 
@@ -618,7 +620,8 @@ ClientID is the ID of the OIDC application registered with the identity provider
 ```toml
 ProviderURL = 'https://id[.]example[.]com/oauth2/default' # Example
 ```
-ProviderURL is the base URL for your OIDC Identity provider.
+ProviderURL is the base URL for your OIDC Identity provider. It must be https; plain http is accepted only for a
+localhost provider, or with Insecure.DevWebServer on a dev build. Checked at startup.
 
 ### RedirectURL
 ```toml
@@ -673,6 +676,32 @@ UserAPITokenEnabled enables the users to issue API tokens with the same access o
 UserAPITokenDuration = '240h0m0s' # Default
 ```
 UserAPITokenDuration is the duration of time an API token is active for before expiring
+
+### DeviceFlowAllowedCIDRs
+```toml
+DeviceFlowAllowedCIDRs = [] # Default
+```
+DeviceFlowAllowedCIDRs lists the client networks, such as an operator VPN or bastion range, that may use the CLI device login
+(`/oidc-device/start` and `/oidc-device/poll`). Requests from any other address get 403. Empty turns the CLI device login off.
+Browser login is not affected. The client address is resolved through TrustedProxyCIDRs. A device login request that carries
+a client forwarding header (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP` and similar) from a peer outside
+TrustedProxyCIDRs is refused, so a proxy left out of that list cannot pass its own address off as the client. Do not list
+the address of a proxy that adds no forwarding header. Entries must not have host bits set.
+
+### TrustedProxyCIDRs
+```toml
+TrustedProxyCIDRs = [] # Default
+```
+TrustedProxyCIDRs lists the proxies and load balancers in front of the node whose `X-Forwarded-For` entries the OIDC login
+routes believe. The node walks `X-Forwarded-For` from the right, skips entries inside these prefixes, and uses the first
+address outside them as the client. With the default empty list the socket peer is the client and the header is ignored.
+List only the proxy addresses: any host inside these ranges can claim any client address. Each listed proxy must append
+the address it received the connection from to `X-Forwarded-For`, not pass on the client's header unchanged. Prefixes
+shorter than /8 (IPv4) or /32 (IPv6), entries with host bits set, and IPv4-mapped IPv6 prefixes are rejected.
+On the plain HTTP listener every OIDC login route (`/oidc-login`, `/oidc-exchange`, and the device routes) is served only
+to loopback, or to a peer in these ranges that sends `X-Forwarded-Proto: https`, meaning it ended TLS in front of the
+node. The AWS Application Load Balancer sets that header. Its HTTP listener should redirect to HTTPS, not forward.
+Insecure.DevWebServer on a dev build lifts this plain HTTP rule.
 
 ## WebServer.LDAP
 ```toml
@@ -2091,7 +2120,8 @@ Insecure config family is only allowed in development builds.
 ```toml
 DevWebServer = false # Default
 ```
-DevWebServer skips secure configuration for webserver AllowedHosts, SSL, etc.
+DevWebServer skips secure configuration for webserver AllowedHosts, SSL, etc. With OIDC it also allows an http
+ProviderURL and OIDC login over the plain HTTP listener from any peer. Dev builds only.
 
 ### OCRDevelopmentMode
 ```toml

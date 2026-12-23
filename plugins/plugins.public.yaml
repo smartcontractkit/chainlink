@@ -38,12 +38,12 @@ plugins:
 
   stellar:
     - moduleURI: "github.com/smartcontractkit/chainlink-stellar/relayer"
-      gitRef: "b0c194ffac3f229af7da9195d0ff87f82fdaffb3"
+      gitRef: "29bec4d1f680ca7ee79f5adf8fd4f13c66e302f6"
       installPath: "./cmd/chainlink-stellar"
 
   streams:
     - moduleURI: "github.com/smartcontractkit/chainlink-data-streams"
-      gitRef: "v1.1.9"
+      gitRef: "v1.2.1"
       installPath: "./mercury/cmd/chainlink-mercury"
 
   ton:
@@ -58,7 +58,7 @@ plugins:
 
   evm:
     - moduleURI: "github.com/smartcontractkit/chainlink-evm"
-      gitRef: "v0.3.4-0.20261209174038-be422c5c7ba5"
+      gitRef: "v0.3.4-0.20261218192025-8bbfd4c929ae"
       installPath: "./pkg/cmd/chainlink-evm"
 
   capability-cron:
@@ -104,7 +104,7 @@ plugins:
 
   capability-solana:
     - moduleURI: "github.com/smartcontractkit/capabilities/chain_capabilities/solana"
-      gitRef: "7b5a1ddbf84bb46200b21232347134f56bfc5c62"
+      gitRef: "a30c36e0978e71dd3924673a35a746af7ab1cf14"
       installPath: "."
 
   capability-aptos:

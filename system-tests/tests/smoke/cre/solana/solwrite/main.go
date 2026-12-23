@@ -63,13 +63,13 @@ func onTrigger(config config.Config, runtime cre.Runtime, payload *cron.Payload)
 		runtime.Logger().Error(fmt.Sprintf("[logger] failed to write report on-chain: %v", err))
 		return "", fmt.Errorf("failed to write report on solana chain: %w", err)
 	}
+	if output.ErrorMessage != nil {
+		return "", fmt.Errorf("non nil error msg: %s", *output.ErrorMessage)
+	}
 
 	runtime.Logger().With().Info("Submitted report on-chain")
 
 	var message = "Solana Workflow successfully completed"
-	if output.ErrorMessage != nil {
-		message = *output.ErrorMessage
-	}
 
 	return message, nil
 }

@@ -128,6 +128,11 @@ type Don struct {
 	// the node launches from the on-chain registry instead.
 	RegistryBasedLaunchAllowlist []string `toml:"registry_based_launch_allowlist,omitempty" json:"registry_based_launch_allowlist,omitempty"`
 
+	// OffchainRegistryGate is propagated from the DON's node set: its nodes run with
+	// [Capabilities.Local] UseOffchainRegistry = true, so allowlisted capabilities launch from the offchain
+	// registry payload and the nodes reject their job specs.
+	OffchainRegistryGate bool `toml:"offchain_registry_gate,omitempty" json:"offchain_registry_gate,omitempty"`
+
 	capabilityConfigs    map[CapabilityFlag]CapabilityConfig
 	chainCapabilityIndex map[CapabilityFlag][]uint64
 }
@@ -257,6 +262,7 @@ func NewDON(ctx context.Context, donMetadata *DonMetadata, ctfNodes []*clnode.Ou
 		ShardIndex:                   donMetadata.ShardIndex,
 		DonFamilies:                  donMetadata.DonFamilies,
 		RegistryBasedLaunchAllowlist: donMetadata.RegistryBasedLaunchAllowlist,
+		OffchainRegistryGate:         donMetadata.ns.UsesOffchainRegistry(),
 		capabilityConfigs:            donMetadata.ns.CapabilityConfigs,
 		chainCapabilityIndex:         donMetadata.ns.chainCapabilityIndex,
 	}
