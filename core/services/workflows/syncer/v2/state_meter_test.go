@@ -55,7 +55,7 @@ func TestStateMeter_EmitLevel(t *testing.T) {
 	assert.Equal(t, "wf-1", u.GetResourceId())
 	assert.Equal(t, "0", u.GetValue(), "the state fact's value is informational zero")
 	// The observed level rides in the event ID.
-	assert.Regexp(t, `^wf-state\|1\|wf-1\|1700000000\|\d+$`, u.GetEventId())
+	assert.Regexp(t, `^state\|1\|wf-1\|1700000000\|\d+$`, u.GetEventId())
 
 	// Same level again: no emit.
 	sm.EmitLevel(t.Context(), "wf-1", hexOwner([]byte{0xab}), 1700000000, 1)
@@ -65,7 +65,7 @@ func TestStateMeter_EmitLevel(t *testing.T) {
 	sm.EmitLevel(t.Context(), "wf-1", hexOwner([]byte{0xab}), 1700000000, 0)
 	records = emitter.Records()
 	require.Len(t, records, 2)
-	assert.Regexp(t, `^wf-state\|0\|wf-1\|1700000000\|\d+$`, records[1].GetUtilizations()[0].GetEventId())
+	assert.Regexp(t, `^state\|0\|wf-1\|1700000000\|\d+$`, records[1].GetUtilizations()[0].GetEventId())
 }
 
 func TestStateMeter_EmitDeleted(t *testing.T) {
@@ -85,7 +85,7 @@ func TestStateMeter_EmitDeleted(t *testing.T) {
 	records := emitter.Records()
 	require.Len(t, records, 2)
 	assert.Equal(t, meteringpb.MeterAction_METER_ACTION_STATE_UPDATE, records[1].GetAction())
-	assert.Regexp(t, `^wf-state\|0\|wf-1\|1700000000\|\d+$`, records[1].GetUtilizations()[0].GetEventId())
+	assert.Regexp(t, `^state\|0\|wf-1\|1700000000\|\d+$`, records[1].GetUtilizations()[0].GetEventId())
 
 	// Already released: no second emit.
 	sm.EmitDeleted(t.Context(), "wf-1")

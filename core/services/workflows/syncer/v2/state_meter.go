@@ -17,17 +17,17 @@ import (
 )
 
 // Service-level metering constants for workflow state emission. The state
-// event ID is namespaced under wf-state; the re-emit cadence matches the
+// event ID is namespaced under state; the re-emit cadence matches the
 // design's self-healing interval.
 const (
-	stateEventNamespace = "wf-state"
+	stateEventNamespace = "state"
 	// defaultStateReemitInterval is the full re-emit cadence: every workflow's
 	// current level is re-sent so a lost record self-heals.
 	defaultStateReemitInterval = 5 * time.Minute
 )
 
 // stateEventID builds a state fact's event ID:
-// wf-state|<level>|<workflowID>|<createdAt>|<T>. Unlike the durable-resource
+// state|<level>|<workflowID>|<createdAt>|<T>. Unlike the durable-resource
 // deltas, the event ID is NOT cross-node-identical: T is each node's own
 // observation time, and the consumer buckets on the T-stripped prefix.
 func stateEventID(level int, workflowID string, createdAt, t int64) string {
