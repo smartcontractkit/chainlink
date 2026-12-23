@@ -761,7 +761,7 @@ func (p *triggerPublisher) sendRegistrationChecks() {
 		"nWorkflowDONs", len(grouped))
 
 	for callerDonID, keys := range grouped {
-		chunkSize := int(cfg.remoteConfig.MaxBatchSize)
+		chunkSize := min(int(cfg.remoteConfig.MaxBatchSize), maxBatchedWorkflowIDs)
 
 		don, ok := cfg.workflowDONs[callerDonID]
 		if !ok {
