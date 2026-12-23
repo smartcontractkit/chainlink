@@ -2,6 +2,7 @@ package network_test
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
 	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
+	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/common"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/network"
 	"github.com/smartcontractkit/chainlink/v2/core/services/gateway/network/mocks"
 )
@@ -31,11 +33,32 @@ func startNewWSServer(t *testing.T, readTimeoutMillis uint32) (server network.We
 }
 
 func startNewWSServerWithPath(t *testing.T, readTimeoutMillis uint32, path string) (server network.WebSocketServer, acceptor *mocks.ConnectionAcceptor, url string) {
+	server, acceptor, url, _ = startWSServer(t, readTimeoutMillis, path, false)
+	return server, acceptor, url
+}
+
+// startNewTLSWSServer returns a wss:// URL and a pool that trusts the server certificate.
+func startNewTLSWSServer(t *testing.T, readTimeoutMillis uint32) (acceptor *mocks.ConnectionAcceptor, wssURL *url.URL, roots *x509.CertPool) {
+	_, acceptor, urlStr, roots := startWSServer(t, readTimeoutMillis, WSTestPath, true)
+	wssURL, err := url.Parse(strings.Replace(urlStr, "https", "wss", 1))
+	require.NoError(t, err)
+	return acceptor, wssURL, roots
+}
+
+func startWSServer(t *testing.T, readTimeoutMillis uint32, path string, tlsEnabled bool) (server network.WebSocketServer, acceptor *mocks.ConnectionAcceptor, url string, roots *x509.CertPool) {
+	var certPath, keyPath string
+	scheme := "http"
+	if tlsEnabled {
+		certPath, keyPath, roots = common.NewTestTLSCert(t)
+		scheme = "https"
+	}
 	config := &network.WebSocketServerConfig{
 		Host:                   WSTestHost,
 		Port:                   0,
 		Path:                   path,
-		TLSEnabled:             false,
+		TLSEnabled:             tlsEnabled,
+		TLSCertPath:            certPath,
+		TLSKeyPath:             keyPath,
 		ContentTypeHeader:      "application/jsonrpc",
 		ReadTimeoutMillis:      readTimeoutMillis,
 		WriteTimeoutMillis:     10_000,
@@ -51,8 +74,8 @@ func startNewWSServerWithPath(t *testing.T, readTimeoutMillis uint32, path strin
 	servicetest.Run(t, server)
 
 	port := server.GetPort()
-	url = fmt.Sprintf("http://%s:%d%s", WSTestHost, port, path)
-	return server, acceptor, url
+	url = fmt.Sprintf("%s://%s:%d%s", scheme, WSTestHost, port, path)
+	return server, acceptor, url, roots
 }
 
 func sendRequestWithHeader(t *testing.T, url, headerName, headerValue string) *http.Response {
@@ -131,7 +154,7 @@ func TestWSServer_UnauthenticatedConnectorPathStillRejected(t *testing.T) {
 
 func TestWSServer_WSClient_DefaultConfig_Success(t *testing.T) {
 	t.Parallel()
-	_, acceptor, urlStr := startNewWSServerWithPath(t, 10_000, "/")
+	acceptor, parsedURL, roots := startNewTLSWSServer(t, 10_000)
 
 	waitCh := make(chan struct{})
 	acceptor.On("StartHandshake", mock.Anything).Return("", []byte("challenge"), nil)
@@ -143,11 +166,8 @@ func TestWSServer_WSClient_DefaultConfig_Success(t *testing.T) {
 	initiator.On("NewAuthHeader", mock.AnythingOfType("*context.cancelCtx"), mock.Anything).Return([]byte{}, nil)
 	initiator.On("ChallengeResponse", mock.AnythingOfType("*context.cancelCtx"), mock.Anything, mock.Anything).Return([]byte{}, nil)
 
-	client := network.NewWebSocketClient(network.WebSocketClientConfig{}, initiator, logger.Test(t))
+	client := network.NewWebSocketClient(network.WebSocketClientConfig{RootCAs: roots}, initiator, logger.Test(t))
 
-	urlStr = strings.Replace(urlStr, "http", "ws", 1)
-	parsedURL, err := url.Parse(urlStr)
-	require.NoError(t, err)
 	conn, err := client.Connect(t.Context(), parsedURL)
 	require.NoError(t, err)
 	require.NotNil(t, conn)
@@ -158,7 +178,7 @@ func TestWSServer_WSClient_DefaultConfig_Success(t *testing.T) {
 
 func TestWSServer_WSClient_DefaultConfig_Failure(t *testing.T) {
 	t.Parallel()
-	_, acceptor, urlStr := startNewWSServer(t, 10_000)
+	acceptor, parsedURL, roots := startNewTLSWSServer(t, 10_000)
 
 	waitCh := make(chan struct{})
 	acceptor.On("StartHandshake", mock.Anything).Return("", []byte("challenge"), nil)
@@ -171,11 +191,8 @@ func TestWSServer_WSClient_DefaultConfig_Failure(t *testing.T) {
 	resp := make([]byte, 20000)
 	initiator.On("ChallengeResponse", mock.AnythingOfType("*context.cancelCtx"), mock.Anything, mock.Anything).Return(resp, nil)
 
-	client := network.NewWebSocketClient(network.WebSocketClientConfig{}, initiator, logger.Test(t))
+	client := network.NewWebSocketClient(network.WebSocketClientConfig{RootCAs: roots}, initiator, logger.Test(t))
 
-	urlStr = strings.Replace(urlStr, "http", "ws", 1)
-	parsedURL, err := url.Parse(urlStr)
-	require.NoError(t, err)
 	conn, err := client.Connect(t.Context(), parsedURL)
 	require.NoError(t, err)
 	require.NotNil(t, conn)
@@ -185,19 +202,26 @@ func TestWSServer_WSClient_DefaultConfig_Failure(t *testing.T) {
 
 func TestWSServer_WSClient_HandshakeRejected(t *testing.T) {
 	t.Parallel()
-	_, acceptor, urlStr := startNewWSServer(t, 10_000)
+	acceptor, parsedURL, roots := startNewTLSWSServer(t, 10_000)
 
 	acceptor.On("StartHandshake", mock.Anything).Return("", []byte{}, errors.New("unauthorized"))
 
 	initiator := mocks.NewConnectionInitiator(t)
 	initiator.On("NewAuthHeader", mock.Anything, mock.Anything).Return([]byte{}, nil)
 
-	client := network.NewWebSocketClient(network.WebSocketClientConfig{}, initiator, logger.Test(t))
+	client := network.NewWebSocketClient(network.WebSocketClientConfig{RootCAs: roots}, initiator, logger.Test(t))
 
-	urlStr = strings.Replace(urlStr, "http", "ws", 1)
-	parsedURL, err := url.Parse(urlStr)
-	require.NoError(t, err)
 	conn, err := client.Connect(t.Context(), parsedURL)
 	require.Error(t, err)
+	require.Nil(t, conn)
+}
+
+func TestWSClient_RejectsPlainWS(t *testing.T) {
+	t.Parallel()
+	client := network.NewWebSocketClient(network.WebSocketClientConfig{}, mocks.NewConnectionInitiator(t), logger.Test(t))
+	u, err := url.Parse("ws://localhost:1/path")
+	require.NoError(t, err)
+	conn, err := client.Connect(t.Context(), u)
+	require.ErrorContains(t, err, "only wss://")
 	require.Nil(t, conn)
 }
