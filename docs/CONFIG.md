@@ -4232,7 +4232,7 @@ NoNewHeadsThreshold = '30s'
 LogBroadcasterEnabled = true
 RPCDefaultBatchSize = 100
 RPCBlockQueryDelay = 10
-FinalizedBlockOffset = 0
+FinalizedBlockOffset = 10
 NoNewFinalizedHeadsThreshold = '6m0s'
 
 [Transactions]
@@ -6559,6 +6559,7 @@ AcceptanceTimeout = '30s'
 AutoCreateKey = true
 BlockBackfillDepth = 10
 BlockBackfillSkip = false
+ChainType = 'kaia'
 FinalityDepth = 10
 SafeDepth = 0
 FinalityTagEnabled = false
@@ -9752,6 +9753,7 @@ AcceptanceTimeout = '30s'
 AutoCreateKey = true
 BlockBackfillDepth = 10
 BlockBackfillSkip = false
+ChainType = 'kaia'
 FinalityDepth = 10
 SafeDepth = 0
 FinalityTagEnabled = false
