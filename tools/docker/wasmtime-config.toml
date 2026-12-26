@@ -1,0 +1,3 @@
+[cache]
+# The default is 512Mi, too small to keep the compiled workflows of a busy node across restarts.
+files-total-size-soft-limit = "12Gi"

@@ -975,6 +975,10 @@ func newWorkflowRegistrySyncerV2(
 		}
 	}
 
+	if lockErr := syncerV2.RemoveWasmtimeCleanupLock(); lockErr != nil {
+		lggr.Warnw("Failed to remove wasmtime cleanup lock", "err", lockErr)
+	}
+
 	mc := wfReg.ModuleCache()
 	cacheEnabled := mc.Enabled()
 	diskMonitorEnabled := mc.DiskMonitorEnabled() || cacheEnabled
