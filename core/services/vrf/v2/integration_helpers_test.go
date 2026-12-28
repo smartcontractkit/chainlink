@@ -1360,10 +1360,10 @@ func testSingleConsumerWorstCaseGasFloor(
 	)
 	keyHash := jbs[0].VRFSpec.PublicKey.MustHash()
 
-	expectedFloor := v22.WorstCaseGasFloor(callBackGasLimit, v22.GasProofVerification)
+	numWords := uint32(1)
+	expectedFloor := v22.WorstCaseGasFloor(callBackGasLimit, numWords, v22.GasProofVerification)
 
 	// Make the randomness request.
-	numWords := uint32(1)
 	requestID, _ := requestRandomnessAndAssertRandomWordsRequestedEvent(t, consumerContract, consumer, keyHash, subID, numWords, callBackGasLimit, uni.rootContract, uni.backend, nativePayment)
 
 	// Wait for the fulfillment to be queued.
@@ -1441,13 +1441,13 @@ func testSingleConsumerWorstCaseGasFloorOverride(
 	jb := createVRFJobWithGasOverhead(t, key1, app, uni.rootContract, uni.rootContractAddress, uni, vrfVersion, gasLanePriceWei, gasOverhead)
 	keyHash := jb.VRFSpec.PublicKey.MustHash()
 
-	expectedFloor := v22.WorstCaseGasFloor(callBackGasLimit, gasOverhead)
-	defaultFloor := v22.WorstCaseGasFloor(callBackGasLimit, v22.GasProofVerification)
+	numWords := uint32(1)
+	expectedFloor := v22.WorstCaseGasFloor(callBackGasLimit, numWords, gasOverhead)
+	defaultFloor := v22.WorstCaseGasFloor(callBackGasLimit, numWords, v22.GasProofVerification)
 	// The override floor must exceed the default floor for this test to prove
 	// the override took effect.
 	require.Greater(t, expectedFloor, defaultFloor)
 
-	numWords := uint32(1)
 	requestID, _ := requestRandomnessAndAssertRandomWordsRequestedEvent(t, consumerContract, consumer, keyHash, subID, numWords, callBackGasLimit, uni.rootContract, uni.backend, nativePayment)
 
 	gomega.NewGomegaWithT(t).Eventually(func() bool {

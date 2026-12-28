@@ -50,13 +50,19 @@ func EstimateFeeWei(callbackGasLimit uint32, maxGasPriceWei *big.Int) (*big.Int,
 // writes not included in the gas overhead.
 const WorstCaseGasFloorMargin uint32 = 10_000
 
+// GasPerRandomWord covers the per-word keccak256 generation, memory expansion,
+// and ABI encoding performed by VRFCoordinatorV2_5 for each requested word.
+const GasPerRandomWord uint32 = 500
+
 // WorstCaseGasFloor returns the gas limit needed to fulfill a request whose
 // callback uses its entire callbackGasLimit: the callback allotment plus the
-// EIP-150 retained gas required by _callWithExactGas, and the coordinator's
-// verification and accounting work (gasOverhead).
-func WorstCaseGasFloor(callbackGasLimit, gasOverhead uint32) uint64 {
+// EIP-150 retained gas required by _callWithExactGas, the coordinator's
+// verification and accounting work (gasOverhead), and the per-word overhead for
+// numWords requested random values.
+func WorstCaseGasFloor(callbackGasLimit, numWords, gasOverhead uint32) uint64 {
 	return uint64(callbackGasLimit)*64/63 +
 		uint64(gasOverhead) +
+		uint64(numWords)*uint64(GasPerRandomWord) +
 		uint64(WorstCaseGasFloorMargin)
 }
 

@@ -784,11 +784,12 @@ func (lsn *listenerV2) processRequestsPerSubHelper(
 			// which can be cheaper than on-chain execution. Floor the gas limit at the
 			// worst case so the fulfillment completes even if the callback uses its
 			// entire allotment.
-			if floor := WorstCaseGasFloor(p.reqCommitment.CallbackGasLimit(), gasOverhead); p.gasLimit < floor {
+			if floor := WorstCaseGasFloor(p.reqCommitment.CallbackGasLimit(), p.reqCommitment.NumWords(), gasOverhead); p.gasLimit < floor {
 				ll.Infow("Estimated gas limit below worst-case floor, bumping",
 					"estimatedGasLimit", p.gasLimit,
 					"gasFloor", floor,
-					"callbackGasLimit", p.reqCommitment.CallbackGasLimit())
+					"callbackGasLimit", p.reqCommitment.CallbackGasLimit(),
+					"numWords", p.reqCommitment.NumWords())
 				p.gasLimit = floor
 			}
 
