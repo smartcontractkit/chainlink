@@ -23,6 +23,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	reporttypes "github.com/smartcontractkit/chainlink-common/pkg/capabilities/consensus/ocr3/types"
+	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	aptoscappb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/chain-capabilities/aptos"
 	evmcappb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/chain-capabilities/evm"
@@ -190,7 +191,19 @@ func signerIDs(sigs []*sdk.AttributedSignature) []uint32 {
 }
 
 func (fx wrFixture) newAccumulatorWithSigners(t *testing.T, signers map[uint32][]ocrtypes.OnchainPublicKey) types.RequestAccumulator {
-	factory, err := executable.NewWriteReportSignatureAggregator(signers, logger.Test(t))
+	return fx.newAccumulatorWithGate(t, signers, limits.NewGateLimiter(false))
+}
+
+func (fx wrFixture) newRejectingAccumulatorWithSigners(t *testing.T, signers map[uint32][]ocrtypes.OnchainPublicKey) types.RequestAccumulator {
+	return fx.newAccumulatorWithGate(t, signers, limits.NewGateLimiter(true))
+}
+
+func (fx wrFixture) newRejectingAccumulator(t *testing.T) types.RequestAccumulator {
+	return fx.newRejectingAccumulatorWithSigners(t, map[uint32][]ocrtypes.OnchainPublicKey{wrDonID: fx.signers})
+}
+
+func (fx wrFixture) newAccumulatorWithGate(t *testing.T, signers map[uint32][]ocrtypes.OnchainPublicKey, rejectInvalidSignaturesGate limits.GateLimiter) types.RequestAccumulator {
+	factory, err := executable.NewWriteReportSignatureAggregator(signers, rejectInvalidSignaturesGate, logger.Test(t))
 	require.NoError(t, err)
 	acc, err := factory.NewAccumulator(t.Context(), fx.family.capabilityID, fx.callingDon)
 	require.NoError(t, err)
@@ -206,6 +219,18 @@ func requireReady(t *testing.T, acc types.RequestAccumulator) []byte {
 	require.NoError(t, err)
 	require.True(t, ready)
 	return payload
+}
+
+func requireUserError(t *testing.T, acc types.RequestAccumulator) {
+	for range 2 {
+		payload, ready, err := acc.Payload()
+		require.Error(t, err)
+		require.False(t, ready)
+		require.Nil(t, payload)
+		capErr := caperrors.DeserializeErrorFromString(err.Error())
+		require.Equal(t, caperrors.OriginUser, capErr.Origin())
+		require.Equal(t, caperrors.InvalidArgument, capErr.Code())
+	}
 }
 
 func requireNotReady(t *testing.T, acc types.RequestAccumulator) {
@@ -263,6 +288,63 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				corrupted := fx.sigsFrom(t, rawReport, 0, 1)
 				corrupted[1].Signature[len(corrupted[1].Signature)-5] ^= 0xff
 				latest := fx.newPayload(t, rawReport, corrupted)
+				require.NoError(t, acc.Add(fx.peers[0], latest))
+				require.Equal(t, latest, requireReady(t, acc))
+			})
+
+			t.Run("rejects with user error when quorum has too few valid signatures and gate is open", func(t *testing.T) {
+				t.Parallel()
+				acc := fx.newRejectingAccumulator(t)
+
+				corrupted := fx.sigsFrom(t, rawReport, 0, 1)
+				corrupted[1].Signature[len(corrupted[1].Signature)-5] ^= 0xff
+				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, rawReport, corrupted)))
+				requireUserError(t, acc)
+			})
+
+			t.Run("rejects with user error when the workflow modified the raw report and gate is open", func(t *testing.T) {
+				t.Parallel()
+				acc := fx.newRejectingAccumulator(t)
+
+				modified := slices.Clone(rawReport)
+				modified[len(modified)-1] ^= 0xff
+				sigs := fx.sigsFrom(t, rawReport, 0, 1, 2)
+				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, modified, sigs)))
+				require.NoError(t, acc.Add(fx.peers[1], fx.newPayload(t, modified, sigs)))
+				requireUserError(t, acc)
+			})
+
+			t.Run("aggregates valid signatures when gate is open", func(t *testing.T) {
+				t.Parallel()
+				acc := fx.newRejectingAccumulator(t)
+
+				corrupted := fx.sigsFrom(t, rawReport, 2, 3)
+				corrupted[0].Signature[len(corrupted[0].Signature)-5] ^= 0xff
+				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, rawReport, fx.sigsFrom(t, rawReport, 0, 1))))
+				require.NoError(t, acc.Add(fx.peers[1], fx.newPayload(t, rawReport, corrupted)))
+
+				sigs := fx.decodeSigs(t, requireReady(t, acc))
+				require.Equal(t, []uint32{0, 1}, signerIDs(sigs))
+				fx.requireAllValid(t, rawReport, sigs)
+			})
+
+			t.Run("falls back to latest payload when gate is open but report is not verifiable", func(t *testing.T) {
+				t.Parallel()
+				acc := fx.newRejectingAccumulator(t)
+
+				otherDon := newRawReport(t, wrDonID+1, wrReportConfigVersion)
+				latest := fx.newPayload(t, otherDon, fx.sigsFrom(t, otherDon, 0))
+				require.NoError(t, acc.Add(fx.peers[0], latest))
+				require.Equal(t, latest, requireReady(t, acc))
+			})
+
+			t.Run("falls back to latest payload when gate is open but a signer is undecodable", func(t *testing.T) {
+				t.Parallel()
+				signers := slices.Clone(fx.signers)
+				signers[1] = ocrtypes.OnchainPublicKey{1, 2, 3}
+				acc := fx.newRejectingAccumulatorWithSigners(t, map[uint32][]ocrtypes.OnchainPublicKey{wrDonID: signers})
+
+				latest := fx.newPayload(t, rawReport, fx.sigsFrom(t, rawReport, 1))
 				require.NoError(t, acc.Add(fx.peers[0], latest))
 				require.Equal(t, latest, requireReady(t, acc))
 			})
@@ -478,4 +560,58 @@ func TestServerRequest_WriteReportSignatureAggregation(t *testing.T) {
 	require.Equal(t, []uint32{0, 1}, signerIDs(wrReq.GetReport().GetSigs()))
 	fx.requireAllValid(t, rawReport, wrReq.GetReport().GetSigs())
 	require.Equal(t, []byte("receiver"), wrReq.GetReceiver())
+}
+
+func TestServerRequest_WriteReportRejectsInvalidSignatures(t *testing.T) {
+	t.Parallel()
+
+	fx := newWRFixture(t, evmFamily, 4, 1)
+	rawReport := newRawReport(t, wrDonID, wrReportConfigVersion)
+	capabilityPeerID := NewP2PPeerID(t)
+
+	var mu sync.Mutex
+	var responses []*types.MessageBody
+	dispatcher := mocks.NewDispatcher(t)
+	dispatcher.On("Send", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		mu.Lock()
+		defer mu.Unlock()
+		responses = append(responses, args.Get(1).(*types.MessageBody))
+	}).Return(nil)
+
+	capability := &recordingCapability{}
+	sr, err := request.NewServerRequest(capability, evmFamily.capabilityID, 2, capabilityPeerID, fx.callingDon,
+		"requestMessageID", dispatcher, time.Minute, "WriteReport", limits.NewGateLimiter(false), fx.newRejectingAccumulator(t), logger.Test(t))
+	require.NoError(t, err)
+
+	corrupted := fx.sigsFrom(t, rawReport, 0, 1)
+	for _, sig := range corrupted {
+		sig.Signature[7] ^= 0xff
+	}
+	payload := fx.newPayload(t, rawReport, corrupted)
+	for _, sender := range fx.peers[:2] {
+		require.NoError(t, sr.OnMessage(t.Context(), &types.MessageBody{
+			Sender:          sender[:],
+			Receiver:        capabilityPeerID[:],
+			MessageId:       []byte("requestMessageID"),
+			CapabilityId:    evmFamily.capabilityID,
+			CapabilityDonId: 2,
+			CallerDonId:     wrDonID,
+			Method:          types.MethodExecute,
+			Payload:         payload,
+		}))
+	}
+
+	capability.mu.Lock()
+	require.Empty(t, capability.requests)
+	capability.mu.Unlock()
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, responses, 2)
+	for _, resp := range responses {
+		require.Equal(t, types.Error_INTERNAL_ERROR, resp.Error)
+		capErr := caperrors.DeserializeErrorFromString(resp.ErrorMsg)
+		require.Equal(t, caperrors.OriginUser, capErr.Origin())
+		require.Equal(t, caperrors.InvalidArgument, capErr.Code())
+	}
 }
