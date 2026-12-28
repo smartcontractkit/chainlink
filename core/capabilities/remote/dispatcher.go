@@ -25,11 +25,14 @@ import (
 
 var ErrReceiverExists = errors.New("receiver already exists")
 
-// dispatcher en/decodes messages and routes traffic between peers and capabilities
 // messageVersion is the version of the remote message schema.
 const messageVersion = 1
 
+// dispatcher en/decodes messages and routes traffic between peers and capabilities
 type dispatcher struct {
+	services.Service
+	eng *services.Engine
+
 	cfg               config.Dispatcher
 	peerID            p2ptypes.PeerID
 	signer            p2ptypes.Signer
@@ -39,9 +42,8 @@ type dispatcher struct {
 	perSenderRateMu   sync.Mutex
 	perSenderRate     map[string]limits.RateLimiter
 	receivers         map[key]*receiver
-	mu                sync.RWMutex
-	stopCh            services.StopChan
-	wg                sync.WaitGroup
+	closed            bool         // set by Close; no receivers can be added afterwards
+	mu                sync.RWMutex // protects receivers and closed
 	lggr              logger.Logger
 
 	metrics dispatcherMetrics
@@ -76,17 +78,22 @@ func NewDispatcher(cfg config.Dispatcher, don2donSharedPeer p2ptypes.SharedPeer,
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create dispatcher global rate limiter")
 	}
-	return &dispatcher{
+	svc, eng := services.NewEngine("Dispatcher", lggr)
+	d := &dispatcher{
+		Service:           svc,
+		eng:               eng,
+		lggr:              eng,
 		cfg:               cfg,
 		signer:            signer,
 		limitsFactory:     lf,
 		globalRate:        globalRate,
 		perSenderRate:     make(map[string]limits.RateLimiter),
 		receivers:         make(map[key]*receiver),
-		stopCh:            make(services.StopChan),
-		lggr:              logger.Named(lggr, "Dispatcher"),
 		don2donSharedPeer: don2donSharedPeer,
-	}, nil
+	}
+	eng.OnStart(d.start)
+	eng.OnClose(d.close)
+	return d, nil
 }
 
 func (d *dispatcher) initMetrics() error {
@@ -126,7 +133,7 @@ func (d *dispatcher) initMetrics() error {
 	return nil
 }
 
-func (d *dispatcher) Start(ctx context.Context) error {
+func (d *dispatcher) start(context.Context) error {
 	d.peerID = d.don2donSharedPeer.ID()
 	err := d.signer.Initialize()
 	if err != nil {
@@ -135,18 +142,20 @@ func (d *dispatcher) Start(ctx context.Context) error {
 	if err = d.initMetrics(); err != nil {
 		return errors.Wrap(err, "failed to initialize metrics")
 	}
-	d.wg.Go(func() {
-		d.receive()
-	})
-
-	d.lggr.Info("dispatcher started")
+	d.eng.Go(d.receive)
 	return nil
 }
 
+// Close rejects new receivers before stopping, so that none is added while the Engine waits for
+// the existing ones.
 func (d *dispatcher) Close() error {
-	close(d.stopCh)
-	d.wg.Wait()
+	d.mu.Lock()
+	d.closed = true
+	d.mu.Unlock()
+	return d.Service.Close()
+}
 
+func (d *dispatcher) close() error {
 	err := d.globalRate.Close()
 	d.perSenderRateMu.Lock()
 	for _, rl := range d.perSenderRate {
@@ -156,8 +165,6 @@ func (d *dispatcher) Close() error {
 	if err != nil {
 		d.lggr.Errorw("failed to close rate limiters", "error", err)
 	}
-
-	d.lggr.Info("dispatcher closed")
 	return nil
 }
 
@@ -177,17 +184,18 @@ func (d *dispatcher) SetReceiver(capabilityID string, donID uint32, rec types.Re
 func (d *dispatcher) setReceiver(k key, rec types.Receiver) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.closed {
+		return errors.New("dispatcher is closed")
+	}
 	_, ok := d.receivers[k]
 	if ok {
 		return fmt.Errorf("%w: receiver already exists for capability %s, donID %d, method %s", ErrReceiverExists, k.capID, k.donID, k.methodName)
 	}
 	receiverCh := make(chan *types.MessageBody, d.cfg.ReceiverBufferSize())
 
-	ctx, cancelCtx := d.stopCh.NewCtx()
-	d.wg.Add(1)
-	go func() {
+	ctx, cancelCtx := d.eng.NewCtx()
+	d.eng.Go(func(context.Context) {
 		defer cancelCtx()
-		defer d.wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -210,7 +218,7 @@ func (d *dispatcher) setReceiver(k key, rec types.Receiver) error {
 				}()
 			}
 		}
-	}()
+	})
 
 	d.receivers[k] = &receiver{
 		cancel: cancelCtx,
@@ -241,6 +249,9 @@ func (d *dispatcher) removeReceiver(k key) {
 }
 
 func (d *dispatcher) Send(peerID p2ptypes.PeerID, msgBody *types.MessageBody) error {
+	if err := d.Ready(); err != nil {
+		return fmt.Errorf("dispatcher not ready: %w", err)
+	}
 	msgBody.Version = messageVersion
 	msgBody.Sender = d.peerID[:]
 	msgBody.Receiver = peerID[:]
@@ -261,7 +272,7 @@ func (d *dispatcher) Send(peerID p2ptypes.PeerID, msgBody *types.MessageBody) er
 
 	sendErr := d.don2donSharedPeer.Send(peerID, rawMsg)
 
-	ctx, cancel := d.stopCh.NewCtx()
+	ctx, cancel := d.eng.NewCtx()
 	defer cancel()
 	method := msgBody.Method
 	if msgBody.Error != types.Error_OK {
@@ -276,13 +287,11 @@ func (d *dispatcher) Send(peerID p2ptypes.PeerID, msgBody *types.MessageBody) er
 	return nil
 }
 
-func (d *dispatcher) receive() {
+func (d *dispatcher) receive(ctx context.Context) {
 	sharedPeerRecvCh := d.don2donSharedPeer.Receive()
-	ctx, cancel := d.stopCh.NewCtx()
-	defer cancel()
 	for {
 		select {
-		case <-d.stopCh:
+		case <-ctx.Done():
 			d.lggr.Info("stopped - exiting receive")
 			return
 		case msg, ok := <-sharedPeerRecvCh:
@@ -388,16 +397,4 @@ func (d *dispatcher) tryRespondWithError(peerID p2ptypes.PeerID, body *types.Mes
 	if err != nil {
 		d.lggr.Debugw("failed to send error response", "error", err)
 	}
-}
-
-func (d *dispatcher) Ready() error {
-	return nil
-}
-
-func (d *dispatcher) HealthReport() map[string]error {
-	return nil
-}
-
-func (d *dispatcher) Name() string {
-	return d.lggr.Name()
 }

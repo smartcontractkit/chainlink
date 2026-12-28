@@ -77,6 +77,50 @@ func TestDispatcher_CleanStartClose(t *testing.T) {
 	require.NoError(t, d.Close())
 }
 
+func TestDispatcher_Lifecycle(t *testing.T) {
+	t.Parallel()
+
+	_, peerID1 := newKeyPair(t)
+	lggr := logger.Test(t)
+	signer, sharedPeer := mocks.NewSigner(t), mocks.NewSharedPeer(t)
+	d, err := remote.NewDispatcher(newTestConfig(), sharedPeer, signer, lggr, limits.Factory{Logger: lggr})
+	require.NoError(t, err)
+
+	// not started: receivers can be added, but nothing is signed or sent
+	require.Error(t, d.Ready())
+	require.Error(t, d.HealthReport()[d.Name()])
+	require.ErrorContains(t, d.Send(peerID1, &remotetypes.MessageBody{}), "not ready")
+	require.NoError(t, d.SetReceiver(capID1, donID1, newReceiver()))
+
+	signer.EXPECT().Initialize().Return(nil)
+	sharedPeer.On("ID").Return(p2ptypes.PeerID{})
+	sharedPeer.On("Receive").Return((<-chan p2ptypes.Message)(make(chan p2ptypes.Message)))
+	require.NoError(t, d.Start(t.Context()))
+	require.NoError(t, d.Ready())
+	require.Equal(t, map[string]error{d.Name(): nil}, d.HealthReport())
+
+	require.NoError(t, d.Close())
+	require.Error(t, d.Close())
+	require.Error(t, d.Ready())
+	require.ErrorContains(t, d.Send(peerID1, &remotetypes.MessageBody{}), "not ready")
+	require.ErrorContains(t, d.SetReceiver(capID2, donID1, newReceiver()), "closed")
+}
+
+// Run with -race: adding receivers must not race with Close waiting for them.
+func TestDispatcher_SetReceiverDuringClose(t *testing.T) {
+	t.Parallel()
+
+	d, _ := startDispatcher(t, newTestConfig(), p2ptypes.PeerID{}, mocks.NewSigner(t), mocks.NewSharedPeer(t))
+	var wg sync.WaitGroup
+	for i := range uint32(50) {
+		wg.Go(func() {
+			_ = d.SetReceiver(capID1, i, newReceiver()) // fails once closed
+		})
+	}
+	require.NoError(t, d.Close())
+	wg.Wait()
+}
+
 func TestDispatcher_Receive(t *testing.T) {
 	t.Parallel()
 
