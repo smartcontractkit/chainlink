@@ -162,6 +162,10 @@ type writeReportAccumulator struct {
 
 var _ types.RequestAccumulator = (*writeReportAccumulator)(nil)
 
+// pinnedWorkflowDonConfigVersion mirrors the workflow engine's pinnedWorkflowDonConfigVersion
+// (core/services/workflows/v2): reports always carry config version 1, not the registry DON config version.
+const pinnedWorkflowDonConfigVersion = 1
+
 func (a *writeReportAccumulator) useFallback(reason, msg string, keyvals ...any) {
 	a.candidates = nil
 	a.fallback = true
@@ -225,9 +229,9 @@ func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 			"reportDonID", md.DONID)
 		return
 	}
-	if md.DONConfigVersion != a.callingDon.ConfigVersion {
-		a.useFallback("config_version_mismatch", "report DON config version does not match calling DON config version, signer set cannot be verified",
-			"reportDonConfigVersion", md.DONConfigVersion, "callingDonConfigVersion", a.callingDon.ConfigVersion)
+	if md.DONConfigVersion != pinnedWorkflowDonConfigVersion {
+		a.useFallback("config_version_mismatch", "report DON config version does not match the pinned workflow DON config version, signer set cannot be verified",
+			"reportDonConfigVersion", md.DONConfigVersion, "pinnedWorkflowDonConfigVersion", pinnedWorkflowDonConfigVersion)
 	}
 }
 

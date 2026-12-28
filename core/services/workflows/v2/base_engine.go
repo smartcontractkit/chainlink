@@ -67,6 +67,7 @@ var (
 // Pin config version to 1 to avoid updating forwarder contracts on every single config update.
 // Config Version set in CapabilitiesRegistry is included in every report but is irrelevant
 // to validation on the forwarder side. What matters is DON ID and the set of signer public keys.
+// Mirrored in core/capabilities/remote/executable/write_report_aggregator.go, which checks it before verifying report signatures.
 const pinnedWorkflowDonConfigVersion = 1
 
 // keyEngineMode and its values label only the active-executions gauge, distinguishing

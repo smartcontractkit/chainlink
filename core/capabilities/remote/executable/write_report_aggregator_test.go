@@ -40,9 +40,10 @@ import (
 )
 
 const (
-	wrDonID            = uint32(1)
-	wrDonConfigVersion = uint32(3)
-	wrSeqNr            = uint64(42)
+	wrDonID               = uint32(1)
+	wrDonConfigVersion    = uint32(27)
+	wrReportConfigVersion = uint32(1)
+	wrSeqNr               = uint64(42)
 )
 
 var wrConfigDigest = ocrtypes.ConfigDigest{1, 2, 3, 4, 5, 6, 7, 8}
@@ -216,7 +217,7 @@ func requireNotReady(t *testing.T, acc types.RequestAccumulator) {
 func TestWriteReportSignatureAggregator(t *testing.T) {
 	t.Parallel()
 
-	rawReport := newRawReport(t, wrDonID, wrDonConfigVersion)
+	rawReport := newRawReport(t, wrDonID, wrReportConfigVersion)
 
 	for _, family := range wrFamilies {
 		t.Run(string(family.chainType), func(t *testing.T) {
@@ -337,7 +338,7 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				t.Parallel()
 				acc := fx.newAccumulator(t)
 
-				otherDonReport := newRawReport(t, wrDonID+1, wrDonConfigVersion)
+				otherDonReport := newRawReport(t, wrDonID+1, wrReportConfigVersion)
 				corrupted := fx.sigsFrom(t, otherDonReport, 0, 1)
 				corrupted[0].Signature[len(corrupted[0].Signature)-3] ^= 0xff
 				latest := fx.newPayload(t, otherDonReport, corrupted)
@@ -345,14 +346,14 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				require.Equal(t, latest, requireReady(t, acc))
 			})
 
-			t.Run("falls back to latest payload on config version mismatch", func(t *testing.T) {
+			t.Run("falls back to latest payload when report config version is not the pinned version", func(t *testing.T) {
 				t.Parallel()
 				acc := fx.newAccumulator(t)
 
-				oldVersionReport := newRawReport(t, wrDonID, wrDonConfigVersion-1)
-				corrupted := fx.sigsFrom(t, oldVersionReport, 0, 1)
+				unpinnedVersionReport := newRawReport(t, wrDonID, wrReportConfigVersion+1)
+				corrupted := fx.sigsFrom(t, unpinnedVersionReport, 0, 1)
 				corrupted[0].Signature[len(corrupted[0].Signature)-3] ^= 0xff
-				latest := fx.newPayload(t, oldVersionReport, corrupted)
+				latest := fx.newPayload(t, unpinnedVersionReport, corrupted)
 				require.NoError(t, acc.Add(fx.peers[0], latest))
 				require.Equal(t, latest, requireReady(t, acc))
 			})
@@ -438,7 +439,7 @@ func TestServerRequest_WriteReportSignatureAggregation(t *testing.T) {
 	t.Parallel()
 
 	fx := newWRFixture(t, evmFamily, 4, 1)
-	rawReport := newRawReport(t, wrDonID, wrDonConfigVersion)
+	rawReport := newRawReport(t, wrDonID, wrReportConfigVersion)
 	capabilityPeerID := NewP2PPeerID(t)
 
 	dispatcher := mocks.NewDispatcher(t)
