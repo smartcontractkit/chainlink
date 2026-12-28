@@ -20,6 +20,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	reportmetadata "github.com/smartcontractkit/chainlink-common/pkg/capabilities/consensus/ocr3/types"
+	consensusreport "github.com/smartcontractkit/chainlink-common/pkg/capabilities/consensus/report"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
@@ -37,6 +38,9 @@ import (
 // signers of the calling DON's consensus OCR3 config, where the signer index is the SignerId.
 // Verification is deferred until the request quorum is reached, so requests that never reach
 // a quorum cost no signature verification
+//
+// The aggregated payload also carries the report context derived from the verified ConfigDigest
+// and SeqNr, so a modified context cannot make the report fail onchain verification either.
 //
 // Whenever the signatures cannot be verified (unknown signer set, unexpected report header, or
 // fewer than F+1 valid signatures once the request quorum is reached), the request is executed
@@ -368,7 +372,16 @@ func (a *writeReportAccumulator) aggregatedPayload(sigs []*sdk.AttributedSignatu
 	if !ok {
 		return nil, errors.New("failed to clone WriteReportRequest")
 	}
-	wrReq.GetReport().Sigs = sigs
+	report := wrReq.GetReport()
+	report.Sigs = sigs
+
+	// The signatures were verified against ConfigDigest and SeqNr, so the context they sign is known.
+	canonicalContext := consensusreport.GenerateReportContext(report.SeqNr, ocrtypes.ConfigDigest(report.ConfigDigest))
+	if !bytes.Equal(report.ReportContext, canonicalContext) {
+		a.lggr.Warnw("replacing report context that does not match the verified config digest and sequence number",
+			"reportContextLen", len(report.ReportContext))
+		report.ReportContext = canonicalContext
+	}
 
 	wrAny, err := anypb.New(wrReq)
 	if err != nil {
