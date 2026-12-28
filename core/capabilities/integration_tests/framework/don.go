@@ -173,7 +173,7 @@ func NewDON(ctx context.Context, t *testing.T, lggr logger.Logger, donConfig Don
 		cn.start = func() {
 			node := startNewNode(ctx, t, logger.Named(lggr, donConfig.name+"-"+strconv.Itoa(i)), nodeInfo, donContext.EthBlockchain,
 				donContext.capabilityRegistry.getAddress(), dispatcher,
-				peerWrapper{peer: p2pPeer{member}}, capabilityRegistry, newOracleFactoryFn,
+				p2pPeer{member}, capabilityRegistry, newOracleFactoryFn,
 				donConfig.keys[i], func(c *chainlink.Config) {
 					for _, modifier := range don.nodeConfigModifiers {
 						modifier(c, cn)
@@ -410,7 +410,7 @@ func startNewNode(ctx context.Context,
 	t *testing.T, lggr logger.Logger, nodeInfo commoncap.Node,
 	ethBlockchain *EthBlockchain, capRegistryAddr common.Address,
 	dispatcher remotetypes.Dispatcher,
-	peerWrapper p2ptypes.PeerWrapper,
+	sharedPeer p2ptypes.SharedPeer,
 	localCapabilities *registry.Registry,
 	newOracleFactoryFn standardcapabilities.NewOracleFactoryFn,
 	keyV2 ethkey.KeyV2,
@@ -454,7 +454,7 @@ func startNewNode(ctx context.Context,
 	ethBlockchain.Commit()
 
 	return cltest.NewApplicationWithConfigV2AndKeyOnSimulatedBlockchain(t, config, ethBlockchain.Backend,
-		nodeInfo, dispatcher, peerWrapper, newOracleFactoryFn, localCapabilities, keyV2, lggr, fetcherFunc)
+		nodeInfo, dispatcher, sharedPeer, newOracleFactoryFn, localCapabilities, keyV2, lggr, fetcherFunc)
 }
 
 // Functions below this point are for adding non-standard capabilities to a DON, deliberately verbose. Eventually these

@@ -438,52 +438,6 @@ func (_c *SharedPeer_Start_Call) RunAndReturn(run func(context.Context) error) *
 	return _c
 }
 
-// UpdateConnections provides a mock function with given fields: peers
-func (_m *SharedPeer) UpdateConnections(peers map[ragep2ptypes.PeerID]types.StreamConfig) error {
-	ret := _m.Called(peers)
-
-	if len(ret) == 0 {
-		panic("no return value specified for UpdateConnections")
-	}
-
-	var r0 error
-	if rf, ok := ret.Get(0).(func(map[ragep2ptypes.PeerID]types.StreamConfig) error); ok {
-		r0 = rf(peers)
-	} else {
-		r0 = ret.Error(0)
-	}
-
-	return r0
-}
-
-// SharedPeer_UpdateConnections_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateConnections'
-type SharedPeer_UpdateConnections_Call struct {
-	*mock.Call
-}
-
-// UpdateConnections is a helper method to define mock.On call
-//   - peers map[ragep2ptypes.PeerID]types.StreamConfig
-func (_e *SharedPeer_Expecter) UpdateConnections(peers interface{}) *SharedPeer_UpdateConnections_Call {
-	return &SharedPeer_UpdateConnections_Call{Call: _e.mock.On("UpdateConnections", peers)}
-}
-
-func (_c *SharedPeer_UpdateConnections_Call) Run(run func(peers map[ragep2ptypes.PeerID]types.StreamConfig)) *SharedPeer_UpdateConnections_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(map[ragep2ptypes.PeerID]types.StreamConfig))
-	})
-	return _c
-}
-
-func (_c *SharedPeer_UpdateConnections_Call) Return(_a0 error) *SharedPeer_UpdateConnections_Call {
-	_c.Call.Return(_a0)
-	return _c
-}
-
-func (_c *SharedPeer_UpdateConnections_Call) RunAndReturn(run func(map[ragep2ptypes.PeerID]types.StreamConfig) error) *SharedPeer_UpdateConnections_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // UpdateConnectionsByDONs provides a mock function with given fields: ctx, donPairs, streamConfig
 func (_m *SharedPeer) UpdateConnectionsByDONs(ctx context.Context, donPairs []types.DonPair, streamConfig types.StreamConfig) error {
 	ret := _m.Called(ctx, donPairs, streamConfig)

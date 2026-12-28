@@ -322,9 +322,8 @@ func NewApplicationWithConfig(t testing.TB, cfg chainlink.GeneralConfig, flagsAn
 
 	var sharedPeer p2ptypes.SharedPeer
 	for _, dep := range flagsAndDeps {
-		peerWrapper, _ := dep.(p2ptypes.PeerWrapper)
-		if peerWrapper != nil {
-			sharedPeer = sharedPeerFromPeer{Peer: peerWrapper.GetPeer()}
+		sharedPeer, _ = dep.(p2ptypes.SharedPeer)
+		if sharedPeer != nil {
 			break
 		}
 	}
@@ -1390,14 +1389,4 @@ func ClearDBTables(t *testing.T, db *sqlx.DB, tables ...string) {
 
 	err = tx.Commit()
 	require.NoError(t, err)
-}
-
-// sharedPeerFromPeer adapts a p2ptypes.Peer to a p2ptypes.SharedPeer for tests
-// that inject a peer wrapper; DON-based connection updates are a no-op.
-type sharedPeerFromPeer struct {
-	p2ptypes.Peer
-}
-
-func (s sharedPeerFromPeer) UpdateConnectionsByDONs(_ context.Context, _ []p2ptypes.DonPair, _ p2ptypes.StreamConfig) error {
-	return nil
 }
