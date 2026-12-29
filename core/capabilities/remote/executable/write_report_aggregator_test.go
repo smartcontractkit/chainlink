@@ -23,6 +23,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	reporttypes "github.com/smartcontractkit/chainlink-common/pkg/capabilities/consensus/ocr3/types"
+	consensusreport "github.com/smartcontractkit/chainlink-common/pkg/capabilities/consensus/report"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	aptoscappb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/chain-capabilities/aptos"
 	evmcappb "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/chain-capabilities/evm"
@@ -143,12 +144,19 @@ func (fx wrFixture) sigsFrom(t *testing.T, rawReport []byte, idxs ...int) []*sdk
 	return sigs
 }
 
+var wrReportContext = consensusreport.GenerateReportContext(wrSeqNr, wrConfigDigest)
+
 func (fx wrFixture) newPayload(t *testing.T, rawReport []byte, sigs []*sdk.AttributedSignature) []byte {
+	return fx.newPayloadWithContext(t, rawReport, sigs, wrReportContext)
+}
+
+func (fx wrFixture) newPayloadWithContext(t *testing.T, rawReport []byte, sigs []*sdk.AttributedSignature, reportContext []byte) []byte {
 	wrAny, err := anypb.New(fx.family.newRequest(&sdk.ReportResponse{
-		ConfigDigest: wrConfigDigest[:],
-		SeqNr:        wrSeqNr,
-		RawReport:    rawReport,
-		Sigs:         sigs,
+		ConfigDigest:  wrConfigDigest[:],
+		SeqNr:         wrSeqNr,
+		ReportContext: reportContext,
+		RawReport:     rawReport,
+		Sigs:          sigs,
 	}))
 	require.NoError(t, err)
 	payload, err := pb.MarshalCapabilityRequest(commoncap.CapabilityRequest{
@@ -163,12 +171,16 @@ func (fx wrFixture) newPayload(t *testing.T, rawReport []byte, sigs []*sdk.Attri
 	return payload
 }
 
-func (fx wrFixture) decodeSigs(t *testing.T, payload []byte) []*sdk.AttributedSignature {
+func (fx wrFixture) decodeReport(t *testing.T, payload []byte) *sdk.ReportResponse {
 	req, err := pb.UnmarshalCapabilityRequest(payload)
 	require.NoError(t, err)
 	wrReq := fx.family.newRequest(nil)
 	require.NoError(t, req.Payload.UnmarshalTo(wrReq))
-	return wrReq.GetReport().GetSigs()
+	return wrReq.GetReport()
+}
+
+func (fx wrFixture) decodeSigs(t *testing.T, payload []byte) []*sdk.AttributedSignature {
+	return fx.decodeReport(t, payload).GetSigs()
 }
 
 func (fx wrFixture) requireAllValid(t *testing.T, rawReport []byte, sigs []*sdk.AttributedSignature) {
@@ -265,6 +277,33 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				require.NoError(t, acc.Add(fx.peers[0], latest))
 				require.Equal(t, latest, requireReady(t, acc))
 			})
+
+			t.Run("keeps the report context of honest requests", func(t *testing.T) {
+				t.Parallel()
+				acc := fx.newAccumulator(t)
+
+				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, rawReport, fx.sigsFrom(t, rawReport, 0, 1))))
+
+				require.Equal(t, wrReportContext, fx.decodeReport(t, requireReady(t, acc)).GetReportContext())
+			})
+
+			for name, modified := range map[string][]byte{
+				"empty":        {},
+				"too long":     append(bytes.Clone(wrReportContext), 0),
+				"wrong digest": append([]byte{0xff}, wrReportContext[1:]...),
+				"wrong seqNr":  consensusreport.GenerateReportContext(wrSeqNr+1, wrConfigDigest),
+			} {
+				t.Run("replaces modified report context: "+name, func(t *testing.T) {
+					t.Parallel()
+					acc := fx.newAccumulator(t)
+
+					require.NoError(t, acc.Add(fx.peers[0], fx.newPayloadWithContext(t, rawReport, fx.sigsFrom(t, rawReport, 0, 1), modified)))
+
+					report := fx.decodeReport(t, requireReady(t, acc))
+					require.Equal(t, wrReportContext, report.GetReportContext())
+					fx.requireAllValid(t, rawReport, report.GetSigs())
+				})
+			}
 
 			t.Run("excludes valid signature from a key outside the workflow DON", func(t *testing.T) {
 				t.Parallel()
