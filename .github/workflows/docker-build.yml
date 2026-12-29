@@ -118,6 +118,9 @@ jobs:
       github-runner-arm64: ${{ needs.init.outputs.runner-arm64 }}
       github-runner-amd64: ${{ needs.init.outputs.runner-amd64 }}
       free-disk-space: "true"
+      # On chainlink-canary, use the GATI v2 profile that can read private plugin repos.
+      # Empty elsewhere, so other repos keep using the AWS_*_GATI_* secrets below.
+      gati-profile: ${{ github.repository == 'smartcontractkit/chainlink-canary' && 'private-read' || '' }}
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID_SDLC }}
       AWS_ROLE_PUBLISH_ARN: ${{ secrets.AWS_OIDC_IAM_ROLE_BUILD_PUBLISH_DEVELOP_PR }}
@@ -158,6 +161,9 @@ jobs:
       github-runner-arm64: ${{ needs.init.outputs.runner-arm64 }}
       github-runner-amd64: ${{ needs.init.outputs.runner-amd64 }}
       free-disk-space: "true"
+      # On chainlink-canary, use the GATI v2 profile that can read private plugin repos.
+      # Empty elsewhere, so other repos keep using the AWS_*_GATI_* secrets below.
+      gati-profile: ${{ github.repository == 'smartcontractkit/chainlink-canary' && 'private-read' || '' }}
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID_SDLC }}
       AWS_ROLE_PUBLISH_ARN: ${{ secrets.AWS_OIDC_IAM_ROLE_BUILD_PUBLISH_DEVELOP_PR }}
@@ -199,6 +205,9 @@ jobs:
       github-runner-arm64: ${{ needs.init.outputs.runner-arm64 }}
       github-runner-amd64: ${{ needs.init.outputs.runner-amd64 }}
       free-disk-space: "true"
+      # On chainlink-canary, use the GATI v2 profile that can read private plugin repos.
+      # Empty elsewhere, so other repos keep using the AWS_*_GATI_* secrets below.
+      gati-profile: ${{ github.repository == 'smartcontractkit/chainlink-canary' && 'private-read' || '' }}
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID_SDLC }}
       AWS_ROLE_PUBLISH_ARN: ${{ secrets.AWS_OIDC_IAM_ROLE_BUILD_PUBLISH_DEVELOP_PR }}
@@ -240,6 +249,9 @@ jobs:
       github-runner-arm64: ${{ needs.init.outputs.runner-arm64 }}
       github-runner-amd64: ${{ needs.init.outputs.runner-amd64 }}
       free-disk-space: "true"
+      # On chainlink-canary, use the GATI v2 profile that can read private plugin repos.
+      # Empty elsewhere, so other repos keep using the AWS_*_GATI_* secrets below.
+      gati-profile: ${{ github.repository == 'smartcontractkit/chainlink-canary' && 'private-read' || '' }}
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID_SDLC }}
       AWS_ROLE_PUBLISH_ARN: ${{ secrets.AWS_OIDC_IAM_ROLE_BUILD_PUBLISH_DEVELOP_PR }}
@@ -281,6 +293,9 @@ jobs:
       github-runner-arm64: ${{ needs.init.outputs.runner-arm64 }}
       github-runner-amd64: ${{ needs.init.outputs.runner-amd64 }}
       free-disk-space: "true"
+      # On chainlink-canary, use the GATI v2 profile that can read private plugin repos.
+      # Empty elsewhere, so other repos keep using the AWS_*_GATI_* secrets below.
+      gati-profile: ${{ github.repository == 'smartcontractkit/chainlink-canary' && 'private-read' || '' }}
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID_SDLC }}
       AWS_ROLE_PUBLISH_ARN: ${{ secrets.AWS_OIDC_IAM_ROLE_BUILD_PUBLISH_DEVELOP_PR }}
