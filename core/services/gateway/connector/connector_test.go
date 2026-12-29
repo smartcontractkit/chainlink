@@ -26,7 +26,7 @@ AuthTimestampToleranceSec = 5
 
 [[Gateways]]
 Id = "example_gateway"
-URL = "ws://localhost:8081/node"
+URL = "wss://localhost:8081/node"
 
 [[Gateways]]
 Id = "another_one"
@@ -62,7 +62,7 @@ DonID = "example_don"
 
 [[Gateways]]
 Id = "example_gateway"
-URL = "ws://localhost:8081/node"
+URL = "wss://localhost:8081/node"
 `)
 
 	newTestConnector(t, tomlConfig)
@@ -87,11 +87,11 @@ DonID = "example_don"
 [[Gateways]]
 Id = "gateway_us"
 DonID = "gateway_don_us"
-URL = "ws://localhost:8081/us"
+URL = "wss://localhost:8081/us"
 
 [[Gateways]]
 Id = "gateway_eu"
-URL = "ws://localhost:8081/eu"
+URL = "wss://localhost:8081/eu"
 `,
 		"invalid node address": `
 NodeAddress = "2531473a417088bf008e59"
@@ -103,11 +103,11 @@ DonID = "example_don"
 
 [[Gateways]]
 Id = "example_gateway"
-URL = "ws://localhost:8081/a"
+URL = "wss://localhost:8081/a"
 
 [[Gateways]]
 Id = "example_gateway"
-URL = "ws://localhost:8081/b"
+URL = "wss://localhost:8081/b"
 `,
 		"duplicate gateway URL": `
 NodeAddress = "0x68902d681c28119f9b2531473a417088bf008e59"
@@ -115,11 +115,11 @@ DonID = "example_don"
 
 [[Gateways]]
 Id = "gateway_A"
-URL = "ws://localhost:8081/node"
+URL = "wss://localhost:8081/node"
 
 [[Gateways]]
 Id = "gateway_B"
-URL = "ws://localhost:8081/node"
+URL = "wss://localhost:8081/node"
 `,
 	}
 
@@ -148,7 +148,7 @@ func TestGatewayConnector_NewAuthHeader_SignerError(t *testing.T) {
 	connector, signer, _ := newTestConnector(t, parseTOMLConfig(t, defaultConfig))
 	signer.On("Sign", mock.Anything, mock.Anything).Return(nil, errors.New("cannot sign"))
 
-	url, err := url.Parse("ws://localhost:8081/node")
+	url, err := url.Parse("wss://localhost:8081/node")
 	require.NoError(t, err)
 	_, err = connector.NewAuthHeader(t.Context(), url)
 	require.Error(t, err)
@@ -161,7 +161,7 @@ func TestGatewayConnector_NewAuthHeader_Success(t *testing.T) {
 	testSignature[1] = 0xfa
 	connector, signer, _ := newTestConnector(t, parseTOMLConfig(t, defaultConfig))
 	signer.On("Sign", mock.Anything, mock.Anything).Return(testSignature, nil)
-	url, err := url.Parse("ws://localhost:8081/node")
+	url, err := url.Parse("wss://localhost:8081/node")
 	require.NoError(t, err)
 
 	header, err := connector.NewAuthHeader(t.Context(), url)
@@ -177,7 +177,7 @@ func TestGatewayConnector_ChallengeResponse(t *testing.T) {
 	now := time.Now()
 	connector, signer, _ := newTestConnector(t, parseTOMLConfig(t, defaultConfig))
 	signer.On("Sign", mock.Anything, mock.Anything).Return(testSignature, nil)
-	url, err := url.Parse("ws://localhost:8081/node")
+	url, err := url.Parse("wss://localhost:8081/node")
 	require.NoError(t, err)
 
 	challenge := network.ChallengeElems{

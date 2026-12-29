@@ -19,8 +19,8 @@ func TestGatewayConnector_GatewayIDsForDon(t *testing.T) {
 		{
 			name: "legacy empty donID returns all gateways",
 			gateways: []GatewayConfig{
-				{ID: "gateway_a", URL: "ws://localhost:8081/a"},
-				{ID: "gateway_b", URL: "ws://localhost:8081/b"},
+				{ID: "gateway_a", URL: "wss://localhost:8081/a"},
+				{ID: "gateway_b", URL: "wss://localhost:8081/b"},
 			},
 			donID: "",
 			want:  []string{"gateway_a", "gateway_b"},
@@ -28,7 +28,7 @@ func TestGatewayConnector_GatewayIDsForDon(t *testing.T) {
 		{
 			name: "legacy non-empty donID returns no matches",
 			gateways: []GatewayConfig{
-				{ID: "gateway_a", URL: "ws://localhost:8081/a"},
+				{ID: "gateway_a", URL: "wss://localhost:8081/a"},
 			},
 			donID: "gateway_don_us",
 			want:  nil,
@@ -36,9 +36,9 @@ func TestGatewayConnector_GatewayIDsForDon(t *testing.T) {
 		{
 			name: "multi-DON filters by gateway DON",
 			gateways: []GatewayConfig{
-				{ID: "gateway_us_1", DonID: "gateway_don_us", URL: "ws://localhost:8081/us-1"},
-				{ID: "gateway_us_2", DonID: "gateway_don_us", URL: "ws://localhost:8081/us-2"},
-				{ID: "gateway_eu_1", DonID: "gateway_don_eu", URL: "ws://localhost:8081/eu-1"},
+				{ID: "gateway_us_1", DonID: "gateway_don_us", URL: "wss://localhost:8081/us-1"},
+				{ID: "gateway_us_2", DonID: "gateway_don_us", URL: "wss://localhost:8081/us-2"},
+				{ID: "gateway_eu_1", DonID: "gateway_don_eu", URL: "wss://localhost:8081/eu-1"},
 			},
 			donID: "gateway_don_us",
 			want:  []string{"gateway_us_1", "gateway_us_2"},
@@ -46,8 +46,8 @@ func TestGatewayConnector_GatewayIDsForDon(t *testing.T) {
 		{
 			name: "multi-DON empty donID returns all gateways",
 			gateways: []GatewayConfig{
-				{ID: "gateway_us_1", DonID: "gateway_don_us", URL: "ws://localhost:8081/us-1"},
-				{ID: "gateway_eu_1", DonID: "gateway_don_eu", URL: "ws://localhost:8081/eu-1"},
+				{ID: "gateway_us_1", DonID: "gateway_don_us", URL: "wss://localhost:8081/us-1"},
+				{ID: "gateway_eu_1", DonID: "gateway_don_eu", URL: "wss://localhost:8081/eu-1"},
 			},
 			donID: "",
 			want:  []string{"gateway_us_1", "gateway_eu_1"},
@@ -86,7 +86,7 @@ func TestGatewayConnector_DonIDForGateway(t *testing.T) {
 			NodeAddress: "0x68902d681c28119f9b2531473a417088bf008e59",
 			DonID:       "example_don",
 			Gateways: []GatewayConfig{
-				{ID: "gateway_legacy", URL: "ws://localhost:8081/legacy"},
+				{ID: "gateway_legacy", URL: "wss://localhost:8081/legacy"},
 			},
 		})
 
@@ -102,7 +102,7 @@ func TestGatewayConnector_DonIDForGateway(t *testing.T) {
 			NodeAddress: "0x68902d681c28119f9b2531473a417088bf008e59",
 			DonID:       "example_don",
 			Gateways: []GatewayConfig{
-				{ID: "gateway_us", DonID: "gateway_don_us", URL: "ws://localhost:8081/us"},
+				{ID: "gateway_us", DonID: "gateway_don_us", URL: "wss://localhost:8081/us"},
 			},
 		})
 
@@ -129,7 +129,7 @@ func TestGatewayConnector_PrimaryDonIDNotImplemented(t *testing.T) {
 		NodeAddress: "0x68902d681c28119f9b2531473a417088bf008e59",
 		DonID:       "example_don",
 		Gateways: []GatewayConfig{
-			{ID: "gateway_us", DonID: "gateway_don_us", URL: "ws://localhost:8081/us"},
+			{ID: "gateway_us", DonID: "gateway_don_us", URL: "wss://localhost:8081/us"},
 		},
 	})
 
@@ -145,7 +145,7 @@ func TestGatewayConnector_DonIDReturnsSourceDON(t *testing.T) {
 		NodeAddress: "0x68902d681c28119f9b2531473a417088bf008e59",
 		DonID:       "workflow_don",
 		Gateways: []GatewayConfig{
-			{ID: "gateway_us", DonID: "gateway_don_us", URL: "ws://localhost:8081/us"},
+			{ID: "gateway_us", DonID: "gateway_don_us", URL: "wss://localhost:8081/us"},
 		},
 	})
 

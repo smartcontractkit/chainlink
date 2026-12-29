@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,6 +43,9 @@ AuthGatewayID = "test_gateway"
 AuthTimestampToleranceSec = 30
 
 [NodeServerConfig]
+TLSEnabled = true
+TLSCertPath = "%s"
+TLSKeyPath = "%s"
 Path = "/node"
 Port = 0
 HandshakeTimeoutMillis = 2_000
@@ -181,13 +186,13 @@ func TestIntegration_Gateway_NoFullNodes_BasicConnectionAndMessage(t *testing.T)
 	// Verify that addresses in config are case-insensitive
 	nodeKeys.Address = strings.ToUpper(nodeKeys.Address)
 
-	gw := startGateway(t, nodeKeys)
+	gw, roots := startGateway(t, nodeKeys)
 	userPort, nodePort := gw.GetUserPort(), gw.GetNodePort()
 	userURL := fmt.Sprintf("http://localhost:%d/user", userPort)
 	require.Equal(t, http.StatusServiceUnavailable, getHTTPStatus(t, fmt.Sprintf("http://localhost:%d/health", userPort)))
-	require.Equal(t, http.StatusOK, getHTTPStatus(t, fmt.Sprintf("http://localhost:%d/health", nodePort)))
+	require.Equal(t, http.StatusOK, getTLSHTTPStatus(t, fmt.Sprintf("https://localhost:%d/health", nodePort), roots))
 
-	node := startNode(t, nodeKeys, fmt.Sprintf("ws://localhost:%d/node", nodePort), nil)
+	node := startNode(t, nodeKeys, fmt.Sprintf("wss://localhost:%d/node", nodePort), roots, nil)
 	require.Eventually(t, func() bool {
 		return getHTTPStatus(t, fmt.Sprintf("http://localhost:%d/health", userPort)) == http.StatusOK
 	}, testutils.WaitTimeout(t), testutils.TestInterval)
@@ -212,10 +217,10 @@ func TestIntegration_Gateway_NodeRecoversFromVanishedGatewayConnection(t *testin
 	testWallets := common.NewTestNodes(t, 2)
 	nodeKeys, userKeys := testWallets[0], testWallets[1]
 
-	gw := startGateway(t, nodeKeys)
+	gw, roots := startGateway(t, nodeKeys)
 	userURL := fmt.Sprintf("http://localhost:%d/user", gw.GetUserPort())
 	proxy := netfault.NewProxy(t, fmt.Sprintf("localhost:%d", gw.GetNodePort()))
-	startNode(t, nodeKeys, fmt.Sprintf("ws://%s/node", proxy.Addr()), func(cfg *connector.Config) {
+	startNode(t, nodeKeys, fmt.Sprintf("wss://%s/node", proxy.Addr()), roots, func(cfg *connector.Config) {
 		cfg.PingInterval, cfg.PongTimeout, cfg.WriteTimeout = 100*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond
 	})
 	requireServed := func(within time.Duration) {
@@ -236,7 +241,7 @@ func TestIntegration_Gateway_NodeRecoversFromVanishedGatewayConnection(t *testin
 	requireServed(5 * time.Second)
 }
 
-func startGateway(t *testing.T, nodeKeys common.TestNode) gateway.Gateway {
+func startGateway(t *testing.T, nodeKeys common.TestNode) (gateway.Gateway, *x509.CertPool) {
 	t.Helper()
 	lggr := logger.Test(t)
 	httpClient, err := network.NewHTTPClient(network.HTTPClientConfig{
@@ -245,19 +250,21 @@ func startGateway(t *testing.T, nodeKeys common.TestNode) gateway.Gateway {
 	}, lggr)
 	require.NoError(t, err)
 	lf := limits.Factory{Logger: lggr}
+	certPath, keyPath, roots := common.NewTestTLSCert(t)
 	gw, err := gateway.NewGatewayFromConfig(
-		parseGatewayConfig(t, fmt.Sprintf(gatewayConfigTemplate, nodeKeys.Address)),
+		parseGatewayConfig(t, fmt.Sprintf(gatewayConfigTemplate, certPath, keyPath, nodeKeys.Address)),
 		gateway.NewHandlerFactory(nil, nil, httpClient, nil, nil, lggr, lf, nil, nil), lggr, lf)
 	require.NoError(t, err)
 	servicetest.Run(t, gw)
-	return gw
+	return gw, roots
 }
 
 // startNode runs a connector that dials nodeURL. tweak may adjust its config.
-func startNode(t *testing.T, nodeKeys common.TestNode, nodeURL string, tweak func(*connector.Config)) *client {
+func startNode(t *testing.T, nodeKeys common.TestNode, nodeURL string, roots *x509.CertPool, tweak func(*connector.Config)) *client {
 	t.Helper()
 	lggr := logger.Test(t)
 	cfg := parseConnectorConfig(t, nodeConfigTemplate, nodeKeys.Address, nodeURL)
+	cfg.WsClientConfig.RootCAs = roots
 	if tweak != nil {
 		tweak(cfg)
 	}
@@ -296,6 +303,17 @@ func requireNodeResponse(t *testing.T, respMsg *api.Message, nodeKeys common.Tes
 	require.Equal(t, strings.ToLower(nodeKeys.Address), respMsg.Body.Sender)
 	require.Equal(t, messageID, respMsg.Body.MessageID)
 	require.JSONEq(t, nodeResponsePayload, string(respMsg.Body.Payload))
+}
+
+func getTLSHTTPStatus(t *testing.T, url string, roots *x509.CertPool) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	return resp.StatusCode
 }
 
 func getHTTPStatus(t *testing.T, url string) int {
