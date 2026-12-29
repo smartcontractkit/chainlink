@@ -300,6 +300,9 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				corrupted[1].Signature[len(corrupted[1].Signature)-5] ^= 0xff
 				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, rawReport, corrupted)))
 				requireUserError(t, acc)
+
+				require.NoError(t, acc.Add(fx.peers[1], fx.newPayload(t, rawReport, fx.sigsFrom(t, rawReport, 0, 1))))
+				requireUserError(t, acc)
 			})
 
 			t.Run("rejects with user error when the workflow modified the raw report and gate is open", func(t *testing.T) {

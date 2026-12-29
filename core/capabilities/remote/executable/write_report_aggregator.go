@@ -206,13 +206,17 @@ func (a *writeReportAccumulator) useFallback(reason, msg string, keyvals ...any)
 	a.lggr.Warnw(msg+"; executing with the payload of the latest request", append(keyvals, "reason", reason)...)
 }
 
+// Add records a request's payload as the latest and buffers its signatures for verification.
+// The first request's report header decides whether signatures can be verified at all. Once the
+// accumulator has aggregated or rejected, later requests are ignored; once it has fallen back,
+// they only replace the latest payload.
 func (a *writeReportAccumulator) Add(sender p2ptypes.PeerID, payload []byte) error {
 	if a.fallback {
 		a.latestPayload = payload
 		a.received = true
 		return nil
 	}
-	if a.aggregated != nil {
+	if a.aggregated != nil || a.rejectErr != nil {
 		return nil
 	}
 
@@ -247,6 +251,9 @@ func (a *writeReportAccumulator) Add(sender p2ptypes.PeerID, payload []byte) err
 	return nil
 }
 
+// checkReportHeader falls back to the latest payload if the config digest is not 32 bytes, the
+// report metadata cannot be decoded, the report DON ID is not the calling DON ID, or the report
+// DON config version is not the pinned workflow DON config version.
 func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 	if len(report.ConfigDigest) != len(ocrtypes.ConfigDigest{}) {
 		a.useFallback("invalid_config_digest", "invalid report config digest length", "length", len(report.ConfigDigest))
@@ -416,6 +423,7 @@ func (a *writeReportAccumulator) isMalleable(sig []byte) bool {
 	return new(big.Int).SetBytes(sig[32:64]).Cmp(secp256k1HalfN) > 0
 }
 
+// aggregatedPayload rebuilds the latest request with its report signatures replaced by sigs.
 func (a *writeReportAccumulator) aggregatedPayload(sigs []*sdk.AttributedSignature) ([]byte, error) {
 	wrReq, ok := proto.Clone(a.baseWrReq).(writeReportRequest)
 	if !ok {
