@@ -228,7 +228,8 @@ func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 	}
 	if md.DONConfigVersion != wftypes.PinnedWorkflowDonConfigVersion {
 		a.useFallback("config_version_mismatch", "report DON config version does not match the pinned workflow DON config version, signer set cannot be verified",
-			"reportDonConfigVersion", md.DONConfigVersion, "pinnedWorkflowDonConfigVersion", wftypes.PinnedWorkflowDonConfigVersion)
+			"reportDonConfigVersion", md.DONConfigVersion, "pinnedWorkflowDonConfigVersion", wftypes.PinnedWorkflowDonConfigVersion,
+			"capRegDonConfigVersion", a.callingDon.ConfigVersion)
 	}
 }
 
