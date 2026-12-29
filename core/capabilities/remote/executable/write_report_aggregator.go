@@ -26,6 +26,7 @@ import (
 	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocrcommon"
+	wftypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 // writeReportSignatureAggregator builds WriteReport payloads from the signatures of all
@@ -225,9 +226,10 @@ func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 			"reportDonID", md.DONID)
 		return
 	}
-	if md.DONConfigVersion != a.callingDon.ConfigVersion {
-		a.useFallback("config_version_mismatch", "report DON config version does not match calling DON config version, signer set cannot be verified",
-			"reportDonConfigVersion", md.DONConfigVersion, "callingDonConfigVersion", a.callingDon.ConfigVersion)
+	if md.DONConfigVersion != wftypes.PinnedWorkflowDonConfigVersion {
+		a.useFallback("config_version_mismatch", "report DON config version does not match the pinned workflow DON config version, signer set cannot be verified",
+			"reportDonConfigVersion", md.DONConfigVersion, "pinnedWorkflowDonConfigVersion", wftypes.PinnedWorkflowDonConfigVersion,
+			"capRegDonConfigVersion", a.callingDon.ConfigVersion)
 	}
 }
 
