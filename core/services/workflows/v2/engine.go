@@ -223,7 +223,7 @@ func (e *engine) runTriggerSubscriptionPhase(ctx context.Context, subscriptions 
 		WorkflowName:                  e.base.cfg.WorkflowName,
 		WorkflowTag:                   e.base.cfg.WorkflowTag,
 		WorkflowDonID:                 e.base.localNode.Load().WorkflowDON.ID,
-		WorkflowDonConfigVersion:      pinnedWorkflowDonConfigVersion,
+		WorkflowDonConfigVersion:      types.PinnedWorkflowDonConfigVersion,
 		WorkflowRegistryChainSelector: e.base.cfg.WorkflowRegistryChainSelector,
 		WorkflowRegistryAddress:       e.base.cfg.WorkflowRegistryAddress,
 		OrgID:                         e.base.orgID,

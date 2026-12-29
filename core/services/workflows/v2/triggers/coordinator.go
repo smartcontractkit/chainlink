@@ -36,10 +36,6 @@ var ErrCapacityNotSupported = errors.New("execution concurrency limiter does not
 const (
 	defaultDrainTimeout = 10 * time.Minute
 	shutdownTimeout     = 5 * time.Second
-
-	// pinnedWorkflowDonConfigVersion mirrors v2's pin to 1, so config updates on
-	// the registry don't force forwarder contract updates.
-	pinnedWorkflowDonConfigVersion = 1
 )
 
 // RegistrationParams is the per-workflow metadata RegisterTriggers needs to
@@ -479,7 +475,7 @@ func (c *coordinator) RegisterTriggers(ctx context.Context, subscriber Subscribe
 		WorkflowName:                  params.WorkflowName,
 		WorkflowTag:                   params.WorkflowTag,
 		WorkflowDonID:                 params.WorkflowDonID,
-		WorkflowDonConfigVersion:      pinnedWorkflowDonConfigVersion,
+		WorkflowDonConfigVersion:      types.PinnedWorkflowDonConfigVersion,
 		WorkflowRegistryChainSelector: params.WorkflowRegistryChainSelector,
 		WorkflowRegistryAddress:       params.WorkflowRegistryAddress,
 		OrgID:                         cre.Org,
