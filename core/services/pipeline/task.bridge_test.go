@@ -307,6 +307,7 @@ func TestBridgeTask_UsesBridgeConnManagerHappyPath(t *testing.T) {
 	})
 
 	manager := bridgeconn.NewBridgeConnManager(logger.TestLogger(t))
+	t.Cleanup(func() { assert.NoError(t, manager.Close()) })
 	seedable, ok := manager.(interface {
 		SeedObservation(bridge bridges.BridgeType, requestData map[string]any, observation []byte) error
 		DisableEAConnDialingForTest()
@@ -362,6 +363,7 @@ func TestBridgeTask_UsesBridgeConnManagerCacheFallback(t *testing.T) {
 	})
 
 	manager := bridgeconn.NewBridgeConnManager(logger.TestLogger(t))
+	t.Cleanup(func() { assert.NoError(t, manager.Close()) })
 	seedable, ok := manager.(interface {
 		SeedObservation(bridge bridges.BridgeType, requestData map[string]any, observation []byte) error
 		DisableEAConnDialingForTest()
