@@ -57,7 +57,7 @@ func TestCoordinator_RegisterTriggers(t *testing.T) {
 		assert.Equal(t, validWorkflowID, gotReq.Metadata.WorkflowID)
 		assert.Equal(t, testOwner, gotReq.Metadata.WorkflowOwner)
 		assert.Equal(t, testDonID, gotReq.Metadata.WorkflowDonID)
-		assert.Equal(t, uint32(pinnedWorkflowDonConfigVersion), gotReq.Metadata.WorkflowDonConfigVersion)
+		assert.Equal(t, uint32(types.PinnedWorkflowDonConfigVersion), gotReq.Metadata.WorkflowDonConfigVersion)
 
 		eventCh <- triggerEvent("evt-1")
 		require.Eventually(t, func() bool { return len(f.engine.executed()) == 1 }, 5*time.Second, 10*time.Millisecond)

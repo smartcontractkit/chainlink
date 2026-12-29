@@ -26,6 +26,7 @@ import (
 	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocrcommon"
+	wftypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 // writeReportSignatureAggregator builds WriteReport payloads from the signatures of all
@@ -162,10 +163,6 @@ type writeReportAccumulator struct {
 
 var _ types.RequestAccumulator = (*writeReportAccumulator)(nil)
 
-// pinnedWorkflowDonConfigVersion mirrors the workflow engine's pinnedWorkflowDonConfigVersion
-// (core/services/workflows/v2): reports always carry config version 1, not the registry DON config version.
-const pinnedWorkflowDonConfigVersion = 1
-
 func (a *writeReportAccumulator) useFallback(reason, msg string, keyvals ...any) {
 	a.candidates = nil
 	a.fallback = true
@@ -229,9 +226,9 @@ func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 			"reportDonID", md.DONID)
 		return
 	}
-	if md.DONConfigVersion != pinnedWorkflowDonConfigVersion {
+	if md.DONConfigVersion != wftypes.PinnedWorkflowDonConfigVersion {
 		a.useFallback("config_version_mismatch", "report DON config version does not match the pinned workflow DON config version, signer set cannot be verified",
-			"reportDonConfigVersion", md.DONConfigVersion, "pinnedWorkflowDonConfigVersion", pinnedWorkflowDonConfigVersion)
+			"reportDonConfigVersion", md.DONConfigVersion, "pinnedWorkflowDonConfigVersion", wftypes.PinnedWorkflowDonConfigVersion)
 	}
 }
 

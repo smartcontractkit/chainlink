@@ -282,9 +282,7 @@ type RegisterMetadata struct {
 	WorkflowTag   string
 	WorkflowDonID uint32
 	// WorkflowDonConfigVersion is the caller's pinned DON config version
-	// (e.g. engine.go's pinnedWorkflowDonConfigVersion constant). triggers
-	// does not own this value since it's also used for unrelated things in
-	// v2 (buildLabels, localNodeSync, capability_executor.go).
+	// (types.PinnedWorkflowDonConfigVersion).
 	WorkflowDonConfigVersion      uint32
 	WorkflowRegistryChainSelector string
 	WorkflowRegistryAddress       string

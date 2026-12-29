@@ -64,12 +64,6 @@ var (
 	ErrZeroTriggerSubscriptions = errors.New("workflow subscribed to zero triggers")
 )
 
-// Pin config version to 1 to avoid updating forwarder contracts on every single config update.
-// Config Version set in CapabilitiesRegistry is included in every report but is irrelevant
-// to validation on the forwarder side. What matters is DON ID and the set of signer public keys.
-// Mirrored in core/capabilities/remote/executable/write_report_aggregator.go, which checks it before verifying report signatures.
-const pinnedWorkflowDonConfigVersion = 1
-
 // keyEngineMode and its values label only the active-executions gauge, distinguishing
 // legacy from coordinated executions.
 const (
@@ -515,7 +509,7 @@ func (e *baseEngine) localNodeSync(ctx context.Context) {
 		"Workflow DON ID", localNode.WorkflowDON.ID,
 		"Workflow DON Families", localNode.WorkflowDON.Families,
 		"Workflow DON Config Version (onchain)", localNode.WorkflowDON.ConfigVersion,
-		"Workflow DON Config Version (pinned)", pinnedWorkflowDonConfigVersion,
+		"Workflow DON Config Version (pinned)", types.PinnedWorkflowDonConfigVersion,
 	)
 
 	// Publish the new node before updating logger state so concurrent executions
@@ -1089,7 +1083,7 @@ func (e *baseEngine) buildLabels(localNode *capabilities.Node) []any {
 		platform.WorkflowRegistryAddress, e.cfg.WorkflowRegistryAddress,
 		platform.WorkflowRegistryChainSelector, e.cfg.WorkflowRegistryChainSelector,
 		platform.EngineVersion, platform.ValueWorkflowVersionV2,
-		platform.DonVersion, strconv.FormatUint(uint64(pinnedWorkflowDonConfigVersion), 10),
+		platform.DonVersion, strconv.FormatUint(uint64(types.PinnedWorkflowDonConfigVersion), 10),
 		platform.KeySDK, e.cfg.SdkName,
 	}
 }

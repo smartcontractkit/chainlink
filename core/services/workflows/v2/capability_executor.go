@@ -24,6 +24,7 @@ import (
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/internal"
 	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/store"
+	"github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 var _ host.ExecutionHelper = (*ExecutionHelper)(nil)
@@ -195,7 +196,7 @@ func (c *ExecutionHelper) callCapability(ctx context.Context, request *sdkpb.Cap
 			WorkflowExecutionID:      c.WorkflowExecutionID,
 			WorkflowName:             c.base.cfg.WorkflowName.Hex(),
 			WorkflowDonID:            localNode.WorkflowDON.ID,
-			WorkflowDonConfigVersion: pinnedWorkflowDonConfigVersion,
+			WorkflowDonConfigVersion: types.PinnedWorkflowDonConfigVersion,
 			ReferenceID:              strconv.Itoa(int(request.CallbackId)),
 			DecodedWorkflowName:      c.base.cfg.WorkflowName.String(),
 			SpendLimits:              spendLimits,
