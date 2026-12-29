@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/services"
 	"github.com/smartcontractkit/chainlink/v2/core/services/pipeline/bridgeconn/streamspb"
 	"github.com/smartcontractkit/chainlink/v2/core/store/models"
 )
@@ -108,6 +109,7 @@ type eaAsset struct {
 // bridge name. It sends complete active-asset snapshots on a fixed interval,
 // applies indirect unsubscribe by omitting idle assets from the next snapshot, and
 // reconnects with fixed exponential backoff on any dial/send/receive failure.
+// It runs until stop is called by the manager's Close.
 type eaConn struct {
 	bridgeName string
 	target     string
@@ -121,6 +123,9 @@ type eaConn struct {
 	assets map[[32]byte]*eaAsset
 
 	startOnce sync.Once
+	stopOnce  sync.Once
+	stopCh    services.StopChan
+	stopped   chan struct{} // closed when run returns, or by stop if never started
 }
 
 func newEAConn(bridgeName string, bridgeURL models.WebURL, manager *bridgeConnManager) *eaConn {
@@ -134,13 +139,28 @@ func newEAConn(bridgeName string, bridgeURL models.WebURL, manager *bridgeConnMa
 		manager:    manager,
 		clock:      manager.clock,
 		assets:     make(map[[32]byte]*eaAsset),
+		stopCh:     make(services.StopChan),
+		stopped:    make(chan struct{}),
 	}
 }
 
 func (c *eaConn) start() {
 	c.startOnce.Do(func() {
-		go c.run(context.Background())
+		go func() {
+			defer close(c.stopped)
+			ctx, cancel := c.stopCh.NewCtx()
+			defer cancel()
+			c.run(ctx)
+		}()
 	})
+}
+
+// stop cancels run and waits for it and its stream goroutines to return. It is
+// safe to call more than once and before start.
+func (c *eaConn) stop() {
+	c.stopOnce.Do(func() { close(c.stopCh) })
+	c.startOnce.Do(func() { close(c.stopped) })
+	<-c.stopped
 }
 
 // registerAsset records or refreshes the lease for key, lazily adding it to the next
@@ -176,44 +196,58 @@ func (c *eaConn) pruneAndSnapshot() (map[[32]byte]struct{}, *streamspb.Subscribe
 	return keys, req
 }
 
-// run owns the connect/send/receive/reconnect lifecycle for the process lifetime;
-// there is no explicit stop, since this manager has no runner-owned lifecycle.
+// run owns the connect/send/receive/reconnect lifecycle until ctx is cancelled.
 func (c *eaConn) run(ctx context.Context) {
 	backoff := reconnectBackoffInitial
 	for {
 		stream, err := c.dial(ctx, c.target, c.useTLS)
 		if err != nil {
-			if stdErrors.Is(err, errStreamDialingDisabledForTest) {
+			if ctx.Err() != nil || stdErrors.Is(err, errStreamDialingDisabledForTest) {
 				return
 			}
 			c.lggr.Errorw("EAConn: dial failed", "target", c.target, "err", err)
-			backoff = c.sleepBackoff(backoff)
+			var ok bool
+			if backoff, ok = c.sleepBackoff(ctx, backoff); !ok {
+				return
+			}
 			continue
 		}
 		c.lggr.Infow("EAConn: stream opened", "target", c.target)
 		backoff = reconnectBackoffInitial
 
-		streamErr := c.serve(stream)
-		_ = stream.Close()
+		streamErr := c.serve(ctx, stream)
+		if ctx.Err() != nil {
+			return
+		}
 		c.lggr.Warnw("EAConn: stream closed, reconnecting", "target", c.target, "err", streamErr)
-		backoff = c.sleepBackoff(backoff)
+		var ok bool
+		if backoff, ok = c.sleepBackoff(ctx, backoff); !ok {
+			return
+		}
 	}
 }
 
 // serve runs the sender ticker and receiver loop against one open stream until
-// either fails, returning the failure.
-func (c *eaConn) serve(stream eaStreamClient) error {
+// either fails or ctx is cancelled. It closes the stream to unblock Recv, since a
+// stream need not observe ctx, and returns only after both loops have returned.
+func (c *eaConn) serve(ctx context.Context, stream eaStreamClient) error {
 	errCh := make(chan error, 2)
 	done := make(chan struct{})
-	defer close(done)
 
-	go func() {
-		errCh <- c.recvLoop(stream, done)
-	}()
-	go func() {
-		errCh <- c.sendLoop(stream, done)
-	}()
-	return <-errCh
+	var wg sync.WaitGroup
+	wg.Go(func() { errCh <- c.recvLoop(stream, done) })
+	wg.Go(func() { errCh <- c.sendLoop(stream, done) })
+
+	var err error
+	select {
+	case err = <-errCh:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	close(done)
+	_ = stream.Close()
+	wg.Wait()
+	return err
 }
 
 func (c *eaConn) sendLoop(stream eaStreamClient, done <-chan struct{}) error {
@@ -292,9 +326,15 @@ func (c *eaConn) observeTransmitDuration(observationJSON []byte) {
 	promEAConnTransmitDuration.WithLabelValues(c.bridgeName).Observe(d.Seconds())
 }
 
-func (c *eaConn) sleepBackoff(current time.Duration) time.Duration {
-	c.clock.Sleep(current)
-	return nextBackoff(current)
+// sleepBackoff waits for current and returns the next backoff. It returns false
+// if ctx is cancelled first.
+func (c *eaConn) sleepBackoff(ctx context.Context, current time.Duration) (time.Duration, bool) {
+	select {
+	case <-ctx.Done():
+		return current, false
+	case <-c.clock.After(current):
+		return nextBackoff(current), true
+	}
 }
 
 func nextBackoff(current time.Duration) time.Duration {

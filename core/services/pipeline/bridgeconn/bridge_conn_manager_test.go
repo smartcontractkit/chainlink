@@ -55,11 +55,11 @@ func TestBridgeConnManager_GetOrCreateConn_OnePerBridge(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			conns[idx] = m.getOrCreateConn(bridgeA.Name.String(), bridgeA.URL)
+			conns[idx], _ = m.getOrCreateConn(bridgeA.Name.String(), bridgeA.URL)
 		}()
 		go func() {
 			defer wg.Done()
-			conns[idx+10] = m.getOrCreateConn(bridgeB.Name.String(), bridgeB.URL)
+			conns[idx+10], _ = m.getOrCreateConn(bridgeB.Name.String(), bridgeB.URL)
 		}()
 	}
 	wg.Wait()
@@ -240,4 +240,120 @@ func TestBridgeConnManager_GetObservation_MissingDataField(t *testing.T) {
 
 	_, err = m.GetObservation(bridge, map[string]any{"data": map[string]any{}})
 	assert.Error(t, err, "an empty \"data\" field must be rejected")
+}
+
+// blockingStream blocks Recv until Close, like a stream that ignores its context.
+type blockingStream struct {
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newBlockingStream() *blockingStream {
+	return &blockingStream{closed: make(chan struct{})}
+}
+
+func (s *blockingStream) Send(*streamspb.SubscribeRequest) error { return nil }
+
+func (s *blockingStream) Recv() (*streamspb.SubscribeResponse, error) {
+	<-s.closed
+	return nil, context.Canceled
+}
+
+func (s *blockingStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+// stopWithin fails the test if c.stop does not return within a second.
+func stopWithin(t *testing.T, c *eaConn) {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() {
+		c.stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("EAConn stop did not return")
+	}
+}
+
+func TestEAConn_StopDuringBackoff(t *testing.T) {
+	t.Parallel()
+	m := newTestManager()
+	m.clock = clockwork.NewFakeClock()
+	dialed := make(chan struct{}, 1)
+	m.dial = func(_ context.Context, _ string, _ bool) (eaStreamClient, error) {
+		select {
+		case dialed <- struct{}{}:
+		default:
+		}
+		return nil, assert.AnError
+	}
+	bridge := testBridge(t, "bridgea")
+	c := newEAConn(bridge.Name.String(), bridge.URL, m)
+	c.start()
+	<-dialed
+
+	// The fake clock never advances, so run returns only if the backoff wait
+	// observes cancellation.
+	stopWithin(t, c)
+}
+
+func TestEAConn_StopDuringServe(t *testing.T) {
+	t.Parallel()
+	m := newTestManager()
+	m.clock = clockwork.NewFakeClock()
+	stream := newBlockingStream()
+	dialed := make(chan struct{})
+	m.dial = func(_ context.Context, _ string, _ bool) (eaStreamClient, error) {
+		close(dialed)
+		return stream, nil
+	}
+	bridge := testBridge(t, "bridgea")
+	c := newEAConn(bridge.Name.String(), bridge.URL, m)
+	c.start()
+	<-dialed
+
+	stopWithin(t, c)
+	select {
+	case <-stream.closed:
+	default:
+		t.Fatal("stream was not closed on stop")
+	}
+}
+
+func TestEAConn_StopBeforeStart(t *testing.T) {
+	t.Parallel()
+	m := newTestManager()
+	bridge := testBridge(t, "bridgea")
+	c := newEAConn(bridge.Name.String(), bridge.URL, m)
+
+	stopWithin(t, c)
+	stopWithin(t, c)
+	c.start() // no-op after stop
+}
+
+func TestBridgeConnManager_Close(t *testing.T) {
+	t.Parallel()
+	m := newTestManager()
+	bridge := testBridge(t, "closebridge")
+	requestData := map[string]any{"data": map[string]any{"endpoint": "crypto"}}
+	conn, err := m.getOrCreateConn(bridge.Name.String(), bridge.URL)
+	require.NoError(t, err)
+
+	require.NoError(t, m.Close())
+	require.NoError(t, m.Close())
+
+	select {
+	case <-conn.stopped:
+	default:
+		t.Fatal("EAConn was not stopped")
+	}
+	_, err = m.GetObservation(bridge, requestData)
+	require.ErrorIs(t, err, ErrBridgeConnManagerClosed)
+	m.connsMu.Lock()
+	assert.Empty(t, m.conns, "no EAConn may be created after Close")
+	m.connsMu.Unlock()
 }

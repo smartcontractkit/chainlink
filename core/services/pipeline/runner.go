@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -168,12 +169,16 @@ func (r *runner) Close() error {
 		close(r.chStop)
 		r.wgDone.Wait()
 
+		// Close after in-flight runs finish. Runs started outside wgDone fail their
+		// connection-managed bridge tasks from here on.
+		err := r.bridgeConnManager.Close()
+
 		// the btORM can be a cache service or a static ORM if the constructor changes
 		if closer, isCloser := r.btORM.(io.Closer); isCloser {
-			return closer.Close()
+			err = errors.Join(err, closer.Close())
 		}
 
-		return nil
+		return err
 	})
 }
 

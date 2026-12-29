@@ -22,11 +22,15 @@ import (
 //nolint:revive // Interface name matches existing project convention.
 type BridgeConnManager interface {
 	GetObservation(bridge bridges.BridgeType, requestData map[string]any) ([]byte, error)
+	// Close stops every EAConn and waits for its goroutines to return. Later
+	// GetObservation calls fail with ErrBridgeConnManagerClosed.
+	Close() error
 }
 
 var (
 	ErrBridgeObservationNotFound = stdErrors.New("bridge observation not found")
 	ErrBridgeObservationExpired  = stdErrors.New("bridge observation expired")
+	ErrBridgeConnManagerClosed   = stdErrors.New("bridge connection manager closed")
 )
 
 // observationTTL bounds how long a cached observation may be served before it is
@@ -40,43 +44,49 @@ type cacheEntry struct {
 	storedAt time.Time
 }
 
-// bridgeConnManager is a package-level singleton: one observation cache plus one
-// EAConn registry shared by every pipeline run in the process. It self-initializes
-// lazily as bridges are first used; there is no explicit start/close lifecycle.
+// bridgeConnManager holds one observation cache plus one EAConn registry, shared
+// by every pipeline run of the runner that owns it. EAConns start lazily as
+// bridges are first used and stop on Close.
 type bridgeConnManager struct {
 	mu    sync.RWMutex
 	cache map[[32]byte]cacheEntry
 
 	connsMu sync.Mutex
 	conns   map[string]*eaConn // bridge name -> EAConn
-	lggr    logger.Logger      // immutable after singleton creation
+	closed  bool               // guarded by connsMu
+	lggr    logger.Logger
 
 	dial  eaStreamDialer
 	clock clockwork.Clock
 }
 
-var (
-	defaultBridgeConnManager     BridgeConnManager
-	defaultBridgeConnManagerOnce sync.Once
-)
-
-// NewBridgeConnManager returns the package-level singleton, creating it on the
-// first call with the supplied logger. Subsequent calls return the same manager
-// and ignore the logger. The logger is immutable after creation.
+// NewBridgeConnManager returns a manager that logs to lggr. The caller owns it
+// and must Close it to stop its EAConns.
 func NewBridgeConnManager(lggr logger.Logger) BridgeConnManager {
-	defaultBridgeConnManagerOnce.Do(func() {
-		if lggr == nil {
-			lggr = logger.Nop()
-		}
-		defaultBridgeConnManager = &bridgeConnManager{
-			cache: make(map[[32]byte]cacheEntry),
-			conns: make(map[string]*eaConn),
-			lggr:  lggr,
-			dial:  dialGRPCStream,
-			clock: clockwork.NewRealClock(),
-		}
-	})
-	return defaultBridgeConnManager
+	if lggr == nil {
+		lggr = logger.Nop()
+	}
+	return &bridgeConnManager{
+		cache: make(map[[32]byte]cacheEntry),
+		conns: make(map[string]*eaConn),
+		lggr:  lggr,
+		dial:  dialGRPCStream,
+		clock: clockwork.NewRealClock(),
+	}
+}
+
+// Close stops every EAConn and waits for its goroutines to return. It is safe to
+// call more than once.
+func (m *bridgeConnManager) Close() error {
+	m.connsMu.Lock()
+	conns := m.conns
+	m.conns = make(map[string]*eaConn)
+	m.closed = true
+	m.connsMu.Unlock()
+	for _, conn := range conns {
+		conn.stop()
+	}
+	return nil
 }
 
 func (m *bridgeConnManager) GetObservation(bridge bridges.BridgeType, requestData map[string]any) ([]byte, error) {
@@ -94,7 +104,11 @@ func (m *bridgeConnManager) GetObservation(bridge bridges.BridgeType, requestDat
 	if err != nil {
 		return nil, fmt.Errorf("failed to build subscription payload for bridge %q: %w", bridgeName, err)
 	}
-	m.getOrCreateConn(bridgeName, bridge.URL).registerAsset(key, subscription)
+	conn, err := m.getOrCreateConn(bridgeName, bridge.URL)
+	if err != nil {
+		return nil, fmt.Errorf("bridge %q: %w", bridgeName, err)
+	}
+	conn.registerAsset(key, subscription)
 
 	m.mu.RLock()
 	entry, ok := m.cache[key]
@@ -136,18 +150,22 @@ func (m *bridgeConnManager) SeedObservation(bridge bridges.BridgeType, requestDa
 }
 
 // getOrCreateConn returns the bridge's persistent EAConn, lazily creating and
-// starting it on first use.
-func (m *bridgeConnManager) getOrCreateConn(bridgeName string, bridgeURL models.WebURL) *eaConn {
+// starting it on first use. It fails once the manager is closed, so no EAConn
+// outlives Close.
+func (m *bridgeConnManager) getOrCreateConn(bridgeName string, bridgeURL models.WebURL) (*eaConn, error) {
 	m.connsMu.Lock()
 	defer m.connsMu.Unlock()
+	if m.closed {
+		return nil, ErrBridgeConnManagerClosed
+	}
 	if conn, ok := m.conns[bridgeName]; ok {
-		return conn
+		return conn, nil
 	}
 
 	conn := newEAConn(bridgeName, bridgeURL, m)
 	m.conns[bridgeName] = conn
 	conn.start()
-	return conn
+	return conn, nil
 }
 
 var errStreamDialingDisabledForTest = stdErrors.New("EAConn stream dialing disabled for test")
@@ -155,7 +173,7 @@ var errStreamDialingDisabledForTest = stdErrors.New("EAConn stream dialing disab
 // DisableEAConnDialingForTest replaces the manager's stream dialer with one that
 // fails immediately without any network I/O, for tests that seed the observation
 // cache directly and must not depend on a real streams-adapter connection. It
-// mutates the shared package-level singleton and is intended for test setup only.
+// applies only to EAConns created afterwards and is intended for test setup only.
 func (m *bridgeConnManager) DisableEAConnDialingForTest() {
 	m.connsMu.Lock()
 	defer m.connsMu.Unlock()
