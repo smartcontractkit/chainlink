@@ -350,11 +350,13 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				t.Parallel()
 				acc := fx.newAccumulator(t)
 
+				// three valid signatures, so only the config version check can prevent aggregation
 				unpinnedVersionReport := newRawReport(t, wrDonID, wrReportConfigVersion+1)
+				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, unpinnedVersionReport, fx.sigsFrom(t, unpinnedVersionReport, 2, 3))))
 				corrupted := fx.sigsFrom(t, unpinnedVersionReport, 0, 1)
-				corrupted[0].Signature[len(corrupted[0].Signature)-3] ^= 0xff
+				corrupted[1].Signature[len(corrupted[1].Signature)-3] ^= 0xff
 				latest := fx.newPayload(t, unpinnedVersionReport, corrupted)
-				require.NoError(t, acc.Add(fx.peers[0], latest))
+				require.NoError(t, acc.Add(fx.peers[1], latest))
 				require.Equal(t, latest, requireReady(t, acc))
 			})
 
