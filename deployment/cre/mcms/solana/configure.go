@@ -29,6 +29,12 @@ type ConfigureSolanaMCMSConfig struct {
 
 	// MCMSConfig wraps the update in MCMS timelock proposals when MCMSAction is set.
 	MCMSConfig contracts.MCMSConfig `json:"mcmsConfig" yaml:"mcmsConfig"`
+
+	// ConfigID and Descriptor name the stack to update, as given to the deploy. When ConfigID is
+	// set, only that stack's addresses are read, so another stack on the same chain is left alone.
+	// When it is empty, every MCMS address on the chain is read, as before.
+	ConfigID   string  `json:"configId,omitempty" yaml:"configId,omitempty"`
+	Descriptor *string `json:"descriptor,omitempty" yaml:"descriptor,omitempty"`
 }
 
 func (ConfigureSolanaMCMS) VerifyPreconditions(env cldf.Environment, cfg ConfigureSolanaMCMSConfig) error {
@@ -45,6 +51,14 @@ func (ConfigureSolanaMCMS) VerifyPreconditions(env cldf.Environment, cfg Configu
 }
 
 func (ConfigureSolanaMCMS) Apply(env cldf.Environment, cfg ConfigureSolanaMCMSConfig) (cldf.ChangesetOutput, error) {
+	if cfg.ConfigID != "" {
+		scoped, err := stackEnv(env, stackQualifiers(cfg.ChainSelectors, cfg.ConfigID, cfg.Descriptor))
+		if err != nil {
+			return cldf.ChangesetOutput{}, err
+		}
+		env = scoped
+	}
+
 	mcmsConfigPerChain := make(map[uint64]mcmschangesets.ConfigPerRoleV2, len(cfg.ChainSelectors))
 	for _, sel := range cfg.ChainSelectors {
 		mcmsConfigPerChain[sel] = mcmschangesets.ConfigPerRoleV2{

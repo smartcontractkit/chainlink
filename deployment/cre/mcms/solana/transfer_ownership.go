@@ -27,6 +27,20 @@ var transferMCMSOwnershipVersion = semver.MustParse("1.0.0")
 type TransferSolanaMCMSOwnershipConfig struct {
 	Chains  []uint64
 	MCMSCfg cldfproposalutils.TimelockConfig
+
+	// ConfigID and Descriptor name the stack to transfer, as given to the deploy. When ConfigID is
+	// set, only that stack's addresses are read, so another stack on the same chain is left alone.
+	// When it is empty, every MCMS address on the chain is read, as before.
+	ConfigID   string
+	Descriptor *string
+}
+
+// scopedEnv returns env limited to the configured stack, or env unchanged when no ConfigID is set.
+func (c TransferSolanaMCMSOwnershipConfig) scopedEnv(env cldf.Environment) (cldf.Environment, error) {
+	if c.ConfigID == "" {
+		return env, nil
+	}
+	return stackEnv(env, stackQualifiers(c.Chains, c.ConfigID, c.Descriptor))
 }
 
 // TransferSolanaMCMSOwnership transfers MCMS program ownership to the timelock signer PDA.
@@ -39,6 +53,10 @@ var _ cldf.ChangeSetV2[TransferSolanaMCMSOwnershipConfig] = TransferSolanaMCMSOw
 func (TransferSolanaMCMSOwnership) VerifyPreconditions(
 	env cldf.Environment, cfg TransferSolanaMCMSOwnershipConfig,
 ) error {
+	env, err := cfg.scopedEnv(env)
+	if err != nil {
+		return err
+	}
 	for _, chainSelector := range cfg.Chains {
 		if err := verifySelector(env, chainSelector); err != nil {
 			return err
@@ -59,6 +77,10 @@ func (TransferSolanaMCMSOwnership) VerifyPreconditions(
 func (TransferSolanaMCMSOwnership) Apply(
 	env cldf.Environment, cfg TransferSolanaMCMSOwnershipConfig,
 ) (cldf.ChangesetOutput, error) {
+	env, err := cfg.scopedEnv(env)
+	if err != nil {
+		return cldf.ChangesetOutput{}, err
+	}
 	contractsByChain := make(map[uint64][]solchangesets.OwnableContract, len(cfg.Chains))
 	for _, chainSelector := range cfg.Chains {
 		chainState, err := solstate.GetState(env, chainSelector)
