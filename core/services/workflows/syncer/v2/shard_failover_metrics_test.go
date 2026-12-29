@@ -452,3 +452,75 @@ func TestShardFailoverMetrics_DeferredEventsTracksEventsWaitingForSlot(t *testin
 	require.NoError(t, m2.close())
 	assert.Equal(t, int64(0), delta(le))
 }
+
+//nolint:paralleltest // asserts deltas on process-global failover metrics
+func TestShardFailoverMetrics_DeferredEventsTracksEventsHeldByClosedGate(t *testing.T) {
+	gc := monitoring.ShardFailoverAutoDeferredGateClosed
+	start := collectFailoverTotals(t)
+	delta := func() int64 {
+		return collectFailoverTotals(t).autoDeferred[gc] - start.autoDeferred[gc]
+	}
+
+	eng := &recordingEngine{}
+	gate := &fakeGateLimiter{open: true}
+	m := newTimeoutBasedFailoverManager(t, eng, gate, &fakeWindowLimiter{window: 10 * time.Millisecond}, &switchableShardResolver{ownerDON: 1, found: true})
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-1")), v2.ErrAdmissionCache)
+	require.ErrorIs(t, m.admissionCheck(t.Context(), timeoutBasedFailoverTestEvent("evt-2")), v2.ErrAdmissionCache)
+	time.Sleep(15 * time.Millisecond)
+
+	gate.setOpen(false)
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Equal(t, int64(2), delta(), "deferred_events must count due events held by a closed gate")
+	assert.Len(t, m.cacheIDs(), 2)
+
+	gate.setOpen(true)
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	require.Eventually(t, func() bool {
+		return len(eng.executedIDs()) == 2
+	}, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, int64(0), delta(), "deferred_events must drop once the gate opens and the events run")
+}
+
+//nolint:paralleltest // asserts deltas on process-global failover metrics
+func TestShardFailoverManager_CacheLimitEvictsOldest(t *testing.T) {
+	start := collectFailoverTotals(t)
+	m := newFailoverTestManager(t, &recordingEngine{})
+	m.cfg.Failover.CacheLimit = limits.NewUpperBoundLimiter(2)
+
+	for _, id := range []string{"evt-1", "evt-2", "evt-3"} {
+		require.ErrorIs(t, m.admissionCheck(t.Context(), testCoordinatedEvent(id)), v2.ErrAdmissionCache)
+		time.Sleep(time.Millisecond)
+	}
+	assert.ElementsMatch(t, []string{"evt-2", "evt-3"}, m.cacheIDs(), "the oldest event must be evicted when the cache is full")
+
+	require.ErrorIs(t, m.admissionCheck(t.Context(), testCoordinatedEvent("evt-3")), v2.ErrAdmissionCache)
+	assert.ElementsMatch(t, []string{"evt-2", "evt-3"}, m.cacheIDs(), "a redelivered event must not evict another")
+
+	after := collectFailoverTotals(t)
+	assert.Equal(t, int64(1), after.cacheExit[monitoring.ShardFailoverCacheExitEvicted]-start.cacheExit[monitoring.ShardFailoverCacheExitEvicted])
+}
+
+//nolint:paralleltest // asserts deltas on process-global failover metrics
+func TestShardFailoverMetrics_DeferredEventsTracksEventsHeldByOrchestratorError(t *testing.T) {
+	oe := monitoring.ShardFailoverAutoDeferredOrchestratorError
+	start := collectFailoverTotals(t)
+	delta := func() int64 {
+		return collectFailoverTotals(t).autoDeferred[oe] - start.autoDeferred[oe]
+	}
+
+	eng := &recordingEngine{}
+	m := newConcurrencyTestManager(t, eng, &countingLimiter{}, "evt-1", "evt-2")
+	resolver := m.cfg.ShardResolver
+	m.cfg.ShardResolver = erroringShardResolver{}
+
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	assert.Equal(t, int64(2), delta(), "deferred_events must count due events held by a failed ownership lookup")
+	assert.Len(t, m.cacheIDs(), 2)
+
+	m.cfg.ShardResolver = resolver
+	m.executeDueTimeoutBasedFailovers(t.Context())
+	require.Eventually(t, func() bool {
+		return len(eng.executedIDs()) == 2
+	}, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, int64(0), delta(), "deferred_events must drop once the lookup succeeds and the events run")
+}

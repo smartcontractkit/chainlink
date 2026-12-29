@@ -17,6 +17,7 @@ const (
 	ShardFailoverCacheExitReplayed = "replayed"
 	ShardFailoverCacheExitExpired  = "expired"
 	ShardFailoverCacheExitClosed   = "closed"
+	ShardFailoverCacheExitEvicted  = "evicted"
 )
 
 // Outcome values for platform_shard_failover_replay (low cardinality).
@@ -28,8 +29,10 @@ const (
 
 // Outcome values for platform_shard_failover_deferred_events (low cardinality).
 const (
-	ShardFailoverAutoDeferredConcurrencyLimit = "concurrency_limit"
-	ShardFailoverAutoDeferredLimiterError     = "limiter_error"
+	ShardFailoverAutoDeferredConcurrencyLimit  = "concurrency_limit"
+	ShardFailoverAutoDeferredLimiterError      = "limiter_error"
+	ShardFailoverAutoDeferredGateClosed        = "gate_closed"
+	ShardFailoverAutoDeferredOrchestratorError = "orchestrator_error"
 )
 
 // Outcome values for platform_shard_failover_status_update_sent (low cardinality).
@@ -138,7 +141,7 @@ func newShardFailoverMetricsWithMeter(meter metric.Meter) (*ShardFailoverMetrics
 		return nil, err
 	}
 	m.cacheExitCounter, err = meter.Int64Counter("platform_shard_failover_cache_exit",
-		metric.WithDescription("Cached failover trigger events leaving the cache, by outcome: drained (verdict arrived), replayed (popped for replay), expired (pruned without a verdict), closed (manager shut down with events still cached)"))
+		metric.WithDescription("Cached failover trigger events leaving the cache, by outcome: drained (verdict arrived), replayed (popped for replay), expired (pruned without a verdict), closed (manager shut down with events still cached), evicted (oldest event dropped because the cache was full)"))
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +151,7 @@ func newShardFailoverMetricsWithMeter(meter metric.Meter) (*ShardFailoverMetrics
 		return nil, err
 	}
 	m.deferredEvents, err = meter.Int64UpDownCounter("platform_shard_failover_deferred_events",
-		metric.WithDescription("Due trigger events currently left cached because the last timeout-based failover pass stopped early, node-wide across all failover managers on this node, by outcome: concurrency_limit (execution concurrency limit reached), limiter_error (limiter failed for another reason)"))
+		metric.WithDescription("Due trigger events currently left cached because the last timeout-based failover pass stopped early, node-wide across all failover managers on this node, by outcome: concurrency_limit (execution concurrency limit reached), limiter_error (limiter failed for another reason), gate_closed (timeout-based failover gate closed), orchestrator_error (shard ownership lookup failed)"))
 	if err != nil {
 		return nil, err
 	}

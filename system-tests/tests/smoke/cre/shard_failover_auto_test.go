@@ -446,10 +446,10 @@ func ExecuteShardFailoverCentralizedEventRoutingTest(t *testing.T, testEnv *ttyp
 	collector.requireNoDuplicateExecutionIDsSince(t, postDeath)
 	testLogger.Info().Msg("Phase 3: platform events DON-tagged, duplicates bounded")
 
-	t_helpers.RequirePrometheusQueryEventually(t, "failover_auto_execution_total", 2*time.Minute, 5*time.Second,
+	t_helpers.RequirePrometheusQueryEventually(t, `platform_shard_failover_cache_exit{outcome="replayed"}`, 2*time.Minute, 5*time.Second,
 		func(sum float64) bool { return sum > 0 },
-		"failover_auto_execution_total did not increase after the secondary auto-executed; is the observability stack up?")
-	testLogger.Info().Msg("Phase 4: failover_auto_execution_total observable via Prometheus")
+		"platform_shard_failover_cache_exit{outcome=\"replayed\"} did not increase after the secondary auto-executed; is the observability stack up?")
+	testLogger.Info().Msg("Phase 4: platform_shard_failover_cache_exit observable via Prometheus")
 
 	require.Eventually(t, func() bool {
 		count, err := queryLokiForBeholderLogs(t.Context(), framework.LocalLokiBaseURL, 600)
