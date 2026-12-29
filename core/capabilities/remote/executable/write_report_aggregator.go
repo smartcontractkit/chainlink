@@ -20,8 +20,10 @@ import (
 	"github.com/smartcontractkit/chainlink-common/keystore/corekeys/ocr2key"
 	commoncap "github.com/smartcontractkit/chainlink-common/pkg/capabilities"
 	reportmetadata "github.com/smartcontractkit/chainlink-common/pkg/capabilities/consensus/ocr3/types"
+	caperrors "github.com/smartcontractkit/chainlink-common/pkg/capabilities/errors"
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/settings/limits"
 	"github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
 	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
@@ -43,11 +45,17 @@ import (
 // fewer than F+1 valid signatures once the request quorum is reached), the request is executed
 // with the payload of the latest request, so the aggregation never fails a request that would
 // succeed without it.
+//
+// When rejectInvalidSignaturesGate is open and every signer of the calling DON is known, fewer
+// than F+1 valid signatures at quorum instead fails the request with a user error: at least one
+// quorum request comes from an honest node, so the report itself was modified by the workflow
+// and would fail onchain verification.
 type writeReportSignatureAggregator struct {
 	// workflowDONSigners holds, per workflow DON, the onchain public keys of each oracle by chain family.
-	workflowDONSigners map[uint32][]map[string]ocrtypes.OnchainPublicKey
-	verifiers          map[writeReportFamily]*ocrcommon.OCR3OnchainKeyringAdapter
-	lggr               logger.Logger
+	workflowDONSigners          map[uint32][]map[string]ocrtypes.OnchainPublicKey
+	verifiers                   map[writeReportFamily]*ocrcommon.OCR3OnchainKeyringAdapter
+	rejectInvalidSignaturesGate limits.GateLimiter
+	lggr                        logger.Logger
 }
 
 var _ types.RequestAccumulatorFactory = (*writeReportSignatureAggregator)(nil)
@@ -62,7 +70,7 @@ var writeReportFamilyChainTypes = map[writeReportFamily]corekeys.ChainType{
 // NewWriteReportSignatureAggregator returns a RequestAccumulatorFactory for WriteReport methods.
 // workflowDONSigners maps workflow DON IDs to the multichain-encoded signers of their consensus
 // OCR3 config, ordered by oracle index.
-func NewWriteReportSignatureAggregator(workflowDONSigners map[uint32][]ocrtypes.OnchainPublicKey, lggr logger.Logger) (types.RequestAccumulatorFactory, error) {
+func NewWriteReportSignatureAggregator(workflowDONSigners map[uint32][]ocrtypes.OnchainPublicKey, rejectInvalidSignaturesGate limits.GateLimiter, lggr logger.Logger) (types.RequestAccumulatorFactory, error) {
 	lggr = logger.Named(lggr, "WriteReportSignatureAggregator")
 
 	// Keyrings verify against the given public key only, so a random key bundle can verify
@@ -92,13 +100,14 @@ func NewWriteReportSignatureAggregator(workflowDONSigners map[uint32][]ocrtypes.
 	}
 
 	return &writeReportSignatureAggregator{
-		workflowDONSigners: signers,
-		verifiers:          verifiers,
-		lggr:               lggr,
+		workflowDONSigners:          signers,
+		verifiers:                   verifiers,
+		rejectInvalidSignaturesGate: rejectInvalidSignaturesGate,
+		lggr:                        lggr,
 	}, nil
 }
 
-func (a *writeReportSignatureAggregator) NewAccumulator(_ context.Context, capabilityID string, callingDon commoncap.DON) (types.RequestAccumulator, error) {
+func (a *writeReportSignatureAggregator) NewAccumulator(ctx context.Context, capabilityID string, callingDon commoncap.DON) (types.RequestAccumulator, error) {
 	family, err := getWriteReportFamily(capabilityID)
 	if err != nil {
 		return nil, err
@@ -120,16 +129,39 @@ func (a *writeReportSignatureAggregator) NewAccumulator(_ context.Context, capab
 	chainType := string(writeReportFamilyChainTypes[family])
 	acc.signers = make([]ocrtypes.OnchainPublicKey, len(donSigners))
 	found := false
+	allKnown := true
 	for i, keys := range donSigners {
 		if key, ok := keys[chainType]; ok {
 			acc.signers[i] = key
 			found = true
+		} else {
+			allKnown = false
 		}
 	}
 	if !found {
 		acc.useFallback("missing_family_signers", "no signers of the report chain family known for calling DON", "chainType", chainType)
+		return acc, nil
+	}
+	// A partially known signer set can leave honest reports with fewer than F+1 verifiable signatures.
+	if allKnown {
+		acc.rejectInvalidSignatures = a.rejectInvalidSignaturesEnabled(ctx)
+	} else {
+		acc.lggr.Warnw("not every signer of the calling DON has a key of the report chain family, invalid signatures fall back to latest payload instead of being rejected",
+			"chainType", chainType)
 	}
 	return acc, nil
+}
+
+func (a *writeReportSignatureAggregator) rejectInvalidSignaturesEnabled(ctx context.Context) bool {
+	if a.rejectInvalidSignaturesGate == nil {
+		return false
+	}
+	enabled, err := a.rejectInvalidSignaturesGate.IsOpen(ctx)
+	if err != nil {
+		a.lggr.Errorw("failed to evaluate reject invalid signatures gate, falling back to latest payload", "err", err)
+		return false
+	}
+	return enabled
 }
 
 type signatureCandidate struct {
@@ -159,6 +191,11 @@ type writeReportAccumulator struct {
 	aggregated []byte
 
 	fallback bool
+
+	// rejectInvalidSignatures fails the request instead of falling back when fewer than F+1
+	// signatures are valid. Set only when every signer of the calling DON is known.
+	rejectInvalidSignatures bool
+	rejectErr               error
 }
 
 var _ types.RequestAccumulator = (*writeReportAccumulator)(nil)
@@ -169,13 +206,17 @@ func (a *writeReportAccumulator) useFallback(reason, msg string, keyvals ...any)
 	a.lggr.Warnw(msg+"; executing with the payload of the latest request", append(keyvals, "reason", reason)...)
 }
 
+// Add records a request's payload as the latest and buffers its signatures for verification.
+// The first request's report header decides whether signatures can be verified at all. Once the
+// accumulator has aggregated or rejected, later requests are ignored; once it has fallen back,
+// they only replace the latest payload.
 func (a *writeReportAccumulator) Add(sender p2ptypes.PeerID, payload []byte) error {
 	if a.fallback {
 		a.latestPayload = payload
 		a.received = true
 		return nil
 	}
-	if a.aggregated != nil {
+	if a.aggregated != nil || a.rejectErr != nil {
 		return nil
 	}
 
@@ -210,6 +251,9 @@ func (a *writeReportAccumulator) Add(sender p2ptypes.PeerID, payload []byte) err
 	return nil
 }
 
+// checkReportHeader falls back to the latest payload if the config digest is not 32 bytes, the
+// report metadata cannot be decoded, the report DON ID is not the calling DON ID, or the report
+// DON config version is not the pinned workflow DON config version.
 func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 	if len(report.ConfigDigest) != len(ocrtypes.ConfigDigest{}) {
 		a.useFallback("invalid_config_digest", "invalid report config digest length", "length", len(report.ConfigDigest))
@@ -279,11 +323,15 @@ func (a *writeReportAccumulator) addCandidates(sender p2ptypes.PeerID, sigs []*s
 }
 
 // Payload is called once the request quorum is reached. Since at least one of the quorum
-// requests comes from an honest node, fewer than F+1 valid signatures means the signatures
-// could not be verified rather than an attack, so the latest payload is used instead.
+// requests comes from an honest node, fewer than F+1 valid signatures means either the signatures
+// could not be verified, so the latest payload is used instead, or the workflow modified the report,
+// which fails the request when rejectInvalidSignatures is set.
 func (a *writeReportAccumulator) Payload() ([]byte, bool, error) {
 	if a.aggregated != nil {
 		return a.aggregated, true, nil
+	}
+	if a.rejectErr != nil {
+		return nil, false, a.rejectErr
 	}
 	if a.fallback || a.baseWrReq == nil {
 		return a.latestPayload, a.received, nil
@@ -291,6 +339,16 @@ func (a *writeReportAccumulator) Payload() ([]byte, bool, error) {
 
 	required := int(a.callingDon.F) + 1
 	sigs := a.verifiedSignatures(required)
+	if len(sigs) < required && a.rejectInvalidSignatures {
+		a.lggr.Warnw("rejecting request: not enough valid signatures in quorum requests",
+			"validSignatures", len(sigs), "required", required)
+		capErr := caperrors.NewPublicUserError(
+			fmt.Errorf("report has %d valid signatures from the workflow DON, want at least %d", len(sigs), required),
+			caperrors.InvalidArgument)
+		a.candidates = nil
+		a.rejectErr = errors.New(capErr.SerializeToRemoteString())
+		return nil, false, a.rejectErr
+	}
 	if len(sigs) < required {
 		a.useFallback("not_enough_valid_signatures", "not enough valid signatures in quorum requests",
 			"validSignatures", len(sigs), "required", required)
@@ -365,6 +423,7 @@ func (a *writeReportAccumulator) isMalleable(sig []byte) bool {
 	return new(big.Int).SetBytes(sig[32:64]).Cmp(secp256k1HalfN) > 0
 }
 
+// aggregatedPayload rebuilds the latest request with its report signatures replaced by sigs.
 func (a *writeReportAccumulator) aggregatedPayload(sigs []*sdk.AttributedSignature) ([]byte, error) {
 	wrReq, ok := proto.Clone(a.baseWrReq).(writeReportRequest)
 	if !ok {

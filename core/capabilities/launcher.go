@@ -73,6 +73,10 @@ type launcher struct {
 	// authenticated calling DON.
 	workflowDONBindingGate limits.GateLimiter
 
+	// writeReportRejectInvalidSignaturesGate, when open, makes WriteReport servers reject
+	// requests whose verifiable report signatures are invalid instead of executing them.
+	writeReportRejectInvalidSignaturesGate limits.GateLimiter
+
 	// workflowTagHashFlag controls whether WorkflowTag is included in the
 	// request hash. ON by default to match current prod behavior; can be
 	// deactivated after rollout to exclude WorkflowTag from the requestID.
@@ -165,6 +169,10 @@ func NewLauncher(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workflow DON binding gate limiter: %w", err)
 	}
+	writeReportRejectInvalidSignaturesGate, err := limits.MakeGateLimiter(limitsFactory, cresettings.Default.RemoteExecutableWriteReportRejectInvalidSignaturesEnabled)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create write report reject invalid signatures gate limiter: %w", err)
+	}
 	workflowTagHashFlag, err := limits.MakeRangeLimiter(limitsFactory, cresettings.Default.PerWorkflow.FeatureRequestHashIncludeWorkflowTagActivePeriod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workflow tag hash flag limiter: %w", err)
@@ -187,18 +195,19 @@ func NewLauncher(
 			executableClients:  make(map[shimID]executable.Client),
 			executableServers:  make(map[shimID]executable.Server),
 		},
-		registry:               registry,
-		workflowDonNotifier:    workflowDonNotifier,
-		don2donSharedPeer:      don2donSharedPeer,
-		p2pStreamConfig:        p2pStreamConfig,
-		metrics:                metrics,
-		workflowDONBindingGate: workflowDONBindingGate,
-		workflowTagHashFlag:    workflowTagHashFlag,
-		propagateOrgIDGate:     propagateOrgIDGate,
-		vaultShareSizeLimit:    vaultShareSizeLimit,
-		shardingEnabled:        shardingEnabled,
-		shardIndex:             shardIndex,
-		stopCh:                 make(services.StopChan),
+		registry:                               registry,
+		workflowDonNotifier:                    workflowDonNotifier,
+		don2donSharedPeer:                      don2donSharedPeer,
+		p2pStreamConfig:                        p2pStreamConfig,
+		metrics:                                metrics,
+		workflowDONBindingGate:                 workflowDONBindingGate,
+		writeReportRejectInvalidSignaturesGate: writeReportRejectInvalidSignaturesGate,
+		workflowTagHashFlag:                    workflowTagHashFlag,
+		propagateOrgIDGate:                     propagateOrgIDGate,
+		vaultShareSizeLimit:                    vaultShareSizeLimit,
+		shardingEnabled:                        shardingEnabled,
+		shardIndex:                             shardIndex,
+		stopCh:                                 make(services.StopChan),
 	}
 	return l, nil
 }
@@ -284,6 +293,11 @@ func (w *launcher) Close() error {
 		if w.workflowDONBindingGate != nil {
 			if err := w.workflowDONBindingGate.Close(); err != nil {
 				w.lggr.Errorw("failed to close workflow DON binding gate limiter", "error", err)
+			}
+		}
+		if w.writeReportRejectInvalidSignaturesGate != nil {
+			if err := w.writeReportRejectInvalidSignaturesGate.Close(); err != nil {
+				w.lggr.Errorw("failed to close write report reject invalid signatures gate limiter", "error", err)
 			}
 		}
 		if w.workflowTagHashFlag != nil {
@@ -914,7 +928,7 @@ func (w *launcher) serveCapabilityV2(ctx context.Context, capID string, methodCo
 			case capabilities.RequestHasherType_WriteReportExcludeSignatures:
 				requestHasher = executable.NewWriteReportExcludeSignaturesHasher(optInCfg)
 				var aggErr error
-				accumulatorFactory, aggErr = executable.NewWriteReportSignatureAggregator(workflowDONSigners, w.lggr)
+				accumulatorFactory, aggErr = executable.NewWriteReportSignatureAggregator(workflowDONSigners, w.writeReportRejectInvalidSignaturesGate, w.lggr)
 				if aggErr != nil {
 					return fmt.Errorf("failed to create write report signature aggregator: %w", aggErr)
 				}
