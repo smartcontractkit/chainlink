@@ -165,7 +165,7 @@ func (r *server) Start(ctx context.Context) error {
 		r.parallelExecutor = remote.NewParallelExecutor(int(cfg.remoteExecutableConfig.ServerMaxParallelRequests), "executable_server", slotUsageAttrs...)
 
 		r.wg.Go(func() {
-			ticker := time.NewTicker(getServerTickerInterval(cfg))
+			ticker := time.NewTicker(cfg.remoteExecutableConfig.RequestTimeout)
 			defer ticker.Stop()
 
 			r.lggr.Info("ExecutableCapabilityServer started")
@@ -174,7 +174,7 @@ func (r *server) Start(ctx context.Context) error {
 				case <-r.stopCh:
 					return
 				case <-ticker.C:
-					ticker.Reset(getServerTickerInterval(cfg))
+					ticker.Reset(cfg.remoteExecutableConfig.RequestTimeout)
 					r.expireRequests()
 				}
 			}
@@ -186,13 +186,6 @@ func (r *server) Start(ctx context.Context) error {
 		}
 		return nil
 	})
-}
-
-func getServerTickerInterval(cfg *dynamicServerConfig) time.Duration {
-	if cfg.remoteExecutableConfig.RequestTimeout > 0 {
-		return cfg.remoteExecutableConfig.RequestTimeout
-	}
-	return defaultExpiryCheckInterval
 }
 
 func (r *server) Close() error {

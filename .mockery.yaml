@@ -181,8 +181,6 @@ packages:
       PrometheusBackend:
   github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types:
     interfaces:
-      Peer:
-      PeerWrapper:
       Signer:
       SharedPeer:
   github.com/smartcontractkit/chainlink/v2/core/services/pipeline:

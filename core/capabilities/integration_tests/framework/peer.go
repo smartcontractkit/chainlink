@@ -60,34 +60,6 @@ func getKeyBundlesAndP2PKeys(donName string, numNodes int) ([]ocr2key.KeyBundle,
 	return keyBundles, donPeerKeys, nil
 }
 
-type peerWrapper struct {
-	peer p2pPeer
-}
-
-func (t peerWrapper) Start(ctx context.Context) error {
-	return nil
-}
-
-func (t peerWrapper) Close() error {
-	return nil
-}
-
-func (t peerWrapper) Ready() error {
-	return nil
-}
-
-func (t peerWrapper) HealthReport() map[string]error {
-	return nil
-}
-
-func (t peerWrapper) Name() string {
-	return "peerWrapper"
-}
-
-func (t peerWrapper) GetPeer() p2ptypes.Peer {
-	return t.peer
-}
-
 type p2pPeer struct {
 	id p2ptypes.PeerID
 }
@@ -116,7 +88,7 @@ func (t p2pPeer) ID() p2ptypes.PeerID {
 	return t.id
 }
 
-func (t p2pPeer) UpdateConnections(peers map[p2ptypes.PeerID]p2ptypes.StreamConfig) error {
+func (t p2pPeer) UpdateConnectionsByDONs(ctx context.Context, donPairs []p2ptypes.DonPair, streamConfig p2ptypes.StreamConfig) error {
 	return nil
 }
 

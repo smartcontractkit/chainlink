@@ -54,6 +54,10 @@ type ClientRequest struct {
 	mux      sync.Mutex
 }
 
+// Extra time the workflow DON client waits beyond requestTimeout for P2P responses
+// after remote capability nodes hit their execution deadline.
+const defaultResponseAggregationGrace = 10 * time.Second
+
 // NewClientExecuteRequest creates a new client request for a remote executable capability.
 // The request is not sent until Send is called.
 func NewClientExecuteRequest(ctx context.Context, lggr logger.Logger, req commoncap.CapabilityRequest,
@@ -61,24 +65,14 @@ func NewClientExecuteRequest(ctx context.Context, lggr logger.Logger, req common
 	requestTimeout time.Duration, capMethodName string,
 	signers [][]byte, minResponsesToAggregate uint32,
 ) (*ClientRequest, error) {
-	rawRequest, requestID, lggr, workflowExecutionID, err := prepareRequest(lggr, req)
-	if err != nil {
-		return nil, err
-	}
-	if remoteCapabilityInfo.DON == nil {
+	don := remoteCapabilityInfo.DON
+	if don == nil {
 		return nil, errors.New("remote capability info missing DON")
 	}
-	msg := messageFields{
-		CapabilityID:     remoteCapabilityInfo.ID,
-		CapabilityDonID:  remoteCapabilityInfo.DON.ID,
-		CallerDonID:      localDonInfo.ID,
-		Method:           types.MethodExecute,
-		Payload:          rawRequest,
-		MessageID:        []byte(requestID),
-		CapabilityMethod: capMethodName,
-	}
-	return newClientRequest(lggr, requestID, remoteCapabilityInfo, dispatcher, requestTimeout, msg,
-		workflowExecutionID, req.Metadata.ReferenceID, signers, minResponsesToAggregate, nil)
+	aggregator := newQuorumAggregator(logger.With(lggr, "requestId", executeRequestID(req)), signers,
+		req.Metadata.WorkflowExecutionID, req.Metadata.ReferenceID, len(don.Members), don.F, minResponsesToAggregate)
+	return NewClientExecuteRequestWithAggregator(ctx, lggr, req, remoteCapabilityInfo, localDonInfo, dispatcher,
+		requestTimeout, capMethodName, aggregator)
 }
 
 // NewClientExecuteRequestWithAggregator is NewClientExecuteRequest with the outcome decided by aggregator.
@@ -89,84 +83,48 @@ func NewClientExecuteRequestWithAggregator(ctx context.Context, lggr logger.Logg
 	if aggregator == nil {
 		return nil, errors.New("aggregator cannot be nil")
 	}
-	rawRequest, requestID, lggr, workflowExecutionID, err := prepareRequest(lggr, req)
-	if err != nil {
-		return nil, err
-	}
-	if remoteCapabilityInfo.DON == nil {
+	don := remoteCapabilityInfo.DON
+	if don == nil {
 		return nil, errors.New("remote capability info missing DON")
 	}
-	msg := messageFields{
-		CapabilityID:     remoteCapabilityInfo.ID,
-		CapabilityDonID:  remoteCapabilityInfo.DON.ID,
-		CallerDonID:      localDonInfo.ID,
-		Method:           types.MethodExecute,
-		Payload:          rawRequest,
-		MessageID:        []byte(requestID),
-		CapabilityMethod: capMethodName,
-	}
-	return newClientRequest(lggr, requestID, remoteCapabilityInfo, dispatcher, requestTimeout, msg,
-		workflowExecutionID, req.Metadata.ReferenceID, nil, 0, aggregator)
-}
-
-// prepareRequest marshals the request and derives its request ID and enriched logger.
-func prepareRequest(lggr logger.Logger, req commoncap.CapabilityRequest) (rawRequest []byte, requestID string, outLggr logger.Logger, workflowExecutionID string, err error) {
-	rawRequest, err = proto.MarshalOptions{Deterministic: true}.Marshal(pb.CapabilityRequestToProto(req))
+	rawRequest, err := proto.MarshalOptions{Deterministic: true}.Marshal(pb.CapabilityRequestToProto(req))
 	if err != nil {
-		return nil, "", nil, "", fmt.Errorf("failed to marshal capability request: %w", err)
+		return nil, fmt.Errorf("failed to marshal capability request: %w", err)
+	}
+	if err = validation.ValidateWorkflowOrExecutionID(req.Metadata.WorkflowExecutionID); err != nil {
+		return nil, fmt.Errorf("workflow execution ID is invalid: %w", err)
 	}
 
-	workflowExecutionID = req.Metadata.WorkflowExecutionID
-	if err = validation.ValidateWorkflowOrExecutionID(workflowExecutionID); err != nil {
-		return nil, "", nil, "", fmt.Errorf("workflow execution ID is invalid: %w", err)
-	}
-
-	// the requestID must be delineated by the workflow execution ID and the reference ID
-	// to ensure that it supports parallel step execution
-	requestID = types.MethodExecute + ":" + workflowExecutionID + ":" + req.Metadata.ReferenceID
-
-	outLggr = logger.With(lggr, "requestId", requestID) // cap ID and method name included in the parent logger
-	return rawRequest, requestID, outLggr, workflowExecutionID, nil
-}
-
-var (
-	// Extra time the workflow DON client waits beyond requestTimeout for P2P responses
-	// after remote capability nodes hit their execution deadline.
-	defaultResponseAggregationGrace = 10 * time.Second
-)
-
-func newClientRequest(lggr logger.Logger, requestID string, remoteCapabilityInfo commoncap.CapabilityInfo,
-	dispatcher types.Dispatcher, requestTimeout time.Duration, message messageFields,
-	workflowExecutionID, stepRef string, signers [][]byte, minResponsesToAggregate uint32,
-	aggregator ResponseAggregator,
-) (*ClientRequest, error) {
-	remoteCapabilityDonInfo := remoteCapabilityInfo.DON
-	if remoteCapabilityDonInfo == nil {
-		return nil, errors.New("remote capability info missing DON")
-	}
-
-	responseReceived := make(map[p2ptypes.PeerID]bool, len(remoteCapabilityDonInfo.Members))
-	for _, peerID := range remoteCapabilityDonInfo.Members {
+	responseReceived := make(map[p2ptypes.PeerID]bool, len(don.Members))
+	for _, peerID := range don.Members {
 		responseReceived[peerID] = false
 	}
 
-	if aggregator == nil {
-		aggregator = newQuorumAggregator(lggr, signers, workflowExecutionID, stepRef,
-			len(remoteCapabilityDonInfo.Members), remoteCapabilityDonInfo.F, minResponsesToAggregate)
-	}
-
+	requestID := executeRequestID(req)
 	return &ClientRequest{
-		id:               requestID,
-		dispatcher:       dispatcher,
-		peers:            remoteCapabilityDonInfo.Members,
-		message:          message,
+		id:         requestID,
+		dispatcher: dispatcher,
+		peers:      don.Members,
+		message: messageFields{
+			CapabilityID:     remoteCapabilityInfo.ID,
+			CapabilityDonID:  don.ID,
+			CallerDonID:      localDonInfo.ID,
+			Method:           types.MethodExecute,
+			Payload:          rawRequest,
+			MessageID:        []byte(requestID),
+			CapabilityMethod: capMethodName,
+		},
 		createdAt:        time.Now(),
 		requestTimeout:   requestTimeout,
 		responseReceived: responseReceived,
 		responseCh:       make(chan clientResponse, 1),
-		lggr:             lggr,
+		lggr:             logger.With(lggr, "requestId", requestID),
 		aggregator:       aggregator,
 	}, nil
+}
+
+func executeRequestID(req commoncap.CapabilityRequest) string {
+	return types.MethodExecute + ":" + req.Metadata.WorkflowExecutionID + ":" + req.Metadata.ReferenceID
 }
 
 // Send dispatches the request to all remote capability peers. Callers must register the

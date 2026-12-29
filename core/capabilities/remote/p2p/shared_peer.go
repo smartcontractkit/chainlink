@@ -157,10 +157,6 @@ func (sp *don2DonSharedPeer) Receive() <-chan p2ptypes.Message {
 	return sp.recvCh
 }
 
-func (sp *don2DonSharedPeer) UpdateConnections(peers map[ragetypes.PeerID]p2ptypes.StreamConfig) error {
-	return errors.New("UpdateConnections is not supported, use UpdateConnectionsByDON instead")
-}
-
 func (sp *don2DonSharedPeer) UpdateConnectionsByDONs(ctx context.Context, donPairs []p2ptypes.DonPair, streamConfig p2ptypes.StreamConfig) error {
 	sp.lggr.Infow("UpdateConnectionsByDONs", "numDonPairs", len(donPairs))
 	startTs := time.Now().UnixMilli()

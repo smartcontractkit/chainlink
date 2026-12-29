@@ -14,24 +14,15 @@ const PeerIDLength = 32
 
 type PeerID = ragetypes.PeerID
 
-type Peer interface {
+type DonPair [2]capabilities.DON
+
+type SharedPeer interface {
 	services.Service
 	ID() PeerID
-	UpdateConnections(peers map[PeerID]StreamConfig) error
+	UpdateConnectionsByDONs(ctx context.Context, donPairs []DonPair, streamConfig StreamConfig) error
 	Send(peerID PeerID, msg []byte) error
 	Receive() <-chan Message
 	IsBootstrap() bool
-}
-
-type DonPair [2]capabilities.DON
-type SharedPeer interface {
-	Peer
-	UpdateConnectionsByDONs(ctx context.Context, donPairs []DonPair, streamConfig StreamConfig) error
-}
-
-type PeerWrapper interface {
-	services.Service
-	GetPeer() Peer
 }
 
 type Signer interface {

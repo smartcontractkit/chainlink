@@ -21,7 +21,7 @@ import (
 // client is a shim for remote executable capabilities.
 // It translates between capability API calls and network messages.
 // Its responsibilities are:
-//  1. Transmit capability requests to remote nodes according to a transmission schedule
+//  1. Transmit capability requests to all remote nodes
 //  2. Aggregate responses from remote nodes and return the aggregated response
 //
 // client communicates with corresponding server on remote nodes.
@@ -63,8 +63,6 @@ var (
 	_ types.Receiver   = &client{}
 	_ services.Service = &client{}
 )
-
-const defaultExpiryCheckInterval = 30 * time.Second
 
 var (
 	ErrRequestExpired                  = errors.New("request expired by executable client")
@@ -140,9 +138,6 @@ func (c *client) Start(ctx context.Context) error {
 		c.wg.Go(func() {
 			c.checkForExpiredRequests()
 		})
-		c.wg.Go(func() {
-			c.checkDispatcherReady()
-		})
 
 		c.lggr.Info("ExecutableCapabilityClient started")
 		return nil
@@ -159,40 +154,18 @@ func (c *client) Close() error {
 	})
 }
 
-func (c *client) checkDispatcherReady() {
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-c.stopCh:
-			return
-		case <-ticker.C:
-			if err := c.dispatcher.Ready(); err != nil {
-				c.cancelAllRequests(fmt.Errorf("dispatcher not ready: %w", err))
-			}
-		}
-	}
-}
-
 func (c *client) checkForExpiredRequests() {
-	ticker := time.NewTicker(getClientTickerInterval(c.cfg.Load()))
+	ticker := time.NewTicker(c.cfg.Load().requestTimeout)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-c.stopCh:
 			return
 		case <-ticker.C:
-			ticker.Reset(getClientTickerInterval(c.cfg.Load()))
+			ticker.Reset(c.cfg.Load().requestTimeout)
 			c.expireRequests()
 		}
 	}
-}
-
-func getClientTickerInterval(cfg *dynamicConfig) time.Duration {
-	if cfg != nil && cfg.requestTimeout > 0 {
-		return cfg.requestTimeout
-	}
-	return defaultExpiryCheckInterval
 }
 
 func (c *client) expireRequests() {
@@ -204,21 +177,12 @@ func (c *client) expireRequests() {
 			req.Cancel(ErrRequestExpired)
 			delete(c.requestIDToCallerRequest, messageID)
 		}
-
-		if c.dispatcher.Ready() != nil {
-			c.cancelAllRequestsLocked(errors.New("dispatcher not ready"))
-			return
-		}
 	}
 }
 
 func (c *client) cancelAllRequests(err error) {
 	c.mutex.Lock()
-	c.cancelAllRequestsLocked(err)
-	c.mutex.Unlock()
-}
-
-func (c *client) cancelAllRequestsLocked(err error) {
+	defer c.mutex.Unlock()
 	for _, req := range c.requestIDToCallerRequest {
 		req.Cancel(err)
 	}
