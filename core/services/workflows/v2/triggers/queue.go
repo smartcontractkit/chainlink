@@ -94,8 +94,12 @@ type centralQueueEvent struct {
 	blobSize     int // encoded size of pb without timestamps: its size as an element of a blob
 }
 
+// Compare orders events as observations carry them and ValidateObservation checks them: by the wall-clock
+// deadline, then the timeless hash. time.Time.Compare is not used, because it compares monotonic readings
+// when both times have one. Two events stamped at the same instant can then be in a different order than
+// their wall-clock deadlines, or tied on the wall clock and ordered by the monotonic clock instead of the hash.
 func (q *centralQueueEvent) Compare(other centralQueueEvent) int {
-	return cmp.Or(q.Deadline.Compare(other.Deadline), bytes.Compare(q.timelessHash, other.timelessHash))
+	return cmp.Or(cmp.Compare(q.Deadline.UnixNano(), other.Deadline.UnixNano()), bytes.Compare(q.timelessHash, other.timelessHash))
 }
 
 // NewQueue returns the node's central trigger queue. limit is read on every Put. If it cannot be read, the
