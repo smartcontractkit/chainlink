@@ -31,6 +31,8 @@ import (
 // The queue, the protobuf conversion, the clocks and CompareDeadline are real. Only the capacity limit,
 // the metrics and the logger are test doubles.
 func TestQueue_SortedMatchesValidatorOrder(t *testing.T) {
+	t.Parallel()
+
 	const (
 		eventsPerTick = 593 // cron workflows firing on the same schedule
 		ticks         = 200
@@ -43,24 +45,22 @@ func TestQueue_SortedMatchesValidatorOrder(t *testing.T) {
 		// A fresh queue per tick. The limit fits the whole tick, so no event is dropped as queue full.
 		q := newTestCentralQueue(t, &fakeLimit{limit: eventsPerTick})
 
-		// Step 1: every goroutine waits on release, then all stamp their event at the same instant.
-		// Each event has its own workflow ID, so each has its own hash.
+		// Step 1: every goroutine waits until release is closed, then all stamp their event at the same
+		// instant. Each event has its own workflow ID, so each has its own hash.
 		events := make([]CoordinatedEvent, eventsPerTick)
-		var release, done sync.WaitGroup
-		release.Add(1)
+		release := make(chan struct{})
+		var done sync.WaitGroup
 		for i := range eventsPerTick {
-			done.Add(1)
-			go func() {
-				defer done.Done()
-				release.Wait()
+			done.Go(func() {
+				<-release
 				observed := time.Now() // the coordinator's clock is clockwork.NewRealClock()
 				e := centralEvent(fmt.Sprintf("wf-%d", i), 0, fmt.Sprintf("tick-%d", tick))
 				e.ObservedAt = observed
 				e.Deadline = observed.Add(queueTimeout) // as in the coordinator's enqueue function
 				events[i] = e
-			}()
+			})
 		}
-		release.Done()
+		close(release)
 		done.Wait()
 
 		// Step 2: the put order does not matter, Sorted orders the events again.
