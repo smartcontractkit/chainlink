@@ -707,6 +707,137 @@ func TestTriggerSubscriber_RegistrationCheck(t *testing.T) {
 	})
 }
 
+func TestTriggerSubscriber_RegistrationCheckHardening(t *testing.T) {
+	t.Parallel()
+
+	lggr := logger.Test(t)
+	capInfo, capDon, workflowDon := buildTwoTestDONs(t, 3, 1)
+	checker := capDon.Members[1]
+	workflowID2 := fmt.Sprintf("%064x", 2)
+	workflowID3 := fmt.Sprintf("%064x", 3)
+
+	newSubscriber := func(t *testing.T, maxBatchSize uint32) (remote.TriggerSubscriber, *remoteMocks.Dispatcher) {
+		dispatcher := remoteMocks.NewDispatcher(t)
+		dispatcher.On("Send", mock.Anything, mock.Anything).Return(nil).Maybe()
+		cfg := &commoncap.RemoteTriggerConfig{
+			RegistrationRefresh:     time.Hour,
+			MinResponsesToAggregate: 1,
+			MessageExpiry:           time.Minute,
+			MaxBatchSize:            maxBatchSize,
+		}
+		sub := remote.NewTriggerSubscriber(capInfo.ID, "method", dispatcher, limits.NewGateLimiter(false), lggr)
+		require.NoError(t, sub.SetConfig(cfg, capInfo, workflowDon.ID, capDon, aggregation.NewDefaultModeAggregator(1)))
+		require.NoError(t, sub.Start(t.Context()))
+		t.Cleanup(func() { require.NoError(t, sub.Close()) })
+		dispatcher.Calls = nil
+		return sub, dispatcher
+	}
+
+	checkMsg := func(workflowIDs, triggerIDs []string) *remotetypes.MessageBody {
+		return &remotetypes.MessageBody{
+			Sender:      checker[:],
+			Method:      remotetypes.MethodTriggerRegistrationCheck,
+			CallerDonId: workflowDon.ID,
+			Metadata: &remotetypes.MessageBody_TriggerEventMetadata{
+				TriggerEventMetadata: &remotetypes.TriggerEventMetadata{
+					WorkflowIds: workflowIDs,
+					TriggerIds:  triggerIDs,
+				},
+			},
+		}
+	}
+
+	type sentUnregister struct {
+		peer        p2ptypes.PeerID
+		workflowIDs []string
+		triggerIDs  []string
+	}
+	unregistersSent := func(dispatcher *remoteMocks.Dispatcher) []sentUnregister {
+		var sent []sentUnregister
+		for _, call := range dispatcher.Calls {
+			msg := call.Arguments.Get(1).(*remotetypes.MessageBody)
+			if msg.Method != remotetypes.MethodUnregisterTrigger {
+				continue
+			}
+			meta := msg.GetTriggerEventMetadata()
+			sent = append(sent, sentUnregister{
+				peer:        call.Arguments.Get(0).(p2ptypes.PeerID),
+				workflowIDs: meta.WorkflowIds,
+				triggerIDs:  meta.TriggerIds,
+			})
+		}
+		return sent
+	}
+
+	t.Run("one batched unregister is sent only to the checking peer", func(t *testing.T) {
+		t.Parallel()
+		sub, dispatcher := newSubscriber(t, 10)
+
+		sub.Receive(t.Context(), checkMsg([]string{workflowID1, workflowID2}, []string{"triggerA", "triggerB"}))
+
+		require.Equal(t, []sentUnregister{
+			{peer: checker, workflowIDs: []string{workflowID1, workflowID2}, triggerIDs: []string{"triggerA", "triggerB"}},
+		}, unregistersSent(dispatcher))
+	})
+
+	t.Run("invalid identifiers are dropped", func(t *testing.T) {
+		t.Parallel()
+		sub, dispatcher := newSubscriber(t, 10)
+
+		sub.Receive(t.Context(), checkMsg(
+			[]string{"", "not-hex", workflowID1, workflowID1},
+			[]string{"", "triggerA", "", "trigger\x00A"},
+		))
+
+		require.Empty(t, unregistersSent(dispatcher))
+	})
+
+	t.Run("duplicate pairs produce one unregister", func(t *testing.T) {
+		t.Parallel()
+		sub, dispatcher := newSubscriber(t, 10)
+
+		sub.Receive(t.Context(), checkMsg(
+			[]string{workflowID1, workflowID1, workflowID1},
+			[]string{"triggerA", "triggerA", "triggerA"},
+		))
+
+		require.Equal(t, []sentUnregister{
+			{peer: checker, workflowIDs: []string{workflowID1}, triggerIDs: []string{"triggerA"}},
+		}, unregistersSent(dispatcher))
+	})
+
+	t.Run("entries beyond MaxBatchSize are ignored", func(t *testing.T) {
+		t.Parallel()
+		sub, dispatcher := newSubscriber(t, 2)
+
+		sub.Receive(t.Context(), checkMsg(
+			[]string{workflowID1, workflowID2, workflowID3},
+			[]string{"triggerA", "triggerB", "triggerC"},
+		))
+
+		require.Equal(t, []sentUnregister{
+			{peer: checker, workflowIDs: []string{workflowID1, workflowID2}, triggerIDs: []string{"triggerA", "triggerB"}},
+		}, unregistersSent(dispatcher))
+	})
+
+	t.Run("registered pairs are not unregistered", func(t *testing.T) {
+		t.Parallel()
+		sub, dispatcher := newSubscriber(t, 10)
+		_, err := sub.RegisterTrigger(t.Context(), commoncap.TriggerRegistrationRequest{
+			TriggerID: "triggerA",
+			Metadata:  commoncap.RequestMetadata{WorkflowID: workflowID1},
+		})
+		require.NoError(t, err)
+		dispatcher.Calls = nil
+
+		sub.Receive(t.Context(), checkMsg([]string{workflowID1, workflowID2}, []string{"triggerA", "triggerB"}))
+
+		require.Equal(t, []sentUnregister{
+			{peer: checker, workflowIDs: []string{workflowID2}, triggerIDs: []string{"triggerB"}},
+		}, unregistersSent(dispatcher))
+	})
+}
+
 func newTriggerSubscriberForTest(
 	t *testing.T,
 	capDonMembers int,
