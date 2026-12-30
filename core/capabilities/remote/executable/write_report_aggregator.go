@@ -26,6 +26,7 @@ import (
 	p2ptypes "github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/p2p/types"
 	"github.com/smartcontractkit/chainlink/v2/core/capabilities/remote/types"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocrcommon"
+	wftypes "github.com/smartcontractkit/chainlink/v2/core/services/workflows/types"
 )
 
 // writeReportSignatureAggregator builds WriteReport payloads from the signatures of all
@@ -225,9 +226,15 @@ func (a *writeReportAccumulator) checkReportHeader(report *sdk.ReportResponse) {
 			"reportDonID", md.DONID)
 		return
 	}
-	if md.DONConfigVersion != a.callingDon.ConfigVersion {
-		a.useFallback("config_version_mismatch", "report DON config version does not match calling DON config version, signer set cannot be verified",
-			"reportDonConfigVersion", md.DONConfigVersion, "callingDonConfigVersion", a.callingDon.ConfigVersion)
+	// Workflow engines pin the report DON config version to PinnedWorkflowDonConfigVersion
+	// (1) regardless of the DON's on-chain configCount, so a report carries the pinned value
+	// while callingDon.ConfigVersion is the live on-chain count. They only match on a DON
+	// that has never been reconfigured, so accepting the pinned value avoids falling back to
+	// an unverified payload on every quorum.
+	if md.DONConfigVersion != a.callingDon.ConfigVersion && md.DONConfigVersion != wftypes.PinnedWorkflowDonConfigVersion {
+		a.useFallback("config_version_mismatch", "report DON config version is neither the calling DON config version nor the pinned workflow DON config version, signer set cannot be verified",
+			"reportDonConfigVersion", md.DONConfigVersion, "callingDonConfigVersion", a.callingDon.ConfigVersion,
+			"pinnedWorkflowDonConfigVersion", wftypes.PinnedWorkflowDonConfigVersion)
 	}
 }
 

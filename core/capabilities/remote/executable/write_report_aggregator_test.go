@@ -357,6 +357,22 @@ func TestWriteReportSignatureAggregator(t *testing.T) {
 				require.Equal(t, latest, requireReady(t, acc))
 			})
 
+			t.Run("aggregates signatures when report carries the pinned workflow DON config version", func(t *testing.T) {
+				t.Parallel()
+				acc := fx.newAccumulator(t)
+
+				// The workflow engine pins DONConfigVersion to 1 while the calling DON's
+				// on-chain config version is higher, as on any reconfigured workflow DON.
+				require.NotEqual(t, uint32(1), wrDonConfigVersion)
+				pinnedReport := newRawReport(t, wrDonID, 1)
+				require.NoError(t, acc.Add(fx.peers[0], fx.newPayload(t, pinnedReport, fx.sigsFrom(t, pinnedReport, 0, 1))))
+				require.NoError(t, acc.Add(fx.peers[1], fx.newPayload(t, pinnedReport, fx.sigsFrom(t, pinnedReport, 2, 3))))
+
+				sigs := fx.decodeSigs(t, requireReady(t, acc))
+				require.Equal(t, []uint32{0, 1}, signerIDs(sigs))
+				fx.requireAllValid(t, pinnedReport, sigs)
+			})
+
 			t.Run("falls back to latest payload when calling DON signers are unknown", func(t *testing.T) {
 				t.Parallel()
 				acc := fx.newAccumulatorWithSigners(t, map[uint32][]ocrtypes.OnchainPublicKey{})
