@@ -95,6 +95,10 @@ func NewDataSourceV2(pr pipeline.Runner, jb job.Job, spec pipeline.Spec, lggr lo
 }
 
 func NewInMemoryDataSource(pr pipeline.Runner, jb job.Job, spec pipeline.Spec, lggr logger.Logger) median.DataSource {
+	// Mark the spec as in-memory so the pipeline runner excludes its bridge tasks
+	// from the persisted bridge response cache. These specs have no pipeline_specs
+	// row, so a cache write would violate bridge_last_value_spec_id_fkey.
+	spec.InMemory = true
 	return &inMemoryDataSource{
 		pipelineRunner: pr,
 		jb:             jb,
