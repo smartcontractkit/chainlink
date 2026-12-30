@@ -58,7 +58,7 @@ plugins:
 
   evm:
     - moduleURI: "github.com/smartcontractkit/chainlink-evm"
-      gitRef: "v0.3.4-0.20261218192025-8bbfd4c929ae"
+      gitRef: "v0.3.4-0.20261225105128-805566fa5790"
       installPath: "./pkg/cmd/chainlink-evm"
 
   capability-cron:
