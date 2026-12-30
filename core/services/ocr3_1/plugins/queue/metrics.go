@@ -3,11 +3,14 @@ package queue
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+
+	"github.com/smartcontractkit/libocr/commontypes"
 
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 )
@@ -36,6 +39,13 @@ const (
 	dropPrunedQueued    = "pruned_queued"    // dropped from the queued events to fit the state limits
 )
 
+// Why this node rejected another node's observation, for the rejected observations metric. The log line has the full
+// error.
+const (
+	rejectUnsorted = "unsorted" // the events were not in CompareDeadline order
+	rejectInvalid  = "invalid"  // any other check failed
+)
+
 // pluginMetrics are the consensus queue plugin's own instruments. They carry the plugin's config digest, and for the
 // depth the org of the workflows, but never a workflow.
 type pluginMetrics struct {
@@ -53,6 +63,9 @@ type pluginMetrics struct {
 	queueDepth        metric.Int64Gauge     // events in the queue, by org
 	observedDepth     metric.Int64Gauge     // events waiting for enough votes to reach consensus
 	stateBytes        metric.Int64Gauge     // bytes in each KV value written by a state transition
+
+	rejectedObservations metric.Int64Counter   // observations from other nodes that this node rejected, by reason and sender
+	quorumMargin         metric.Int64Histogram // valid observations in each state transition beyond the 2F+1 needed
 
 	mu        sync.Mutex
 	depthOrgs map[string]struct{} // the orgs a depth was reported for, so that it is reported again as zero when it empties
@@ -97,6 +110,16 @@ func newPluginMetrics(meter metric.Meter, configDigest string) (*pluginMetrics, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create consensus queue inline bytes histogram: %w", err)
 	}
+	m.rejectedObservations, err = meter.Int64Counter(MetricPrefix+"_observations_rejected_total", metric.WithUnit("{observation}"),
+		metric.WithDescription("Observations from other nodes that this node rejected, by reason and sender oracle ID"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create consensus queue rejected observations counter: %w", err)
+	}
+	m.quorumMargin, err = meter.Int64Histogram(MetricPrefix+"_quorum_margin", metric.WithUnit("{observation}"),
+		metric.WithDescription("Valid observations in each state transition beyond the 2F+1 a round needs. 0 means the round only just reached quorum"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create consensus queue quorum margin histogram: %w", err)
+	}
 	return m, nil
 }
 
@@ -128,6 +151,16 @@ func (m *pluginMetrics) recordInlined(ctx context.Context, events, bytes int) {
 	if bytes > 0 {
 		m.inlinedBytes.Record(ctx, int64(bytes), m.attrs())
 	}
+}
+
+// recordRejectedObservation records an observation from another node that this node rejected.
+func (m *pluginMetrics) recordRejectedObservation(ctx context.Context, reason string, sender commontypes.OracleID) {
+	m.rejectedObservations.Add(ctx, 1, m.attrs(attribute.String("reason", reason), attribute.String("sender", strconv.Itoa(int(sender)))))
+}
+
+// recordQuorumMargin records how many valid observations a state transition had beyond the 2F+1 it needed.
+func (m *pluginMetrics) recordQuorumMargin(ctx context.Context, observations, f int) {
+	m.quorumMargin.Record(ctx, int64(observations-(2*f+1)), m.attrs())
 }
 
 // transition is what a state transition did to the state, and what it left.
@@ -204,6 +237,12 @@ func MetricViews() []sdkmetric.View {
 			sdkmetric.Instrument{Name: MetricPrefix + "_inline_bytes"},
 			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
 				Boundaries: []float64{0, 128, 256, 512, 1024},
+			}},
+		),
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Name: MetricPrefix + "_quorum_margin"},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
+				Boundaries: []float64{0, 1, 2, 3, 5, 10},
 			}},
 		),
 	}
