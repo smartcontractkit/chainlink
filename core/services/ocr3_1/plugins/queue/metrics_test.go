@@ -12,9 +12,11 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/smartcontractkit/libocr/commontypes"
 	ocrtypes "github.com/smartcontractkit/libocr/offchainreporting2plus/types"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities"
+	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/pb"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink/v2/core/platform"
 	"github.com/smartcontractkit/chainlink/v2/core/services/ocr3_1/plugins/queue/queuepb"
@@ -319,4 +321,57 @@ func TestPluginMetrics_ObservationsAreCounted(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, obs.Events, 4)
 	assert.Equal(t, int64(4), total(t, reader, "observed_events_total", nil))
+}
+
+// A rejected observation is counted by reason and by the oracle that sent it. A valid one is not counted.
+func TestPluginMetrics_RejectedObservations(t *testing.T) {
+	t.Parallel()
+
+	c, blobs, obs := observeN(t, 3)
+	m, reader := readerMetrics(t)
+	c.metrics = m
+	validateFrom := func(sender commontypes.OracleID, o *pb.ConsensusQueueObservation) error {
+		raw, err := proto.Marshal(o)
+		require.NoError(t, err)
+		return c.ValidateObservation(t.Context(), 1, ocrtypes.AttributedQuery{}, ocrtypes.AttributedObservation{Observer: sender, Observation: raw}, memKV{}, blobs)
+	}
+
+	require.NoError(t, validateFrom(1, obs))
+	assert.Zero(t, total(t, reader, "observations_rejected_total", nil), "a valid observation is not counted")
+
+	unsorted := proto.CloneOf(obs)
+	unsorted.Events[0], unsorted.Events[1] = unsorted.Events[1], unsorted.Events[0]
+	require.ErrorIs(t, validateFrom(3, unsorted), errEventsNotSorted)
+	require.ErrorIs(t, validateFrom(3, unsorted), errEventsNotSorted)
+
+	noExpiration := proto.CloneOf(obs)
+	noExpiration.Expiration = nil
+	require.Error(t, validateFrom(2, noExpiration))
+
+	assert.Equal(t, int64(2), total(t, reader, "observations_rejected_total", map[string]string{"reason": rejectUnsorted, "sender": "3"}))
+	assert.Equal(t, int64(1), total(t, reader, "observations_rejected_total", map[string]string{"reason": rejectInvalid, "sender": "2"}))
+	assert.Equal(t, int64(3), total(t, reader, "observations_rejected_total", map[string]string{"configDigest": "digest-1"}))
+}
+
+// Each state transition records how many valid observations it had beyond the 2F+1 it needed.
+func TestPluginMetrics_QuorumMargin(t *testing.T) {
+	t.Parallel()
+
+	c := newSTPlugin(t) // N=4, F=1, so 3 observations reach quorum
+	m, reader := readerMetrics(t)
+	c.metrics = m
+	kv := memKV{}
+	opts := nodeOpts{capacity: 0, wfCaps: map[string]uint32{testWF: 0}, expiration: 100}
+
+	require.NoError(t, stateTransition(t, c, kv, ao(t, 0, nodeObs(t, opts)), ao(t, 1, nodeObs(t, opts)), ao(t, 2, nodeObs(t, opts))))
+	require.NoError(t, stateTransition(t, c, kv, ao(t, 0, nodeObs(t, opts)), ao(t, 1, nodeObs(t, opts)), ao(t, 2, nodeObs(t, opts)), ao(t, 3, nodeObs(t, opts))))
+
+	hist, ok := collectMetric(t, reader, "quorum_margin").(metricdata.Histogram[int64])
+	require.True(t, ok)
+	require.Len(t, hist.DataPoints, 1)
+	assert.Equal(t, uint64(2), hist.DataPoints[0].Count, "one per state transition")
+	assert.Equal(t, int64(0+1), hist.DataPoints[0].Sum, "the first only just reached quorum, the second had one more")
+	minMargin, ok := hist.DataPoints[0].Min.Value()
+	require.True(t, ok)
+	assert.Equal(t, int64(0), minMargin)
 }

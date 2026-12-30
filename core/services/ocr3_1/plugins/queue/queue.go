@@ -629,7 +629,26 @@ func (c *consensusQueuePlugin) broadcastObservationBlobs(
 	return !limited, nil
 }
 
+// errEventsNotSorted rejects an observation whose events are not in CompareDeadline order.
+var errEventsNotSorted = errors.New("events must be sorted")
+
+// ValidateObservation checks another node's observation, and counts it when it is rejected.
 func (c *consensusQueuePlugin) ValidateObservation(
+	ctx context.Context, seqNr uint64, aq ocrtypes.AttributedQuery, ao ocrtypes.AttributedObservation,
+	kvReader ocr3_1types.KeyValueStateReader, blobFetcher ocr3_1types.BlobFetcher,
+) error {
+	err := c.validateObservation(ctx, seqNr, aq, ao, kvReader, blobFetcher)
+	if err != nil {
+		reason := rejectInvalid
+		if errors.Is(err, errEventsNotSorted) {
+			reason = rejectUnsorted
+		}
+		c.metrics.recordRejectedObservation(ctx, reason, ao.Observer)
+	}
+	return err
+}
+
+func (c *consensusQueuePlugin) validateObservation(
 	ctx context.Context, _ uint64, _ ocrtypes.AttributedQuery, ao ocrtypes.AttributedObservation,
 	kvReader ocr3_1types.KeyValueStateReader, blobFetcher ocr3_1types.BlobFetcher,
 ) error {
@@ -744,7 +763,7 @@ func (c *consensusQueuePlugin) ValidateObservation(
 
 	// wait to do this since we depend on every event being valid
 	if !slices.IsSortedFunc(obs.Events, (*pb.ConsensusQueueEvent).CompareDeadline) {
-		return errors.New("events must be sorted")
+		return errEventsNotSorted
 	}
 
 	return nil
@@ -904,6 +923,7 @@ func (c *consensusQueuePlugin) StateTransition(
 		return nil, err
 	}
 	c.recordTransition(ctx, &state, writer, admitted)
+	c.metrics.recordQuorumMargin(ctx, len(aos), c.onchainCfg.F)
 
 	// no report to return, executions start when committed
 	return nil, nil
