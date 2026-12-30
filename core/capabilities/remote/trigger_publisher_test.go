@@ -1252,6 +1252,123 @@ func TestTriggerPublisher_UnregisterRequiresQuorum(t *testing.T) {
 	require.Equal(t, "triggerA", waitForUnregister(t, underlying.unregisterCalled))
 }
 
+func TestTriggerPublisher_BatchedUnregister(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	lggr := logger.Test(t)
+	capabilityDONID, workflowDONID := uint32(1), uint32(2)
+	capInfo := commoncap.CapabilityInfo{
+		ID:             capID,
+		CapabilityType: commoncap.CapabilityTypeTrigger,
+		Description:    "Remote Trigger",
+	}
+
+	peers := make([]p2ptypes.PeerID, 4)
+	require.NoError(t, peers[0].UnmarshalText([]byte(peerID1)))
+	require.NoError(t, peers[1].UnmarshalText([]byte(peerID2)))
+	require.NoError(t, peers[2].UnmarshalText([]byte(peerID3)))
+	require.NoError(t, peers[3].UnmarshalText([]byte("12D3KooWMoejJznyDuEk5aX6GvbjaG12UzeornPCBNzMRqdwrFJw")))
+	workflowPeers := peers[1:]
+
+	capDonInfo := commoncap.DON{ID: capabilityDONID, Members: []p2ptypes.PeerID{peers[0]}}
+	workflowDONs := map[uint32]commoncap.DON{
+		workflowDONID: {ID: workflowDONID, Members: workflowPeers, F: 1},
+	}
+	config := &commoncap.RemoteTriggerConfig{
+		RegistrationRefresh:     100 * time.Millisecond,
+		RegistrationExpiry:      100 * time.Second,
+		MinResponsesToAggregate: 1,
+		MessageExpiry:           100 * time.Second,
+		MaxBatchSize:            2,
+		BatchCollectionPeriod:   time.Second,
+	}
+
+	newRegisteredPublisher := func(t *testing.T) (remote.TriggerPublisher, *multiTrigger) {
+		dispatcher := mocks.NewDispatcher(t)
+		bothRegistered := make(chan struct{}, 1)
+		dispatcher.On("Send", mock.Anything, mock.MatchedBy(func(m *remotetypes.MessageBody) bool {
+			return m.Method == remotetypes.MethodTriggerRegistrationCheck
+		})).Run(func(args mock.Arguments) {
+			if len(args.Get(1).(*remotetypes.MessageBody).GetTriggerEventMetadata().TriggerIds) == 2 {
+				select {
+				case bothRegistered <- struct{}{}:
+				default:
+				}
+			}
+		}).Return(nil).Maybe()
+
+		underlying := newMultiTrigger(capInfo)
+		underlying.unregisterCalled = make(chan string, 4)
+		publisher := remote.NewTriggerPublisher(capInfo.ID, "", dispatcher, lggr)
+		require.NoError(t, publisher.SetConfig(config, underlying, capDonInfo, workflowDONs))
+		servicetest.Run(t, publisher)
+
+		for _, triggerID := range []string{"triggerA", "triggerB"} {
+			for _, p := range workflowPeers {
+				publisher.Receive(ctx, newRegisterTriggerMessageWithTriggerID(t, workflowDONID, p, triggerID))
+			}
+		}
+		select {
+		case <-bothRegistered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for both registrations")
+		}
+		return publisher, underlying
+	}
+
+	unregMsg := func(sender p2ptypes.PeerID, workflowIDs, triggerIDs []string) *remotetypes.MessageBody {
+		return &remotetypes.MessageBody{
+			Sender:      sender[:],
+			Method:      remotetypes.MethodUnregisterTrigger,
+			CallerDonId: workflowDONID,
+			Metadata: &remotetypes.MessageBody_TriggerEventMetadata{
+				TriggerEventMetadata: &remotetypes.TriggerEventMetadata{
+					WorkflowIds: workflowIDs,
+					TriggerIds:  triggerIDs,
+				},
+			},
+		}
+	}
+
+	t.Run("unregisters every entry once quorum is reached", func(t *testing.T) {
+		t.Parallel()
+		publisher, underlying := newRegisteredPublisher(t)
+
+		for _, p := range workflowPeers[:2] {
+			publisher.Receive(ctx, unregMsg(p, []string{workflowID1, workflowID1}, []string{"triggerA", "triggerB"}))
+		}
+		require.Empty(t, underlying.unregisterCalled)
+
+		publisher.Receive(ctx, unregMsg(workflowPeers[2], []string{workflowID1, workflowID1}, []string{"triggerA", "triggerB"}))
+		require.ElementsMatch(t, []string{"triggerA", "triggerB"},
+			[]string{waitForUnregister(t, underlying.unregisterCalled), waitForUnregister(t, underlying.unregisterCalled)})
+	})
+
+	t.Run("invalid entries are skipped and valid ones processed", func(t *testing.T) {
+		t.Parallel()
+		publisher, underlying := newRegisteredPublisher(t)
+
+		for _, p := range workflowPeers {
+			publisher.Receive(ctx, unregMsg(p, []string{"not-hex", workflowID1}, []string{"triggerA", "triggerB"}))
+		}
+		require.Equal(t, "triggerB", waitForUnregister(t, underlying.unregisterCalled))
+		require.Empty(t, underlying.unregisterCalled)
+	})
+
+	t.Run("batch larger than MaxBatchSize is rejected", func(t *testing.T) {
+		t.Parallel()
+		publisher, underlying := newRegisteredPublisher(t)
+
+		for _, p := range workflowPeers {
+			publisher.Receive(ctx, unregMsg(p,
+				[]string{workflowID1, workflowID1, workflowID1},
+				[]string{"triggerA", "triggerB", "triggerC"}))
+		}
+		require.Empty(t, underlying.unregisterCalled)
+	})
+}
+
 func TestTriggerPublisher_UnregisterInvalidMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -1286,7 +1403,7 @@ func TestTriggerPublisher_UnregisterInvalidMetadata(t *testing.T) {
 			},
 		},
 		{
-			name: "multiple workflow IDs",
+			name: "mismatched workflow and trigger ID lengths",
 			meta: &remotetypes.MessageBody_TriggerEventMetadata{
 				TriggerEventMetadata: &remotetypes.TriggerEventMetadata{
 					WorkflowIds: []string{workflowID1, workflowID1},

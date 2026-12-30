@@ -470,9 +470,10 @@ func (p *triggerPublisher) Receive(ctx context.Context, msg *types.MessageBody) 
 			p.lggr.Errorw("received unregister with nil metadata", "sender", sender)
 			return
 		}
-		if len(meta.WorkflowIds) != 1 || len(meta.TriggerIds) != 1 {
+		maxEntries := min(int(cfg.remoteConfig.MaxBatchSize), maxBatchedWorkflowIDs)
+		if len(meta.WorkflowIds) == 0 || len(meta.WorkflowIds) != len(meta.TriggerIds) || len(meta.WorkflowIds) > maxEntries {
 			p.lggr.Errorw("received unregister with unexpected metadata sizes",
-				"sender", sender, "workflowIdsLen", len(meta.WorkflowIds), "triggerIdsLen", len(meta.TriggerIds))
+				"sender", sender, "workflowIdsLen", len(meta.WorkflowIds), "triggerIdsLen", len(meta.TriggerIds), "maxEntries", maxEntries)
 			return
 		}
 		callerDon, ok := cfg.workflowDONs[msg.CallerDonId]
@@ -484,64 +485,75 @@ func (p *triggerPublisher) Receive(ctx context.Context, msg *types.MessageBody) 
 			p.lggr.Errorw("unregister sender not a member of its workflow DON", "callerDonId", msg.CallerDonId, "sender", sender)
 			return
 		}
-
-		key := registrationKey{
-			callerDonID: msg.CallerDonId,
-			workflowID:  meta.WorkflowIds[0],
-			triggerID:   meta.TriggerIds[0],
-		}
-
-		p.mu.Lock()
-		reg, exists := p.registrations[key]
-		// Once releasing, CloseAndUnregister owns unregistering everything left.
-		if !exists || p.releasing {
-			p.mu.Unlock()
-			return
-		}
-		nowMs := time.Now().UnixMilli()
-		minRequired := uint32(2*callerDon.F + 1)
-		p.unregisterCache.Insert(key, sender, nowMs, nil)
-		ready, _ := p.unregisterCache.Ready(key, minRequired, nowMs-cfg.remoteConfig.RegistrationExpiry.Milliseconds(), true)
-		if !ready {
-			peersReceived := len(p.unregisterCache.Peers(key))
-			if p.unregisterCache.WasReady(key) {
-				p.mu.Unlock()
-				p.lggr.Debugw("unregister quorum already met; ignoring duplicate message",
-					"workflowID", key.workflowID, "triggerID", key.triggerID, "sender", sender,
-					"peersReceived", peersReceived, "minRequired", minRequired)
-			} else {
-				p.mu.Unlock()
-				p.lggr.Debugw("unregister quorum not reached yet",
-					"workflowID", key.workflowID, "triggerID", key.triggerID, "sender", sender,
-					"peersReceived", peersReceived, "minRequired", minRequired)
+		for i, workflowID := range meta.WorkflowIds {
+			key := registrationKey{
+				callerDonID: msg.CallerDonId,
+				workflowID:  workflowID,
+				triggerID:   meta.TriggerIds[i],
 			}
-			return
-		}
-		p.lggr.Debugw("unregister trigger", "workflowID", key.workflowID, "triggerID", key.triggerID,
-			"callerDonId", msg.CallerDonId, "minRequired", minRequired, "sender", sender)
-		delete(p.registrations, key)
-		p.pendingUnregs[key] = reg // retried by CloseAndUnregister if this call fails
-		p.inflightUnregs.Add(1)
-		p.unregisterCache.Delete(key)
-		p.messageCache.Delete(key)
-		p.mu.Unlock()
+			if !validation.IsValidID(key.triggerID) {
+				p.lggr.Errorw("received unregister with invalid trigger ID", "triggerID", SanitizeLogString(key.triggerID), "sender", sender)
+				continue
+			}
+			if err := validation.ValidateWorkflowOrExecutionID(key.workflowID); err != nil {
+				p.lggr.Errorw("received unregister with invalid workflow ID", "workflowID", SanitizeLogString(key.workflowID), "sender", sender, "err", err)
+				continue
+			}
 
-		unregisterCtx, cancel := p.stopCh.NewCtx()
-		err = p.cfg.Load().underlying.UnregisterTrigger(unregisterCtx, reg.request)
-		p.mu.Lock()
-		if err == nil {
-			delete(p.pendingUnregs, key)
+			p.mu.Lock()
+			reg, exists := p.registrations[key]
+			// Once releasing, CloseAndUnregister owns unregistering everything left.
+			if !exists || p.releasing {
+				p.mu.Unlock()
+				continue
+			}
+			nowMs := time.Now().UnixMilli()
+			minRequired := uint32(2*callerDon.F + 1)
+			p.unregisterCache.Insert(key, sender, nowMs, nil)
+			ready, _ := p.unregisterCache.Ready(key, minRequired, nowMs-cfg.remoteConfig.RegistrationExpiry.Milliseconds(), true)
+			if !ready {
+				peersReceived := len(p.unregisterCache.Peers(key))
+				if p.unregisterCache.WasReady(key) {
+					p.mu.Unlock()
+					p.lggr.Debugw("unregister quorum already met; ignoring duplicate message",
+						"workflowID", key.workflowID, "triggerID", key.triggerID, "sender", sender,
+						"peersReceived", peersReceived, "minRequired", minRequired)
+				} else {
+					p.mu.Unlock()
+					p.lggr.Debugw("unregister quorum not reached yet",
+						"workflowID", key.workflowID, "triggerID", key.triggerID, "sender", sender,
+						"peersReceived", peersReceived, "minRequired", minRequired)
+				}
+				continue
+			}
+			p.lggr.Debugw("unregister trigger", "workflowID", key.workflowID, "triggerID", key.triggerID,
+				"callerDonId", msg.CallerDonId, "minRequired", minRequired, "sender", sender)
+			delete(p.registrations, key)
+			p.pendingUnregs[key] = reg // retried by CloseAndUnregister if this call fails
+			p.inflightUnregs.Add(1)
+			p.unregisterCache.Delete(key)
+			p.messageCache.Delete(key)
+			p.mu.Unlock()
+
+			unregisterCtx, cancel := p.stopCh.NewCtx()
+			err := p.cfg.Load().underlying.UnregisterTrigger(unregisterCtx, reg.request)
+			cancel()
+			p.mu.Lock()
+			if err == nil {
+				delete(p.pendingUnregs, key)
+			}
+			p.mu.Unlock()
+			p.inflightUnregs.Done()
+			if err != nil {
+				unregisterOutcome = "error"
+				p.lggr.Errorw("failed to unregister trigger on underlying", "workflowID", key.workflowID, "triggerID", key.triggerID, "err", err)
+				continue
+			}
+			if unregisterOutcome != "error" {
+				unregisterOutcome = "success"
+			}
+			p.lggr.Infow("unregistered trigger", "workflowID", key.workflowID, "triggerID", key.triggerID)
 		}
-		p.mu.Unlock()
-		p.inflightUnregs.Done()
-		if err != nil {
-			unregisterOutcome = "error"
-			p.lggr.Errorw("failed to unregister trigger on underlying", "workflowID", key.workflowID, "triggerID", key.triggerID, "err", err)
-		} else {
-			unregisterOutcome = "success"
-		}
-		cancel()
-		p.lggr.Infow("unregistered trigger", "workflowID", key.workflowID, "triggerID", key.triggerID)
 	case types.MethodTriggerEvent:
 		p.lggr.Errorw("trigger request failed with error",
 			"method", SanitizeLogString(msg.Method), "sender", sender, "errorMsg", SanitizeLogString(msg.ErrorMsg))
@@ -749,7 +761,7 @@ func (p *triggerPublisher) sendRegistrationChecks() {
 		"nWorkflowDONs", len(grouped))
 
 	for callerDonID, keys := range grouped {
-		chunkSize := int(cfg.remoteConfig.MaxBatchSize)
+		chunkSize := min(int(cfg.remoteConfig.MaxBatchSize), maxBatchedWorkflowIDs)
 
 		don, ok := cfg.workflowDONs[callerDonID]
 		if !ok {
