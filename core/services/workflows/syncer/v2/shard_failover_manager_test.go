@@ -752,6 +752,73 @@ func TestShardFailoverManager_CachedEventOnStatusUpdate(t *testing.T) {
 	}
 }
 
+// TestShardFailoverManager_StatusUpdateAfterSwap covers a node that starts as
+// primary and becomes secondary while its engine keeps running. It must act on
+// the statuses of the new primary.
+func TestShardFailoverManager_StatusUpdateAfterSwap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		status       ringpb.ExecutionStatus
+		wantExecuted []string
+	}{
+		{name: "success drops the event", status: ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS},
+		{
+			name:         "system error replays the event",
+			status:       ringpb.ExecutionStatus_EXECUTION_STATUS_SYSTEM_ERROR,
+			wantExecuted: []string{"evt-1"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			myDON := makeDON(testMyDONID, 1, makePeerID(10), makePeerID(11), makePeerID(12), makePeerID(13))
+			otherDON := makeDON(testOtherDONID, 1, makePeerID(20), makePeerID(21), makePeerID(22), makePeerID(23))
+			resolver := &fakeShardResolver{shards: []uint32{myDON.ID, otherDON.ID}}
+			disp := newFakeDispatcher()
+			comm := sharding.NewShardFailoverCommunicator(disp, myDON.ID, logger.Test(t))
+			t.Cleanup(func() { assert.NoError(t, comm.Close()) })
+			engine := &recordingEngine{}
+			m := newAdmissionTestManager(t, engine, ShardFailoverManagerConfig{
+				ShardingEnabled: true,
+				ShardResolver:   resolver,
+				ShardDonLookup:  shardDonLookup(map[uint32]commoncap.DON{myDON.ID: myDON, otherDON.ID: otherDON}),
+				DonSubscriber:   &fakeDonSubscriber{don: myDON},
+				Failover:        FailoverConfig{ShardingFailoverGate: limits.NewGateLimiter(true), Communicator: comm},
+			})
+			require.NoError(t, m.wireFailover(t.Context()))
+			require.NoError(t, m.Admit(t.Context(), testCoordinatedEvent("evt-0")), "primary before the swap")
+
+			resolver.shards = []uint32{otherDON.ID, myDON.ID}
+			require.ErrorIs(t, m.Admit(t.Context(), testCoordinatedEvent("evt-1")), triggers.ErrAdmissionCached)
+
+			payload, err := proto.Marshal(&ringpb.ExecutionStatusUpdate{
+				WorkflowId:     m.cfg.WorkflowID,
+				ExecutionId:    "exec-1",
+				TriggerEventId: "evt-1",
+				Status:         tc.status,
+				PrimaryDonId:   otherDON.ID,
+			})
+			require.NoError(t, err)
+			for _, peer := range otherDON.Members[:3] {
+				require.NoError(t, disp.Send(peer, &remotetypes.MessageBody{
+					CapabilityId:     sharding.ShardExecutionStatusUpdateCapabilityID,
+					Method:           remotetypes.MethodExecutionStatusUpdate,
+					CapabilityMethod: remotetypes.MethodExecutionStatusUpdate,
+					CapabilityDonId:  myDON.ID,
+					CallerDonId:      otherDON.ID,
+					Payload:          payload,
+				}))
+			}
+			m.replayWG.Wait()
+
+			assert.Equal(t, tc.wantExecuted, engine.executedIDs(), "events delivered to the engine")
+			assert.Empty(t, m.cacheIDs(), "events left in the cache")
+		})
+	}
+}
+
 // --- automatic failover (CRE-SHARD-M5-3) test doubles ---
 
 type fakeGateLimiter struct {
