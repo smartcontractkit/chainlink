@@ -1117,6 +1117,43 @@ func TestWorkflowRegistry_ValidateFetchConfig(t *testing.T) {
 	}
 }
 
+func TestWorkflowRegistry_ValidateWasmtimeCache(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		cache   WasmtimeCache
+		wantErr string
+	}{
+		{name: "unset"},
+		{name: "empty dir", cache: WasmtimeCache{Dir: new("")}},
+		{name: "absolute dir", cache: WasmtimeCache{Dir: new("/cache"), SizeLimit: new(utils.FileSize(1))}},
+		{name: "relative dir", cache: WasmtimeCache{Dir: new("cache")}, wantErr: "WasmtimeCache.Dir"},
+		{name: "zero limit", cache: WasmtimeCache{SizeLimit: new(utils.FileSize(0))}, wantErr: "WasmtimeCache.SizeLimit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := WorkflowRegistry{WasmtimeCache: tt.cache}
+			err := r.ValidateConfig()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+// Older nodes reject the table even when it is empty.
+func TestWorkflowRegistry_UnsetWasmtimeCacheIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	b, err := toml.Marshal(WorkflowRegistry{})
+	require.NoError(t, err)
+	require.NotContains(t, string(b), "WasmtimeCache")
+}
+
 func TestValidateOIDCCIDRLists(t *testing.T) {
 	t.Parallel()
 	list := func(v ...string) *[]netip.Prefix {

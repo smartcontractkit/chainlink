@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -2624,6 +2625,20 @@ func (m *ModuleCache) setFrom(f *ModuleCache) {
 	}
 }
 
+type WasmtimeCache struct {
+	Dir       *string
+	SizeLimit *utils.FileSize
+}
+
+func (w *WasmtimeCache) setFrom(f *WasmtimeCache) {
+	if f.Dir != nil {
+		w.Dir = f.Dir
+	}
+	if f.SizeLimit != nil {
+		w.SizeLimit = f.SizeLimit
+	}
+}
+
 type WorkflowRegistry struct {
 	Address                 *string
 	NetworkID               *string
@@ -2638,6 +2653,7 @@ type WorkflowRegistry struct {
 	FetchAllowedHosts       *[]string
 	WorkflowStorage         WorkflowStorage
 	ModuleCache             ModuleCache
+	WasmtimeCache           WasmtimeCache              `toml:",omitempty"`
 	AdditionalSourcesConfig []AdditionalWorkflowSource `toml:"AdditionalSources"`
 }
 
@@ -2688,6 +2704,7 @@ func (r *WorkflowRegistry) setFrom(f *WorkflowRegistry) {
 
 	r.WorkflowStorage.setFrom(&f.WorkflowStorage)
 	r.ModuleCache.setFrom(&f.ModuleCache)
+	r.WasmtimeCache.setFrom(&f.WasmtimeCache)
 
 	if len(f.AdditionalSourcesConfig) > 0 {
 		r.AdditionalSourcesConfig = make([]AdditionalWorkflowSource, len(f.AdditionalSourcesConfig))
@@ -2719,6 +2736,14 @@ func (r *WorkflowRegistry) ValidateConfig() error {
 				return configutils.InvalidError{Name: fmt.Sprintf("FetchAllowedHosts[%d]", i), Value: h, Msg: "must be a bare hostname without scheme, port or path"}
 			}
 		}
+	}
+
+	if r.WasmtimeCache.Dir != nil && *r.WasmtimeCache.Dir != "" && !filepath.IsAbs(*r.WasmtimeCache.Dir) {
+		return configutils.InvalidError{Name: "WasmtimeCache.Dir", Value: *r.WasmtimeCache.Dir, Msg: "must be an absolute path"}
+	}
+
+	if r.WasmtimeCache.SizeLimit != nil && *r.WasmtimeCache.SizeLimit == 0 {
+		return configutils.InvalidError{Name: "WasmtimeCache.SizeLimit", Value: *r.WasmtimeCache.SizeLimit, Msg: "must be greater than 0"}
 	}
 
 	if len(r.AdditionalSourcesConfig) > MaxAdditionalSources {

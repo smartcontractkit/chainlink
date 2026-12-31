@@ -1653,6 +1653,30 @@ CacheDir = '' # Default
 ```
 CacheDir is the directory for serialised module binaries. Empty uses a temp directory.
 
+## Capabilities.WorkflowRegistry.WasmtimeCache
+```toml
+[Capabilities.WorkflowRegistry.WasmtimeCache]
+Dir = '' # Default
+SizeLimit = '12gb' # Default
+```
+
+
+### Dir
+```toml
+Dir = '' # Default
+```
+Dir is the absolute path where wasmtime keeps compiled workflows. Put it on a persistent volume to
+avoid recompiling them after a restart. Use a dedicated directory: wasmtime deletes any other files in it.
+It must not be inside ModuleCache.CacheDir, which is wiped on startup. Empty uses the wasmtime folder in
+the user cache dir ($XDG_CACHE_HOME or ~/.cache).
+
+### SizeLimit
+```toml
+SizeLimit = '12gb' # Default
+```
+SizeLimit is a soft limit. wasmtime checks it once per node run, when the first new workflow is compiled,
+and removes the least recently used entries if the cache is over it.
+
 ## Workflows
 ```toml
 [Workflows]

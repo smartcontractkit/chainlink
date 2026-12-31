@@ -470,6 +470,10 @@ IdleTimeout = '10m0s'
 MaxLoaded = 200
 CacheDir = ''
 
+[Capabilities.WorkflowRegistry.WasmtimeCache]
+Dir = ''
+SizeLimit = '12.00gb'
+
 [Capabilities.GatewayConnector]
 ChainIDForNodeKey = ''
 NodeAddress = ''

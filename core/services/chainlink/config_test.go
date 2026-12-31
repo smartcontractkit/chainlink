@@ -463,6 +463,10 @@ func TestConfig_Marshal(t *testing.T) {
 				MaxLoaded:          new(200),
 				CacheDir:           new(""),
 			},
+			WasmtimeCache: toml.WasmtimeCache{
+				Dir:       new(""),
+				SizeLimit: new(utils.FileSize(12 * utils.GB)),
+			},
 			AdditionalSourcesConfig: []toml.AdditionalWorkflowSource{
 				{
 					URL:        new("localhost:50051"),
