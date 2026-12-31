@@ -2624,6 +2624,20 @@ func (m *ModuleCache) setFrom(f *ModuleCache) {
 	}
 }
 
+type WasmtimeCache struct {
+	Dir       *string
+	SizeLimit *utils.FileSize
+}
+
+func (w *WasmtimeCache) setFrom(f *WasmtimeCache) {
+	if f.Dir != nil {
+		w.Dir = f.Dir
+	}
+	if f.SizeLimit != nil {
+		w.SizeLimit = f.SizeLimit
+	}
+}
+
 type WorkflowRegistry struct {
 	Address                 *string
 	NetworkID               *string
@@ -2638,6 +2652,7 @@ type WorkflowRegistry struct {
 	FetchAllowedHosts       *[]string
 	WorkflowStorage         WorkflowStorage
 	ModuleCache             ModuleCache
+	WasmtimeCache           WasmtimeCache
 	AdditionalSourcesConfig []AdditionalWorkflowSource `toml:"AdditionalSources"`
 }
 
@@ -2688,6 +2703,7 @@ func (r *WorkflowRegistry) setFrom(f *WorkflowRegistry) {
 
 	r.WorkflowStorage.setFrom(&f.WorkflowStorage)
 	r.ModuleCache.setFrom(&f.ModuleCache)
+	r.WasmtimeCache.setFrom(&f.WasmtimeCache)
 
 	if len(f.AdditionalSourcesConfig) > 0 {
 		r.AdditionalSourcesConfig = make([]AdditionalWorkflowSource, len(f.AdditionalSourcesConfig))

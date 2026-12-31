@@ -44,6 +44,7 @@ type CapabilitiesWorkflowRegistry interface {
 	FetchAllowedHosts() []string
 	WorkflowStorage() WorkflowStorage
 	ModuleCache() ModuleCache
+	WasmtimeCache() WasmtimeCache
 	AdditionalSources() []AdditionalWorkflowSource
 }
 
@@ -60,6 +61,11 @@ type ModuleCache interface {
 	IdleTimeout() time.Duration
 	MaxLoaded() int
 	CacheDir() string
+}
+
+type WasmtimeCache interface {
+	Dir() string
+	SizeLimit() utils.FileSize
 }
 
 // AdditionalWorkflowSource represents a single additional workflow metadata source

@@ -42,6 +42,11 @@ func (wfRegModuleCacheStub) IdleTimeout() time.Duration { return 10 * time.Minut
 func (wfRegModuleCacheStub) MaxLoaded() int             { return 200 }
 func (wfRegModuleCacheStub) CacheDir() string           { return "" }
 
+type wfRegWasmtimeCacheStub struct{}
+
+func (wfRegWasmtimeCacheStub) Dir() string               { return "" }
+func (wfRegWasmtimeCacheStub) SizeLimit() utils.FileSize { return 12 * utils.GB }
+
 func (w wfRegTestStub) Address() string                         { return w.addr }
 func (w wfRegTestStub) NetworkID() string                       { return "" }
 func (w wfRegTestStub) ChainID() string                         { return "" }
@@ -56,6 +61,7 @@ func (w wfRegTestStub) FetchMode() string                       { return w.fetch
 func (w wfRegTestStub) FetchAllowedHosts() []string             { return nil }
 func (w wfRegTestStub) WorkflowStorage() config.WorkflowStorage { return wfRegStorageStub{} }
 func (w wfRegTestStub) ModuleCache() config.ModuleCache         { return wfRegModuleCacheStub{} }
+func (w wfRegTestStub) WasmtimeCache() config.WasmtimeCache     { return wfRegWasmtimeCacheStub{} }
 func (w wfRegTestStub) AdditionalSources() []config.AdditionalWorkflowSource {
 	out := make([]config.AdditionalWorkflowSource, len(w.additionalURLs))
 	for i, u := range w.additionalURLs {

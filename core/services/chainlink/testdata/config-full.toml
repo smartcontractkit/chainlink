@@ -324,6 +324,10 @@ IdleTimeout = '10m0s'
 MaxLoaded = 200
 CacheDir = ''
 
+[Capabilities.WorkflowRegistry.WasmtimeCache]
+Dir = ''
+SizeLimit = '12.00gb'
+
 [[Capabilities.WorkflowRegistry.AdditionalSources]]
 URL = 'localhost:50051'
 TLSEnabled = true

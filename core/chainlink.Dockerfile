@@ -184,11 +184,6 @@ WORKDIR /home/${CHAINLINK_USER}
 ENV XDG_CACHE_HOME=/home/${CHAINLINK_USER}/.cache
 RUN mkdir -p ${XDG_CACHE_HOME}
 
-# wasmtime reads its compile cache limit from $XDG_CONFIG_HOME/wasmtime/config.toml. No --chmod here:
-# it would also apply to the created parent dirs and make the file unreadable for a non-root user.
-COPY --link tools/docker/wasmtime-config.toml /etc/chainlink/wasmtime/config.toml
-ENV XDG_CONFIG_HOME=/etc/chainlink
-
 # Set up env and dir for go coverage profiling https://go.dev/doc/build-cover#FAQ
 ARG GO_COVER_DIR="/var/tmp/go-coverage"
 ENV GOCOVERDIR=${GO_COVER_DIR}

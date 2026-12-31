@@ -332,6 +332,7 @@ type Config interface {
 	P2P() config.P2P
 	Sharding() config.Sharding
 	Metering() config.Metering
+	RootDir() string
 }
 
 // RelayerChainInterops is the minimal interface needed for relayer chain interops
@@ -975,8 +976,9 @@ func newWorkflowRegistrySyncerV2(
 		}
 	}
 
-	if lockErr := syncerV2.RemoveWasmtimeCleanupLock(); lockErr != nil {
-		lggr.Warnw("Failed to remove wasmtime cleanup lock", "err", lockErr)
+	wasmtimeCacheDir, wcErr := syncerV2.ConfigureWasmtimeCache(cfg.RootDir(), wfReg.WasmtimeCache())
+	if wcErr != nil {
+		lggr.Warnw("Failed to configure wasmtime cache, using the wasmtime defaults", "err", wcErr)
 	}
 
 	mc := wfReg.ModuleCache()
@@ -1001,7 +1003,7 @@ func newWorkflowRegistrySyncerV2(
 
 		lggr.Infow("Module cache disk monitor enabled", "cacheDir", fileStore.CacheDir())
 
-		wdm, wdmErr := syncerV2.NewWasmtimeCacheDiskMonitor(lggr, syncerV2.WorkflowModuleCacheDiskMonitorTickInterval)
+		wdm, wdmErr := syncerV2.NewWasmtimeCacheDiskMonitor(lggr, wasmtimeCacheDir, syncerV2.WorkflowModuleCacheDiskMonitorTickInterval)
 		if wdmErr != nil {
 			lggr.Warnw("Wasmtime cache disk monitor disabled", "err", wdmErr)
 		} else {

@@ -310,6 +310,22 @@ func (m *moduleCacheConfig) CacheDir() string {
 	return *m.c.CacheDir
 }
 
+func (c *capabilitiesWorkflowRegistry) WasmtimeCache() config.WasmtimeCache {
+	return &wasmtimeCacheConfig{c: c.c.WasmtimeCache}
+}
+
+type wasmtimeCacheConfig struct {
+	c toml.WasmtimeCache
+}
+
+func (w *wasmtimeCacheConfig) Dir() string {
+	return *w.c.Dir
+}
+
+func (w *wasmtimeCacheConfig) SizeLimit() utils.FileSize {
+	return *w.c.SizeLimit
+}
+
 type additionalWorkflowSource struct {
 	c toml.AdditionalWorkflowSource
 }

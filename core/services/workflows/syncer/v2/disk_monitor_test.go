@@ -13,19 +13,13 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/services/servicetest"
 )
 
-func TestWasmtimeCacheDiskMonitor_CountsOnlyWasmtimeDir(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "xdg"))
-
-	cacheDir, err := os.UserCacheDir()
-	require.NoError(t, err)
-	entryDir := filepath.Join(cacheDir, "wasmtime", "modules", "wasmtime-rev-1")
+func TestWasmtimeCacheDiskMonitor(t *testing.T) {
+	cacheDir := t.TempDir()
+	entryDir := filepath.Join(cacheDir, "modules", "wasmtime-rev-1")
 	require.NoError(t, os.MkdirAll(entryDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(entryDir, "entry"), make([]byte, 1234), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "other"), make([]byte, 10), 0o600))
 
-	dm, err := NewWasmtimeCacheDiskMonitor(logger.Test(t), 10*time.Millisecond)
+	dm, err := NewWasmtimeCacheDiskMonitor(logger.Test(t), cacheDir, 10*time.Millisecond)
 	require.NoError(t, err)
 	servicetest.Run(t, dm)
 

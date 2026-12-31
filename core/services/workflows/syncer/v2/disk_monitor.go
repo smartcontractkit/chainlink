@@ -1,9 +1,6 @@
 package v2
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/diskmonitor"
@@ -26,20 +23,15 @@ func NewWorkflowModuleCacheDiskMonitor(
 	)
 }
 
-// NewWasmtimeCacheDiskMonitor measures the wasmtime compile cache. Without a cache config file
-// wasmtime keeps it in $XDG_CACHE_HOME/wasmtime (or ~/.cache/wasmtime) on Linux, which is where
-// os.UserCacheDir points too.
+// NewWasmtimeCacheDiskMonitor measures the wasmtime compile cache in cacheDir.
 func NewWasmtimeCacheDiskMonitor(
 	lggr logger.Logger,
+	cacheDir string,
 	tickInterval time.Duration,
 ) (*diskmonitor.DiskMonitor, error) {
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve user cache dir: %w", err)
-	}
 	return diskmonitor.NewDiskMonitor(
 		lggr,
-		filepath.Join(cacheDir, "wasmtime"),
+		cacheDir,
 		GaugeWasmtimeCacheDiskUsageBytes,
 		tickInterval,
 		diskmonitor.WithPrometheusGauge(promWasmtimeCacheDiskUsageBytes),
