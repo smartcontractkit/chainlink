@@ -39,6 +39,16 @@ func NewShardIndexMapper(lggr logger.Logger) *ShardIndexMapper {
 // family with its own workflow DON and shares that name prefix, by the shard
 // index encoded in its name.
 func (s *ShardIndexMapper) OnNewRegistry(ctx context.Context, reg *registry.RegistryMetadata) error {
+	peerID, err := reg.GetPeerID()
+	if err != nil {
+		return fmt.Errorf("failed to get local peer ID: %w", err)
+	}
+	if _, ok := reg.IDsToNodes[peerID]; !ok {
+		// Expected for bootstrap nodes.
+		s.lggr.Debugw("local node is not in the Capabilities Registry, skipping shard index mapping", "peerID", peerID)
+		return nil
+	}
+
 	localNode, err := reg.LocalNode(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to resolve local node: %w", err)

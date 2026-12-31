@@ -198,6 +198,21 @@ func TestShardIndexMapper_SkipsWhenLocalNodeNotInAnyWorkflowDon(t *testing.T) {
 	assert.Nil(t, idx.DonByShardIndex(t.Context(), 0))
 }
 
+func TestShardIndexMapper_SkipsWhenLocalNodeNotInRegistry(t *testing.T) {
+	t.Parallel()
+
+	me := makePeerID(1)
+	other := makePeerID(2)
+	reg := newTestRegistry(t, me,
+		testDON{id: 10, name: "workflow-1-zone-a", families: []string{"zone-a"}, acceptsWorkflows: true, members: []ragetypes.PeerID{other}},
+	)
+	reg.IDsToNodes = map[ragetypes.PeerID]registry.NodeInfo{other: {}}
+
+	idx := NewShardIndexMapper(logger.Test(t))
+	require.NoError(t, idx.OnNewRegistry(t.Context(), reg))
+	assert.Nil(t, idx.DonByShardIndex(t.Context(), 0))
+}
+
 func TestShardIndexMapper_ErrorsOnMultiDigitShardSuffix(t *testing.T) {
 	t.Parallel()
 
