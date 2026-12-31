@@ -156,7 +156,7 @@ func TestStandardCapabilitiesV2_OCR(t *testing.T) {
 	var factory ocrtypes.BinaryNetworkEndpointFactory
 	registrar := &capturingRegistrar{onRegister: func(cfg plugins.CmdConfig) {
 		env = envMap(cfg.Env)
-		factory = ocrremote.NewClient(lggr, dial(t, env["CL_OCR_URL"]), env["CL_OCR_PEER_ID"])
+		factory, _ = ocrremote.NewClient(lggr, dial(t, env["CL_OCR_URL"]), env["CL_OCR_PEER_ID"])
 	}}
 
 	s, err := NewV2(V2Params{
@@ -166,8 +166,8 @@ func TestStandardCapabilitiesV2_OCR(t *testing.T) {
 		CapDonIDResolver: &staticCapDonIDResolver{},
 		PluginRegistrar:  registrar,
 		OCR: &OCR{
-			Network: func(context.Context) (ocrtypes.BinaryNetworkEndpointFactory, error) {
-				return staticOCR{}, nil
+			Network: func(context.Context) (ocrtypes.BinaryNetworkEndpointFactory, ocrtypes.BinaryNetworkEndpoint2Factory, error) {
+				return staticOCR{}, nil, nil
 			},
 			PeerID: "12D3KooWPeer",
 			Bootstrappers: []ocrcommontypes.BootstrapperLocator{

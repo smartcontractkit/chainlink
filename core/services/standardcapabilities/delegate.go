@@ -437,6 +437,9 @@ func (d *Delegate) v2Command(ctx context.Context, command string) (string, bool)
 	case conversions.ConsensusCmd:
 		v2Cmd = conversions.ConsensusV2Cmd
 		active = d.consensusV2Active(ctx)
+	case conversions.Counter31Cmd:
+		// The counter31 capability has no v1 LOOP: it only runs as a v2 process.
+		return command, true
 	default:
 		return "", false
 	}

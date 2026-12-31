@@ -48,9 +48,9 @@
   # because bootstrap job for capability DON will be created on the bootstrap node from this DON
   supported_evm_chains = [1337, 2337]
 
-  env_vars = { CL_EVM_CMD = "", OTEL_SERVICE_NAME = "chainlink-node", CL_CRE_SETTINGS = '{"global":{"PerOrg":{"BaseTriggerRetransmitEnabled":"true"}}}' }
-  capabilities = ["cron", "http-action", "http-trigger", "consensus", "don-time", "evm-1337", "consensus-queue"]
-  registry_based_launch_allowlist = ["cron-trigger@1.0.0", "dontime@1.0.0"]
+  env_vars = { CL_EVM_CMD = "", OTEL_SERVICE_NAME = "chainlink-node", CL_CRE_SETTINGS = '{"global":{"PerOrg":{"BaseTriggerRetransmitEnabled":"true"},"ConsensusV2ActivePeriod":"[2026-12-01T00:00:00Z,2028-01-01T00:00:00Z]"}}' }
+  capabilities = ["cron", "http-action", "http-trigger", "consensus", "counter31", "don-time", "evm-1337", "consensus-queue"]
+  registry_based_launch_allowlist = ["cron-trigger@1.0.0", "dontime@1.0.0", "counter-ocr31@1.0.0"]
 
   # See ./examples/workflow-don-overrides.toml to learn how to override capability configs
 
@@ -65,7 +65,12 @@
       docker_file = "core/chainlink.Dockerfile"
       docker_build_args = { "CL_IS_PROD_BUILD" = "false" }
       # image = "chainlink-tmp:latest"
-      user_config_overrides = ""
+      # The node only opens OCR 3.1 endpoints, which the counter31 capability's oracle runs over, on the experimental
+      # ragep2p.
+      user_config_overrides = """
+      [P2P]
+      EnableExperimentalRageP2P = true
+      """
 
 [[nodesets]]
   nodes = 4
