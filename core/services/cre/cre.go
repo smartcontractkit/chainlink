@@ -489,7 +489,10 @@ func (s *Services) newRegistrySyncer(
 
 	// The OCR config service must be started and receive each registry snapshot
 	// before capabilities using its dynamic config trackers are launched.
-	registrySyncer.AddListener(ocrConfigService, wfLauncher, shardIndexMapper)
+	registrySyncer.AddListener(ocrConfigService, wfLauncher)
+	if shardingEnabled {
+		registrySyncer.AddListener(shardIndexMapper)
+	}
 	srvcs = append(srvcs, ocrConfigService, registrySyncer)
 	return srvcs, donNotifier, shardIndexMapper, nil
 }
