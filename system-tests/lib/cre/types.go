@@ -68,6 +68,8 @@ const (
 	// ConfidentialWorkflowsCapability doubles as the enclave application name.
 	ConfidentialWorkflowsCapability CapabilityFlag = "confidential-workflows"
 	ConsensusQueueCapability        CapabilityFlag = "consensus-queue"
+	// Counter31Capability is the demo capability that runs an OCR 3.1 oracle in its own PSB process.
+	Counter31Capability CapabilityFlag = "counter31"
 	AptosCapability                 CapabilityFlag = "aptos"
 	StellarCapability               CapabilityFlag = "stellar"
 	// Add more capabilities as needed

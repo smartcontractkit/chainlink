@@ -39,6 +39,11 @@ import (
 	syncer_v2 "github.com/smartcontractkit/chainlink/v2/core/services/registrysyncer/v2"
 )
 
+// OCR31ConfigKey is the key of an OCR 3.1 config in a capability's registry config, which the capabilities
+// library's NewRegistryOracle3_1 reads. It differs from the default key, because an OCR 3.1 config is encoded
+// differently from an OCR3 config.
+const OCR31ConfigKey = "__ocr3_1__"
+
 var V2Version = semver.MustParse("2.0.0")
 
 type DeployKeystoneContractsInput struct {
@@ -159,6 +164,9 @@ func (d *dons) embedOCR3_1Config(capConfig *capabilitiespb.CapabilityConfig, don
 	}
 
 	setDefaultOCR3ConfigProto(capConfig, ocrConfig)
+	// A capability that runs in its own process reads its OCR 3.1 config under OCR31ConfigKey, and the node's own
+	// oracles read it under the default key, so the config is under both.
+	capConfig.Ocr3Configs[OCR31ConfigKey] = capConfig.Ocr3Configs[capabilitiespb.OCR3ConfigDefaultKey]
 	return nil
 }
 

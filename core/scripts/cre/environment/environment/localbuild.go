@@ -70,20 +70,22 @@ type capBuildSpec struct {
 // knownCapabilities is the set of CRE capability plugins that can be built from
 // the local capabilities repo. Keys accept both dash and underscore forms.
 //
-// cron builds two binaries from one module: the legacy LOOP the job spec names,
-// and the v2 binary the node runs next to it instead when the capability's
-// V2ActivePeriod CRE setting is active.
+// cron and consensus build two binaries from one module: the legacy LOOP the
+// job spec names, and the v2 binary the node runs next to it instead when the
+// capability's V2ActivePeriod CRE setting is active.
 var knownCapabilities = map[string]capBuildSpec{
 	"cron":         {dir: "scheduler/cron", binary: "cron", pkg: "./legacy", flags: []string{"-tags", "timetzdata"}},
 	"cronv2":       {dir: "scheduler/cron", binary: "cronv2", flags: []string{"-tags", "timetzdata"}},
-	"consensus":    {dir: "consensus", binary: "consensus"},
+	"consensus":    {dir: "internalcapabilities/consensus", binary: "consensus", pkg: "./legacy"},
+	"consensusv2":  {dir: "internalcapabilities/consensus", binary: "consensusv2"},
+	"counter31":    {dir: "internalcapabilities/consensus", binary: "counter31", pkg: "./counter31"},
 	"http-action":  {dir: "http_action", binary: "http_action"},
 	"http-trigger": {dir: "http_trigger", binary: "http_trigger"},
 	"evm":          {dir: "chain_capabilities/evm", binary: "evm"},
 }
 
 // allCapabilities is the default set built when "all" is requested.
-var allCapabilities = []string{"cron", "cronv2", "consensus", "http-action", "http-trigger", "evm"}
+var allCapabilities = []string{"cron", "cronv2", "consensus", "consensusv2", "counter31", "http-action", "http-trigger", "evm"}
 
 const localBuildContainerCapDir = "/usr/local/bin"
 

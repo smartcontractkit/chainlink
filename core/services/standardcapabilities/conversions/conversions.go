@@ -14,6 +14,7 @@ const (
 	CronV2Cmd                = "cronv2"
 	ConsensusCmd             = "consensus"
 	ConsensusV2Cmd           = "consensusv2"
+	Counter31Cmd             = "counter31"
 	ConfidentialHTTPCmd      = "confidential-http"
 	ConfidentialWorkflowsCmd = "confidential-workflows"
 )
@@ -77,6 +78,8 @@ func GetCapabilityIDFromCommand(command string, config string) string {
 		return "stellar:ChainSelector:" + strconv.FormatUint(selector, 10) + "@1.0.0"
 	case ConsensusCmd:
 		return "consensus@1.0.0-alpha"
+	case Counter31Cmd:
+		return "counter-ocr31@1.0.0"
 	case CronCmd:
 		return "cron-trigger@1.0.0"
 	case "http_trigger":
@@ -108,6 +111,8 @@ func GetCommandFromCapabilityID(capabilityID string) string {
 		return "stellar"
 	case strings.HasPrefix(capabilityID, "consensus"):
 		return ConsensusCmd
+	case strings.HasPrefix(capabilityID, "counter-ocr31"):
+		return Counter31Cmd
 	case strings.HasPrefix(capabilityID, "dontime"):
 		// dontime is an OCR2 plugin (pluginType = "dontime"), not a standard
 		// capability binary; it runs in-process via the OCR2 delegate. The

@@ -1671,8 +1671,8 @@ github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w
 github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=
 github.com/skratchdot/open-golang v0.0.0-20200116055534-eef842397966 h1:JIAuq3EEf9cgbU6AtGPK4CTG3Zf6CKMNqf0MHTggAUA=
 github.com/skratchdot/open-golang v0.0.0-20200116055534-eef842397966/go.mod h1:sUM3LWHvSMaG192sy56D9F7CNvL7jUJVXoqM1QKLnog=
-github.com/smartcontractkit/capabilities/libs v0.0.0-20261209183005-8cfa024a598b h1:zGRgmiheS1SsdQnFF/7lZdOV2GJHoWMRNOvP0GOse9g=
-github.com/smartcontractkit/capabilities/libs v0.0.0-20261209183005-8cfa024a598b/go.mod h1:40YaiSrj92sdKwZqlsu1oG2fXsF7faNIAgKFvzStxdc=
+github.com/smartcontractkit/capabilities/libs v0.0.0-20261231152124-eb914fe473c5 h1:qp6sO+jR4X5D2snSvc2te+MdeJcxF9THBoN2KFKuo6s=
+github.com/smartcontractkit/capabilities/libs v0.0.0-20261231152124-eb914fe473c5/go.mod h1:TrJEt6ExxIfaEaOHRG73xCQ7m8b3ClDysmognjVN+Oo=
 github.com/smartcontractkit/ccip-owner-contracts v0.2.1 h1:HgrVtzpyqrPCQiyIeoUKcPK/S+TQI76F3CNU6/hH+6s=
 github.com/smartcontractkit/ccip-owner-contracts v0.2.1/go.mod h1:dpKtlTVEKohsbhnPe/r1oLFqfq7TP7iKvMaUOiidAaM=
 github.com/smartcontractkit/chain-selectors v1.0.112 h1:3VO+ttHsqGzPviMmb1AsIT5+rXVgz/Xx6wmvTpamrzE=

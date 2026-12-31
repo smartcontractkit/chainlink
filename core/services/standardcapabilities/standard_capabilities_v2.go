@@ -96,7 +96,8 @@ type V2Params struct {
 
 // OCR is the node's networking, which the node lends a process to run its own OCR oracles over.
 type OCR struct {
-	Network       func(context.Context) (ocrtypes.BinaryNetworkEndpointFactory, error)
+	// Network is the node's endpoints for OCR 3 and for OCR 3.1 oracles.
+	Network       func(context.Context) (ocrtypes.BinaryNetworkEndpointFactory, ocrtypes.BinaryNetworkEndpoint2Factory, error)
 	PeerID        string
 	Bootstrappers []commontypes.BootstrapperLocator
 }
