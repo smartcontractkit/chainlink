@@ -14,6 +14,8 @@ import (
 )
 
 func TestWasmtimeCacheDiskMonitor(t *testing.T) {
+	t.Parallel()
+
 	cacheDir := t.TempDir()
 	entryDir := filepath.Join(cacheDir, "modules", "wasmtime-rev-1")
 	require.NoError(t, os.MkdirAll(entryDir, 0o755))

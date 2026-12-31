@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -2652,7 +2653,7 @@ type WorkflowRegistry struct {
 	FetchAllowedHosts       *[]string
 	WorkflowStorage         WorkflowStorage
 	ModuleCache             ModuleCache
-	WasmtimeCache           WasmtimeCache
+	WasmtimeCache           WasmtimeCache              `toml:",omitempty"`
 	AdditionalSourcesConfig []AdditionalWorkflowSource `toml:"AdditionalSources"`
 }
 
@@ -2735,6 +2736,14 @@ func (r *WorkflowRegistry) ValidateConfig() error {
 				return configutils.InvalidError{Name: fmt.Sprintf("FetchAllowedHosts[%d]", i), Value: h, Msg: "must be a bare hostname without scheme, port or path"}
 			}
 		}
+	}
+
+	if r.WasmtimeCache.Dir != nil && *r.WasmtimeCache.Dir != "" && !filepath.IsAbs(*r.WasmtimeCache.Dir) {
+		return configutils.InvalidError{Name: "WasmtimeCache.Dir", Value: *r.WasmtimeCache.Dir, Msg: "must be an absolute path"}
+	}
+
+	if r.WasmtimeCache.SizeLimit != nil && *r.WasmtimeCache.SizeLimit == 0 {
+		return configutils.InvalidError{Name: "WasmtimeCache.SizeLimit", Value: *r.WasmtimeCache.SizeLimit, Msg: "must be greater than 0"}
 	}
 
 	if len(r.AdditionalSourcesConfig) > MaxAdditionalSources {

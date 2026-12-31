@@ -10,7 +10,6 @@ import (
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/workflows/wasm/host"
-
 	"github.com/smartcontractkit/chainlink/v2/core/utils"
 )
 
@@ -25,7 +24,7 @@ func TestConfigureWasmtimeCache(t *testing.T) {
 		host.SetCacheConfigPath("")
 	})
 
-	t.Run("engine uses the configured dir", func(t *testing.T) {
+	t.Run("engine uses the configured dir", func(t *testing.T) { //nolint:paralleltest // uses the process-global wasm engine
 		host.CloseEngine()
 		rootDir := t.TempDir()
 		want := filepath.Join(t.TempDir(), "cache")
@@ -53,7 +52,7 @@ func TestConfigureWasmtimeCache(t *testing.T) {
 		require.Equal(t, filepath.Join(userCacheDir, "wasmtime"), dir)
 	})
 
-	t.Run("removes only its own cleanup lock", func(t *testing.T) {
+	t.Run("removes only its own cleanup lock", func(t *testing.T) { //nolint:paralleltest // sets the process-global wasm cache config path
 		cacheDir := t.TempDir()
 		ownLock := filepath.Join(cacheDir, fmt.Sprintf(".cleanup.wip-%d", os.Getpid()))
 		otherLock := filepath.Join(cacheDir, fmt.Sprintf(".cleanup.wip-%d", os.Getpid()+1))

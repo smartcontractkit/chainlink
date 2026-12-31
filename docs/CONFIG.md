@@ -1666,14 +1666,16 @@ SizeLimit = '12gb' # Default
 Dir = '' # Default
 ```
 Dir is the absolute path where wasmtime keeps compiled workflows. Put it on a persistent volume to
-avoid recompiling them after a restart. It must not be inside ModuleCache.CacheDir, which is wiped on
-startup. Empty uses the wasmtime folder in the user cache dir ($XDG_CACHE_HOME or ~/.cache).
+avoid recompiling them after a restart. Use a dedicated directory: wasmtime deletes any other files in it.
+It must not be inside ModuleCache.CacheDir, which is wiped on startup. Empty uses the wasmtime folder in
+the user cache dir ($XDG_CACHE_HOME or ~/.cache).
 
 ### SizeLimit
 ```toml
 SizeLimit = '12gb' # Default
 ```
-SizeLimit is a soft limit. When the cache grows over it, wasmtime removes the least recently used entries.
+SizeLimit is a soft limit. wasmtime checks it once per node run, when the first new workflow is compiled,
+and removes the least recently used entries if the cache is over it.
 
 ## Workflows
 ```toml
