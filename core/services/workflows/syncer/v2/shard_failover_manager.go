@@ -246,6 +246,7 @@ func (m *ShardFailoverManager) admissionCheck(ctx context.Context, event trigger
 		return nil
 	case shardownership.DenyNotOwner:
 		if m.cfg.Failover.ShardingFailoverGate != nil && m.cfg.Failover.ShardingFailoverGate.AllowErr(ctx) == nil {
+			m.refreshPrimaryDon(ctx)
 			m.cacheEvent(ctx, event)
 			return v2.ErrAdmissionCache
 		}
@@ -765,6 +766,18 @@ func (m *ShardFailoverManager) wireFailover(ctx context.Context) error {
 		return fmt.Errorf("failed to start communicator: %w", err)
 	}
 	return nil
+}
+
+// refreshPrimaryDon points the communicator at the current primary DON. A swap of
+// the shard assignment keeps the engine running, so the DON resolved in
+// wireFailover can be stale.
+func (m *ShardFailoverManager) refreshPrimaryDon(ctx context.Context) {
+	if m.cfg.Failover.Communicator == nil {
+		return
+	}
+	if primaryDon := m.resolveDon(ctx, m.cfg.WorkflowID, m.cfg.WorkflowOwner, 0); primaryDon != nil {
+		m.cfg.Failover.Communicator.SetPrimaryDon(m.cfg.WorkflowID, *primaryDon)
+	}
 }
 
 func primaryDonIDOrZero(d *commoncap.DON) uint32 {

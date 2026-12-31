@@ -369,6 +369,33 @@ func TestShardFailoverCommunicator_UnregisterHandler(t *testing.T) {
 	assert.False(t, handlerCalled, "handler should not be called after unregister")
 }
 
+func TestShardFailoverCommunicator_SetPrimaryDon(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	localDON := makeTestDON(3, 0, makeTestPeerID(30))
+	oldPrimaryDON := makeTestDON(1, 0, makeTestPeerID(10))
+	newPrimaryDON := makeTestDON(2, 0, makeTestPeerID(20))
+
+	comm := NewShardFailoverCommunicator(newInMemDispatcher(), localDON.ID, logger.Test(t))
+	var got []string
+	comm.RegisterHandler("wf-1", oldPrimaryDON, func(msg *ringpb.ExecutionStatusUpdate) {
+		got = append(got, msg.WorkflowId+":"+msg.TriggerEventId)
+	})
+	comm.SetPrimaryDon("wf-1", newPrimaryDON)
+	comm.SetPrimaryDon("wf-2", newPrimaryDON)
+
+	send := func(workflowID, eventID string, from commoncap.DON) {
+		msg := makeStatusMsg(workflowID, eventID, "exec-1", ringpb.ExecutionStatus_EXECUTION_STATUS_SUCCESS, from.ID)
+		comm.Receive(ctx, statusBody(t, localDON, from, from.Members[0], msg))
+	}
+	send("wf-1", "old", oldPrimaryDON)
+	send("wf-1", "new", newPrimaryDON)
+	send("wf-2", "new", newPrimaryDON)
+
+	assert.Equal(t, []string{"wf-1:new"}, got)
+}
+
 func TestShardFailoverCommunicator_IgnoresUnknownPeer(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

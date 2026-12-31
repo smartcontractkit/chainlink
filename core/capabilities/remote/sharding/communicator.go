@@ -120,6 +120,16 @@ func (c *ShardFailoverCommunicator) RegisterHandler(workflowID string, primaryDo
 	c.mu.Unlock()
 }
 
+// SetPrimaryDon replaces the primary DON of a registered workflow, keeping its
+// handler. It does nothing for a workflow without a handler.
+func (c *ShardFailoverCommunicator) SetPrimaryDon(workflowID string, primaryDon commoncap.DON) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if wh, ok := c.handlers[workflowID]; ok {
+		c.handlers[workflowID] = &workflowHandler{handler: wh.handler, primaryDon: primaryDon}
+	}
+}
+
 // UnregisterHandler removes the handler for the given workflow ID.
 func (c *ShardFailoverCommunicator) UnregisterHandler(workflowID string) {
 	c.mu.Lock()
