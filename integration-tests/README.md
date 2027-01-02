@@ -81,7 +81,7 @@ This directory represent a place for different types of integration and system l
 
 ##### All tests in a suite
 
-1. Run CLI command(with `override.toml`):
+1. Run CLI command(with `overrides.toml`):
 
    ```bash
    BASE64_CONFIG_OVERRIDE=$(cat ./testconfig/overrides.toml | base64) go test -v -p 1 ./smoke/<product>_test.go
@@ -107,7 +107,7 @@ This directory represent a place for different types of integration and system l
 
 ##### A single test
 
-Run CLI command (with `override.toml`):
+Run CLI command (with `overrides.toml`):
 
 ```bash
 BASE64_CONFIG_OVERRIDE=$(cat ./testconfig/overrides.toml | base64) go test -v -timeout 15m -run <"TestNameToRun"> ./<directory_name_with_tests>
