@@ -97,6 +97,8 @@ FROM deps AS build-chainlink
 ARG COMMIT_SHA
 ARG VERSION_TAG
 ARG CL_IS_PROD_BUILD=true
+ARG GO_COVER_FLAG=false
+ARG GO_DEBUG_FLAG=false
 
 # wasmtime names its compile cache dir after the mtime of the running binary. A fixed
 # mtime (the value itself doesn't matter) keeps that cache valid across images that
@@ -104,7 +106,11 @@ ARG CL_IS_PROD_BUILD=true
 RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
     --mount=type=cache,id=go-build-cache,target=/root/.cache/go-build \
     mkdir -p /gobins && \
-    if [ "$CL_IS_PROD_BUILD" = "false" ]; then \
+    if [ "$GO_DEBUG_FLAG" = "true" ]; then \
+          CGO_ENABLED=1 GOBIN=/gobins make install-chainlink-debug; \
+    elif [ "$GO_COVER_FLAG" = "true" ]; then \
+          GOBIN=/gobins make install-chainlink-cover; \
+    elif [ "$CL_IS_PROD_BUILD" = "false" ]; then \
           GOBIN=/gobins make install-chainlink-dev; \
     else \
           GOBIN=/gobins make install-chainlink; \
